@@ -358,6 +358,7 @@ class CustomTabBar(QTabBar):
         self.setMovable(False)
         # 连接标签移动信号（手动 moveTab 仍会触发 tabMoved → on_tab_moved 同步内容栈）
         self.tabMoved.connect(self.on_tab_moved)
+        self.currentChanged.connect(self._sync_close_icons)
         # 拖拽期间抑制重型 on_tab_changed 操作
         self._is_dragging_tab = False
         # 拖拽状态：内容面板(对象身份)、标题、起始索引、按下位置、是否已进入拖拽、浮动预览
@@ -993,6 +994,19 @@ class CustomTabBar(QTabBar):
         close_btn.clicked.connect(_on_click)
         return close_btn
 
+    def _sync_close_icons(self, *_args):
+        """当前标签的关闭按钮按当前标签文字色着色（深色主题的当前标签是白底），其余按主题图标色。"""
+        from PyQt5.QtWidgets import QStyle
+        current = self.currentIndex()
+        for index in range(self.count()):
+            button = self.tabButton(index, QTabBar.RightSide)
+            spec = button.property('tabexIconSpec') if button is not None else None
+            if not spec:
+                continue
+            tone = 'tab-active' if index == current else ''
+            if spec[3] != tone:
+                _set_tool_icon(button, spec[0], QStyle.StandardPixmap(spec[1]), spec[2], tone or None)
+
     def tabInserted(self, index):
         """标签添加时自动附加关闭按钮"""
         self._group_target_visibility = {}
@@ -1000,12 +1014,14 @@ class CustomTabBar(QTabBar):
         super().tabInserted(index)
         close_btn = self._make_close_btn(index)
         self.setTabButton(index, QTabBar.RightSide, close_btn)
+        self._sync_close_icons()
         self._schedule_labels()
 
     def tabRemoved(self, index):
         self._group_target_visibility = {}
         self._finish_group_animation()
         super().tabRemoved(index)
+        self._sync_close_icons()
         self.refresh_group_decorations()
         self._schedule_labels()
 
@@ -1025,11 +1041,14 @@ class CustomTabBar(QTabBar):
             if self.tabButton(i, QTabBar.RightSide) is None:
                 close_btn = self._make_close_btn(i)
                 self.setTabButton(i, QTabBar.RightSide, close_btn)
+        self._sync_close_icons()
     
     def on_tab_moved(self, from_index, to_index):
         """标签页移动后的处理，同步所属组的 content_stack；固定标签逻辑仅适用于左侧组。"""
         self._group_target_visibility = {}
         self._finish_group_animation()
+        # moveTab 会静默改动当前索引（不发 currentChanged）
+        self._sync_close_icons()
         if getattr(self, '_sorting_pinned_tabs', False):
             return
         if not self.main_window:

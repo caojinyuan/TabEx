@@ -60,12 +60,16 @@ def _pinned_tab_icon():
 
 
 def _tool_asset_icon(name, tone=None):
-    """本地 SVG 线条图标；深色主题下改用浅色线条，tone='dark' 用于始终是浅色底的按钮。"""
+    """本地 SVG 线条图标；深色主题下改用浅色线条，tone='dark' 用于始终是浅色底的按钮，
+    tone='tab-active' 用于当前标签上的按钮（深色主题的当前标签是白底）。"""
     from PyQt5.QtGui import QIcon
     from PyQt5.QtSvg import QSvgRenderer
     root = getattr(sys, '_MEIPASS', get_app_base_dir())
     path = os.path.join(root, 'icons', name + '.svg')
-    color = _theme.icon_color() if tone is None else None
+    if tone == 'tab-active':
+        color = _theme.color('tab-active-icon-fg') or _theme.icon_color()
+    else:
+        color = _theme.icon_color() if tone is None else None
     if color:
         key = (path, color)
         if key not in _TOOL_ASSET_CACHE:

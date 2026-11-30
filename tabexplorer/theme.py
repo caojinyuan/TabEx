@@ -127,11 +127,13 @@ def _complete_colors(dark, prominent, colors):
     put('cc-fg', tokens['titlebar-fg'])
     put('cc-border', _alpha(tokens['titlebar-fg'], 0x33))
     put('tab-bar-bg', tokens['chrome-bg'])
-    put('tab-active-bg', tokens['editor-bg'])
-    put('tab-active-fg', tokens['fg'])
+    # 深色主题的当前标签用白底、主题底色作文字，在深色标签栏里一眼可辨；关闭按钮图标同色
+    put('tab-active-bg', '#FFFFFF' if dark else tokens['editor-bg'])
+    put('tab-active-fg', tokens['editor-bg'] if dark else tokens['fg'])
+    put('tab-active-icon-fg', tokens['tab-active-fg'] if dark else None)
     put('tab-inactive-bg', tokens['tab-bar-bg'])
     put('tab-inactive-fg', tokens['fg-muted'])
-    put('tab-hover-bg', tokens['tab-active-bg'])
+    put('tab-hover-bg', tokens['editor-bg'] if dark else tokens['tab-active-bg'])
     put('tab-border', tokens['chrome-border'])
     put('tab-separator', tokens['tab-border'] if _contrast(tokens['tab-border'], tokens['tab-inactive-bg']) >= 1.9
         else _separator(tokens['tab-inactive-bg'], tokens['fg']))
@@ -280,7 +282,7 @@ _THEMES = {theme.id: theme for theme in (
     }, remap=_light_remap('#FDF6E3'), tint_view=True),
     ColorTheme('dark', 'Dark Modern', 'dark', {
         'editor-bg': '#1F1F1F', 'fg': '#CCCCCC', 'fg-muted': '#9D9D9D', 'focus-border': '#0078D4',
-        'chrome-bg': '#181818', 'chrome-border': '#2B2B2B', 'tab-active-fg': '#FFFFFF', 'link-fg': '#4DAAFC',
+        'chrome-bg': '#181818', 'chrome-border': '#2B2B2B', 'link-fg': '#4DAAFC',
         'titlebar-border': '#181818',
         'input-bg': '#313131', 'input-border': '#3C3C3C', 'input-placeholder': '#989898',
         'button-hover-bg': '#026EC1', 'menu-bg': '#1F1F1F', 'menu-border': '#454545', 'menu-separator': '#454545',
@@ -294,7 +296,7 @@ _THEMES = {theme.id: theme for theme in (
     ColorTheme('dark_plus', 'Dark+', 'dark', {
         'editor-bg': '#1E1E1E', 'fg': '#CCCCCC', 'fg-muted': '#9D9D9D', 'focus-border': '#007FD4',
         'chrome-bg': '#252526', 'chrome-border': '#333333', 'titlebar-bg': '#3C3C3C',
-        'titlebar-border': '#3C3C3C', 'tab-inactive-bg': '#2D2D2D', 'tab-active-fg': '#FFFFFF',
+        'titlebar-border': '#3C3C3C', 'tab-inactive-bg': '#2D2D2D',
         'tab-inactive-fg': '#969696', 'tab-border': '#252526', 'tab-active-border-top': '#007ACC',
         'tab-hover-bg': '#323233', 'statusbar-bg': '#007ACC', 'statusbar-fg': '#FFFFFF',
         'statusbar-border': '#007ACC', 'link-fg': '#3794FF', 'input-bg': '#3C3C3C', 'input-border': '#3C3C3C',
@@ -307,7 +309,7 @@ _THEMES = {theme.id: theme for theme in (
     }, remap=_dark_remap('#1E1E1E'), prominent_statusbar=True),
     ColorTheme('gray', 'Gray', 'dark', {
         'editor-bg': '#404040', 'fg': '#E8E8E8', 'fg-muted': '#B4B4B4', 'focus-border': '#4A9EFF',
-        'chrome-bg': '#383838', 'chrome-border': '#4F4F4F', 'tab-active-fg': '#FFFFFF',
+        'chrome-bg': '#383838', 'chrome-border': '#4F4F4F',
         'input-bg': '#4A4A4A', 'input-border': '#5A5A5A', 'input-placeholder': '#9A9A9A',
         'button-bg': '#2F6FDB', 'button-hover-bg': '#3A7BE6', 'menu-bg': '#3A3A3A', 'menu-border': '#555555',
         'menu-selection-bg': '#2F6FDB', 'menu-separator': '#555555', 'list-hover-bg': '#FFFFFF14',
@@ -335,14 +337,15 @@ _THEMES = {theme.id: theme for theme in (
         'selection-fg': '#F8F8F2',
     }, remap=_dark_remap('#272822'), tint_view=True),
     # 纯黑底配 Monokai 原色，色彩按代码里的角色使用：粉色是结构标记（活动标签顶线、路径分隔符），
-    # 绿色是当前名称（活动标签、当前文件夹），青色是焦点、链接与分组，橙色是匹配高亮，深蓝是选区；
+    # 绿色是当前名称（当前文件夹），青色是焦点、链接与分组，橙色是匹配高亮，深蓝是选区；
+    # 当前标签与其他深色主题一样是白底黑字；
     # 黑底上窗口边框（Windows 11）和标签之间的分隔线用橙色，浅色或深色背景前都看得清；
     # 输入框、按钮、勾选框和样式表里的浅灰边框统一为 Monokai 注释色，看得见又不抢眼。
     # 大面积文字保持中性白/灰，彩色只落在小元素和细线上。原生视图保持系统深色底，不叠色。
     ColorTheme('monokai_black', 'Monokai Black', 'dark', {
         'editor-bg': '#000000', 'fg': '#F8F8F2', 'fg-muted': '#A6A6A0', 'focus-border': '#66D9EF',
         'chrome-bg': '#000000', 'chrome-border': '#242524', 'window-border': '#FD971F', 'link-fg': '#66D9EF',
-        'tab-active-fg': '#A6E22E', 'tab-active-border-top': '#F92672', 'tab-separator': '#FD971F',
+        'tab-active-border-top': '#F92672', 'tab-separator': '#FD971F',
         'tab-hover-bg': '#161616', 'crumb-active-fg': '#A6E22E', 'crumb-separator-fg': '#F92672',
         'statusbar-fg': '#CFCFC2', 'statusbar-emphasis-fg': '#66D9EF',
         'input-bg': '#161616', 'input-border': _MONOKAI_COMMENT, 'input-placeholder': '#8F8F89',
@@ -357,7 +360,7 @@ _THEMES = {theme.id: theme for theme in (
     ColorTheme('solarized_dark', 'Solarized Dark', 'dark', {
         'editor-bg': '#002B36', 'fg': '#93A1A1', 'fg-muted': '#6F8A90', 'focus-border': '#2AA198',
         'chrome-bg': '#00212B', 'chrome-border': '#0A3F4C', 'titlebar-bg': '#002C39', 'link-fg': '#268BD2',
-        'tab-bar-bg': '#004052', 'tab-inactive-bg': '#004052', 'tab-active-fg': '#EEE8D5',
+        'tab-bar-bg': '#004052', 'tab-inactive-bg': '#004052',
         'tab-inactive-fg': '#93A1A1', 'tab-border': '#003847', 'tab-hover-bg': '#003847',
         'statusbar-bg': '#00212B', 'statusbar-border': '#0A3F4C', 'input-bg': '#003847',
         'input-border': '#0A4B5A', 'input-placeholder': '#6F8A90', 'button-bg': '#197271',
@@ -372,7 +375,7 @@ _THEMES = {theme.id: theme for theme in (
     ColorTheme('one_dark_pro', 'One Dark Pro', 'dark', {
         'editor-bg': '#282C34', 'fg': '#ABB2BF', 'fg-muted': '#7F848E', 'focus-border': '#528BFF',
         'chrome-bg': '#21252B', 'chrome-border': '#181A1F', 'titlebar-fg': '#9DA5B4', 'link-fg': '#61AFEF',
-        'tab-active-fg': '#DCDFE4', 'tab-border': '#181A1F', 'tab-hover-bg': '#323842',
+        'tab-border': '#181A1F', 'tab-hover-bg': '#323842',
         'statusbar-fg': '#9DA5B4', 'input-bg': '#1D1F23', 'input-border': '#3E4452',
         'input-placeholder': '#5C6370', 'button-bg': '#404754', 'button-fg': '#ECECEC',
         'button-hover-bg': '#4D5565', 'menu-bg': '#21252B', 'menu-border': '#3E4452',
