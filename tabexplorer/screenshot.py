@@ -1,4 +1,4 @@
-"""屏幕截图：区域选择（窗口/控件识别）、标注、复制/保存/贴图与取色器。"""
+"""屏幕截图：区域选择、标注、长截图、复制/保存/贴图与取色器。"""
 
 import ctypes
 import ctypes.wintypes as wt
@@ -25,6 +25,7 @@ from .debuglog import debug_print
 from .i18n import tr
 from .menus import exec_menu
 from .ocr import LANGUAGES, OcrWorker
+from .scroll_capture import ScrollCapture
 
 
 MIN_SELECTION = 2
@@ -43,6 +44,7 @@ TOOLS = (
 ACTIONS = (
     ('undo', '↶', '撤销 (Ctrl+Z)'), ('pin', '📌', '贴图 (F3)'), ('save', '💾', '保存 (Ctrl+S)'),
     ('save_default', '📥', '默认保存并复制文件路径'),
+    ('scroll', '↕', '长截图'),
     ('ocr', 'OCR', '离线文字识别 (Ctrl+T)'),
     ('history', '▤', '截图历史图库'), ('cancel', '✕', '取消 (Esc)'), ('copy', '✓', '复制到剪贴板 (Enter)'),
 )
@@ -360,6 +362,7 @@ class ScreenshotOverlay(QWidget):
     def __init__(self, controller, screen, shot, windows):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self._controller = controller
+        self._screen = screen
         self._map = _ScreenMap(screen.geometry(), screen.devicePixelRatio())
         self._shot = shot
         self._image = shot.toImage()
@@ -380,6 +383,7 @@ class ScreenshotOverlay(QWidget):
         self._width = WIDTHS[1]
         self._toolbar = None
         self._text_edit = None
+        self._scroll_capture = None
         self._hex_format = True
         self._flash = ''
         self._flash_timer = QTimer(self)
@@ -842,11 +846,50 @@ class ScreenshotOverlay(QWidget):
         self.update()
 
     # -- 输出
+    def _source_rect(self):
+        dpr, sel = self._map.dpr, self._sel
+        return QRect(round(sel.x() * dpr), round(sel.y() * dpr), round(sel.width() * dpr), round(sel.height() * dpr))
+
+    def _start_scroll_capture(self):
+        source = self._source_rect().intersected(self._shot.rect())
+        if source.width() < 48 or source.height() < 96:
+            self._controller.notify(tr("长截图选区太小，请扩大选区后重试"), 'warning')
+            return
+        try:
+            bounds = self._screen.availableGeometry()
+            same_screen = (self._screen.geometry() == self._map.geometry
+                           and self._screen.devicePixelRatio() == self._map.dpr)
+        except RuntimeError as error:
+            debug_print(f"[Screenshot] scroll capture screen unavailable: {error}")
+            same_screen = False
+        if not same_screen:
+            self._controller.notify(tr("无法抓取选区，屏幕可能已变更"), 'warning')
+            return
+        panel = ScrollCapture(self, self._screen, source)
+        selection = self._sel.translated(self._map.geometry.topLeft())
+        if not panel.place_outside(bounds, selection):
+            panel.deleteLater()
+            self._controller.notify(tr("请缩小选区，为长截图控制栏留出空间"), 'warning')
+            return
+        self._finish_text(True)
+        panel.exportRequested.connect(self._export)
+        panel.cancelled.connect(self._cancel_scroll_capture)
+        self._scroll_capture = panel
+        self.hide()
+        panel.resume()
+
+    def _cancel_scroll_capture(self):
+        panel, self._scroll_capture = self._scroll_capture, None
+        panel.stop()
+        panel.deleteLater()
+        self.show()
+        self.activateWindow()
+        self.setFocus()
+
     def render_result(self):
         """裁剪选区并烧录标注，返回物理像素的 QPixmap。"""
         self._finish_text(True)
-        dpr, sel = self._map.dpr, self._sel
-        source = QRect(round(sel.x() * dpr), round(sel.y() * dpr), round(sel.width() * dpr), round(sel.height() * dpr))
+        dpr, source = self._map.dpr, self._source_rect()
         result = self._shot.copy(source)
         result.setDevicePixelRatio(1.0)
         if self._items:
@@ -872,19 +915,33 @@ class ScreenshotOverlay(QWidget):
             return
         if self._sel is None:
             return
-        pixmap = self.render_result()
+        if action == 'scroll':
+            self._start_scroll_capture()
+            return
+        self._export(action, self.render_result())
+
+    def _export(self, action, pixmap):
+        panel = self._scroll_capture
         if action == 'copy':
             self._remember(pixmap)
             QApplication.clipboard().setPixmap(pixmap)
             self._controller.notify(tr("截图已复制到剪贴板"))
             self.close()
         elif action == 'save':
-            self.hide()
+            if panel is not None:
+                panel.stop()
+            else:
+                self.hide()
             path = save_pixmap_dialog(pixmap)
-            if path is None:
-                self.show()
-                self.activateWindow()
-                self.setFocus()
+            if path is None or (not path and panel is not None):
+                if panel is not None:
+                    panel.resume()
+                    if path == '':
+                        self._controller.notify(tr("长截图保存失败，请选择其他位置"), 'warning')
+                else:
+                    self.show()
+                    self.activateWindow()
+                    self.setFocus()
                 return
             if path:
                 self._remember(pixmap)
@@ -896,6 +953,8 @@ class ScreenshotOverlay(QWidget):
                 QApplication.clipboard().setText(path)
                 self._controller.notify(tr("截图已保存，文件路径已复制：{}").format(path))
                 self.close()
+            elif panel is not None:
+                panel.resume()
         elif action == 'pin':
             self._remember(pixmap)
             pixmap.setDevicePixelRatio(self._map.dpr)
@@ -917,6 +976,8 @@ class ScreenshotOverlay(QWidget):
             return None
 
     def closeEvent(self, event):
+        if self._scroll_capture is not None:
+            self._scroll_capture.stop()
         self._finish_text(False)
         super().closeEvent(event)
         self.closed.emit()

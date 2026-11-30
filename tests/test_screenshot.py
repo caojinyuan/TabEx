@@ -1,16 +1,18 @@
 """Screenshot overlay: selection geometry, annotation rendering and session guards."""
 
-import unittest
 import os
+import random
+import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-from PyQt5.QtGui import QColor, QMouseEvent, QPixmap
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
+from PyQt5.QtWidgets import QApplication, QPushButton
 
 from tabexplorer import screenshot
 from tabexplorer.hotkeys import _hotkey_bindings, _parse_hotkey, _validate_hotkey_bindings
+from tabexplorer.scroll_capture import _ScrollStitcher
 
 
 class _FakeScreen:
@@ -18,6 +20,9 @@ class _FakeScreen:
         self._geometry, self._dpr = geometry, dpr
 
     def geometry(self):
+        return self._geometry
+
+    def availableGeometry(self):
         return self._geometry
 
     def devicePixelRatio(self):
@@ -34,6 +39,16 @@ def _drag(widget, start, end):
     _send(widget, QEvent.MouseMove, QPoint((start.x() + end.x()) // 2, (start.y() + end.y()) // 2), Qt.NoButton)
     _send(widget, QEvent.MouseMove, end, Qt.NoButton)
     _send(widget, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
+
+
+def _scroll_page(width, height):
+    page = QImage(width, height, QImage.Format_RGB32)
+    colors = random.Random(42)
+    painter = QPainter(page)
+    for y in range(height):
+        painter.fillRect(0, y, width, 1, QColor(colors.randrange(1 << 24) | 0xff000000))
+    painter.end()
+    return page
 
 
 class ScreenshotTests(unittest.TestCase):
@@ -358,6 +373,141 @@ class ScreenshotTests(unittest.TestCase):
         overlay._perform('history')
         controller.show_history.assert_called_once_with(overlay)
         self.assertTrue(overlay.isVisible())
+
+    def test_scroll_stitcher_prepends_and_appends_without_repeating_rows(self):
+        page = _scroll_page(160, 400)
+        stitcher = _ScrollStitcher()
+        for offset in (120, 155, 155, 95, 55, 110, 150, 195):
+            self.assertEqual(stitcher.add(page.copy(0, offset, 160, 120)), 'ready')
+        self.assertEqual(stitcher.render().toImage(), page.copy(0, 55, 160, 260))
+
+    def test_scroll_stitcher_rejects_jumps_and_recovers_at_the_last_overlap(self):
+        page = _scroll_page(160, 400)
+        stitcher = _ScrollStitcher()
+        stitcher.add(page.copy(0, 0, 160, 120))
+        # 20 matching rows are insufficient to safely bridge an overscroll.
+        self.assertEqual(stitcher.add(page.copy(0, 100, 160, 120)), 'unmatched')
+        self.assertEqual(stitcher.render().toImage(), page.copy(0, 0, 160, 120))
+        self.assertEqual(stitcher.add(page.copy(0, 65, 160, 120)), 'ready')
+        self.assertEqual(stitcher.render().toImage(), page.copy(0, 0, 160, 185))
+
+    def test_scroll_stitcher_keeps_fixed_spreadsheet_bars_only_once(self):
+        width, header_height, footer_height = 320, 12, 24
+        sheet = _scroll_page(width, 550)
+        header = QImage(width, header_height, QImage.Format_RGB32)
+        header.fill(QColor('#264864'))
+        footer = QImage(width, footer_height, QImage.Format_RGB32)
+        footer.fill(QColor('#e8e8e8'))
+        painter = QPainter(footer)
+        painter.fillRect(10, 4, 45, 16, Qt.white)
+        painter.fillRect(180, 10, 105, 4, QColor('#686868'))
+        painter.end()
+
+        def viewport(offset, height):
+            image = QImage(width, header_height + height + footer_height, QImage.Format_RGB32)
+            painter = QPainter(image)
+            painter.drawImage(0, 0, header)
+            painter.drawImage(0, header_height, sheet.copy(0, offset, width, height))
+            painter.drawImage(0, header_height + height, footer)
+            painter.end()
+            return image
+
+        for body_height in (160, 380):
+            with self.subTest(body_height=body_height):
+                stitcher = _ScrollStitcher()
+                for offset in (50, 86, 122, 82, 30, 0, 40, 100):
+                    self.assertEqual(stitcher.add(viewport(offset, body_height)), 'ready')
+                self.assertEqual(stitcher.render().toImage(), viewport(0, 122 + body_height))
+
+    def test_scroll_stitcher_does_not_guess_between_repeated_page_sections(self):
+        tile = _scroll_page(160, 45)
+        page = QImage(160, 180, QImage.Format_RGB32)
+        painter = QPainter(page)
+        for y in range(0, page.height(), tile.height()):
+            painter.drawImage(0, y, tile)
+        painter.end()
+        stitcher = _ScrollStitcher()
+        stitcher.add(page.copy(0, 0, 160, 120))
+        # A 5px downshift and a 40px upshift both look correct.
+        self.assertEqual(stitcher.add(page.copy(0, 5, 160, 120)), 'unmatched')
+        self.assertEqual(stitcher.render().toImage(), page.copy(0, 0, 160, 120))
+
+    def test_scroll_toolbar_copies_live_long_image_at_physical_resolution(self):
+        overlay = self.make_overlay(dpr=1.25)
+        controller = Mock()
+        overlay._controller = controller
+        overlay.show()
+        _drag(overlay, QPoint(20, 50), QPoint(148, 150))
+        page = _scroll_page(160, 220)
+        shots = []
+        for offset in (40, 0, 57, 88):
+            shot = QPixmap(500, 375)
+            shot.fill(Qt.black)
+            painter = QPainter(shot)
+            painter.drawImage(25, 62, page.copy(0, offset, 160, 125))
+            painter.end()
+            shot.setDevicePixelRatio(1.25)
+            shots.append(shot)
+        overlay._screen.grabWindow = Mock(side_effect=shots)
+
+        with patch.object(screenshot.QApplication, 'clipboard') as clipboard:
+            overlay._toolbar._action_buttons['scroll'].click()
+            panel = overlay._scroll_capture
+            self.assertFalse(overlay.isVisible())
+            self.assertTrue(panel.isVisible())
+            selection = overlay._sel.translated(overlay._map.geometry.topLeft())
+            self.assertFalse(panel.geometry().intersects(selection))
+            outline = panel._outline
+            self.assertTrue(outline.isVisible())
+            self.assertTrue(outline.windowFlags() & Qt.WindowTransparentForInput)
+            border = outline.grab().toImage()
+            inside = selection.translated(-outline.geometry().topLeft())
+            clear = QImage(inside.size(), border.format())
+            clear.fill(Qt.transparent)
+            self.assertEqual(border.copy(inside), clear)
+            for point in (QPoint(0, border.height() // 2), QPoint(border.width() - 1, border.height() // 2),
+                          QPoint(border.width() // 2, 0), QPoint(border.width() // 2, border.height() - 1)):
+                self.assertEqual(border.pixelColor(point), screenshot.ACCENT)
+            self.assertTrue(panel._timer.isActive())
+            for _ in range(3):
+                panel._timer.timeout.emit()
+            self.assertTrue(outline.isVisible())
+            panel._export_buttons[0].click()  # Includes the last frame before exporting.
+            self.assertFalse(panel.isVisible())
+            self.assertFalse(outline.isVisible())
+            self.assertFalse(panel._timer.isActive())
+        result = clipboard.return_value.setPixmap.call_args.args[0]
+        self.assertEqual(result.devicePixelRatio(), 1)
+        self.assertEqual(result.toImage(), page.copy(0, 0, 160, 213))
+        controller.remember.assert_called_once_with(result)
+
+    def test_cancelling_scroll_save_resumes_and_cancelling_capture_restores_selection(self):
+        overlay = self.make_overlay()
+        controller = Mock()
+        overlay._controller = controller
+        overlay._screen.grabWindow = Mock(return_value=overlay._shot)
+        overlay.show()
+        _drag(overlay, QPoint(20, 50), QPoint(200, 150))
+        overlay._toolbar._action_buttons['scroll'].click()
+        panel = overlay._scroll_capture
+        panel._timer.timeout.emit()
+
+        def cancel_save(_pixmap):
+            self.assertFalse(panel._outline.isVisible())
+            return None
+
+        with patch.object(screenshot, 'save_pixmap_dialog', side_effect=cancel_save):
+            panel._export_buttons[1].click()
+        self.assertTrue(panel.isVisible())
+        self.assertTrue(panel._outline.isVisible())
+        self.assertTrue(panel._timer.isActive())
+        cancel = next(button for button in panel.findChildren(QPushButton) if button.text() == screenshot.tr("取消"))
+        cancel.click()
+        self.assertFalse(panel._timer.isActive())
+        self.assertFalse(panel._outline.isVisible())
+        self.assertTrue(overlay.isVisible())
+        self.assertEqual(overlay._sel, QRect(20, 50, 180, 100))
+        controller.remember.assert_not_called()
 
     def test_undo_removes_last_annotation_and_numbers_stay_sequential(self):
         """序号标注依次编号；撤销后下一个序号顺延回收的编号。"""
