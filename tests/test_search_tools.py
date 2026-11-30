@@ -52,7 +52,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_initial_snapshot_is_one_background_scan_without_ui_filesystem_calls(self):
         host = self.host()
-        with patch.object(explorer.QThreadPool, 'globalInstance') as pool, \
+        with patch.object(explorer, '_snapshot_thread_pool') as pool, \
                 patch.object(explorer.os, 'scandir', side_effect=AssertionError('UI scandir')), \
                 patch.object(explorer.os, 'stat', side_effect=AssertionError('UI stat')):
             explorer.FileExplorerTab._update_dir_polling(host, host.current_path)
@@ -70,7 +70,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_a_b_a_coalesces_pending_navigation_and_rejects_old_a(self):
         host = self.host()
-        with patch.object(explorer.QThreadPool, 'globalInstance') as pool:
+        with patch.object(explorer, '_snapshot_thread_pool') as pool:
             for path in (r'C:\A', r'C:\B', r'C:\A'):
                 host.current_path = path
                 explorer.FileExplorerTab._update_dir_polling(host, path)
@@ -87,7 +87,7 @@ class SnapshotTests(unittest.TestCase):
         for path in ('', 'shell:MyComputerFolder', r'\\server\share'):
             host = self.host()
             host.current_path = path
-            with patch.object(explorer.QThreadPool, 'globalInstance') as pool:
+            with patch.object(explorer, '_snapshot_thread_pool') as pool:
                 explorer.FileExplorerTab._update_dir_polling(host, path)
                 pool.assert_not_called()
         host._is_cleaning_up = True

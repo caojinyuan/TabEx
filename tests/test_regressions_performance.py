@@ -1,0 +1,518 @@
+"""TabEx 回归测试：性能约束与性能/交互优化。
+
+阅读方法：每个 test_ 开头的方法就是一个测试用例，下面的中文说明描述场景和预期。
+assertEqual / assertTrue / assertFalse：检查实际结果是否等于预期、是否为真或为假。
+assertRaises：检查危险或无效操作是否按预期报错；这里报错反而表示保护生效。
+patch / SimpleNamespace：用可控的模拟对象代替外部服务或界面对象，不代表真实环境测试。
+TemporaryDirectory：在临时目录中准备文件，退出后自动清理，不使用用户的工作文件。
+setUp：每个用例执行前准备环境；setUpClass：同一组用例共用的环境只准备一次。
+
+运行：python -m unittest discover -s tests -p "test_regressions_performance.py" -v
+覆盖边界：包含真实临时文件和 Qt 窗口测试，但不覆盖真实网络盘、Everything 服务、
+系统回收站、完整 Explorer 交互及长时间性能压测；截图生成不等于自动验证视觉正确性。
+"""
+
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest.mock import Mock, patch
+from PyQt5.QtWidgets import QApplication
+
+from regression_support import app, patch_all
+
+
+class PerformanceContractTests(unittest.TestCase):
+    """性能约束：检查资源上限和调度行为，不用机器相关的毫秒耗时判断快慢。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.module = app
+
+    def test_progress_notifications_are_throttled(self):
+        """密集文件进度通知被节流，跨过时间间隔后允许下一次通知。
+
+        场景：模拟 1000 次通知发生在同一时刻，然后将时钟推进 0.2 秒。
+        预期：总共只有两条 Qt 进度信号；用模拟时钟，不依赖实际执行速度。
+        """
+        worker = self.module.FileBatchOpWorker('copy', [])
+        observed = []
+        worker.progress.connect(lambda *values: observed.append(values))
+        with patch.object(self.module.time, 'monotonic', return_value=100.0):
+            for index in range(1000):
+                worker._emit_progress(str(index))
+        with patch.object(self.module.time, 'monotonic', return_value=100.2):
+            worker._emit_progress('next')
+        self.assertEqual(len(observed), 2)
+        self.assertEqual(observed[-1][-1], 'next')
+
+    def test_folder_checker_close_defers_running_thread_deletion(self):
+        """关闭标签时目录检查仍阻塞：超时后不能删除仍运行的 QThread。
+
+        模拟 wait 超时；预期请求停止，但不立即 deleteLater，也不保留标签父对象。
+        避免直接销毁真实运行线程导致整个测试进程被 Qt 中止。
+        """
+        checker = Mock()
+        checker.isRunning.return_value = True
+        checker.wait.return_value = False
+        self.addCleanup(self.module._retained_background_threads.discard, checker)
+        tab = types.SimpleNamespace(folder_checker=checker)
+        self.module.FileExplorerTab._release_folder_checker(tab, wait_ms=0)
+        self.assertIsNone(tab.folder_checker)
+        checker.stop.assert_called_once_with()
+        checker.deleteLater.assert_not_called()
+        checker.setParent.assert_called_once_with(None)
+
+    def test_result_signal_does_not_end_folder_or_git_thread_lifetime(self):
+        """目录/Git/PIDL 结果返回后线程仍可能运行，删除标签不能提前销毁工作线程。
+
+        真实 QThread 发出结果后等待事件；删除父控件并处理延迟删除消息，
+        再放行线程。预期结果与退出信号分离，线程最终退出并从保留集合移除。
+        """
+        from PyQt5 import sip
+        from PyQt5.QtCore import QCoreApplication, QEvent
+        from PyQt5.QtWidgets import QWidget
+        for worker_class in (self.module.FolderSizeChecker, self.module.GitStatusWorker,
+                     self.module._PidlResolver):
+            with self.subTest(worker=worker_class.__name__):
+                release = threading.Event()
+                entered = threading.Event()
+                observed = []
+                owner = QWidget()
+                if worker_class is self.module.FolderSizeChecker:
+                    worker = worker_class('unused', owner)
+                    payload = ('unused', 1, False)
+                    result_signal = worker.completed
+                elif worker_class is self.module.GitStatusWorker:
+                    worker = worker_class('unused', 'unused', 'git', owner)
+                    payload = ('unused', 'unused', 'clean')
+                    result_signal = worker.completed
+                else:
+                    worker = worker_class('unused', 1, owner)
+                    payload = ('unused', None, -1, 1)
+                    result_signal = worker.resolved
+
+                def run():
+                    result_signal.emit(*payload)
+                    entered.set()
+                    release.wait(5)
+
+                worker.run = run
+                result_signal.connect(lambda *values: observed.append(values))
+                worker.start()
+                try:
+                    self.assertTrue(entered.wait(3))
+                    self.module._retain_thread_until_finished(worker)
+                    owner.deleteLater()
+                    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+                    self.app.processEvents()
+                    self.assertTrue(sip.isdeleted(owner))
+                    self.assertFalse(sip.isdeleted(worker))
+                    self.assertTrue(worker.isRunning())
+                    self.assertEqual(observed, [payload])
+                    self.assertIn(worker, self.module._retained_background_threads)
+                finally:
+                    release.set()
+                    if not sip.isdeleted(worker):
+                        self.assertTrue(worker.wait(5000))
+                    self.app.processEvents()
+                    if not sip.isdeleted(owner):
+                        owner.deleteLater()
+                self.assertNotIn(worker, self.module._retained_background_threads)
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+                self.assertTrue(sip.isdeleted(worker))
+
+    def test_parallel_submission_has_bounded_backlog(self):
+        """批量复制不会一次性提交全部文件，待处理任务量受并发上限约束。
+
+        场景：用模拟执行器接收 1000 个任务；只有调用 wait 时才让任务完成。
+        预期：并发数为 2 时，待完成任务最多 4 个，所有任务最终处理一次。
+        """
+        from concurrent.futures import Future
+        pending = []
+        submitted = []
+        peak = []
+
+        class Executor:
+            def __init__(self, max_workers, **kwargs):
+                self.max_workers = max_workers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def submit(self, callback, task):
+                future = Future()
+                pending.append((future, callback, task))
+                submitted.append(task)
+                peak.append(len(pending))
+                return future
+
+        def complete_one(futures, **kwargs):
+            future, callback, task = pending.pop(0)
+            future.set_result(callback(task))
+            return {future}, set(futures) - {future}
+
+        worker = self.module.FileBatchOpWorker('copy', [], max_workers=2)
+        with patch('concurrent.futures.ThreadPoolExecutor', Executor), \
+                patch('concurrent.futures.wait', complete_one):
+            errors = worker._run_parallel_file_tasks(iter(range(1000)), lambda task: task, str)
+        self.assertEqual(errors, [])
+        self.assertEqual(submitted, list(range(1000)))
+        self.assertLessEqual(max(peak), 4)
+        self.assertEqual(worker.done_units, 1000)
+
+    def test_blocked_search_producer_exits_after_cancel(self):
+        """真正等待满队列的生产线程，在收到取消后能够退出。
+
+        场景：填满队列，用事件确认后台线程已经进入满队列等待，再取消。
+        预期：线程在防挂死超时内退出并报告取消，旧消息没有被替换。
+        """
+        cancelled = threading.Event()
+        result_queue = self.module._SearchResultQueue(cancelled)
+        result_queue.maxsize = 1
+        result_queue.put('first')
+        waiting = threading.Event()
+        outcomes = []
+        original_wait = result_queue.not_full.wait
+
+        def observe_wait(timeout=None):
+            waiting.set()
+            return original_wait(timeout)
+
+        def produce():
+            try:
+                result_queue.put('second')
+            except self.module._SearchCancelled:
+                outcomes.append('cancelled')
+
+        producer = threading.Thread(target=produce, daemon=True)
+        with patch.object(result_queue.not_full, 'wait', side_effect=observe_wait):
+            producer.start()
+            try:
+                self.assertTrue(waiting.wait(3), '生产者没有进入满队列等待')
+            finally:
+                cancelled.set()
+                producer.join(3)
+        self.assertFalse(producer.is_alive())
+        self.assertEqual(outcomes, ['cancelled'])
+        self.assertEqual(result_queue.get_nowait(), 'first')
+
+    def test_search_cache_lru_bounds_memory_entries(self):
+        """缓存容量达到上限时，只淘汰最久没有访问的记录。
+
+        场景：容量设为 2，写入 first、second，访问 first 后再写 third。
+        预期：保留 first 和 third；缓存值与时间戳都不残留 second。
+        """
+        cache = self.module.SearchCache(max_size=2)
+        cache.put('first', [1])
+        cache.put('second', [2])
+        self.assertEqual(cache.get('first'), [1])
+        cache.put('third', [3])
+        self.assertIsNone(cache.get('second'))
+        self.assertEqual(set(cache.cache), {'first', 'third'})
+        self.assertEqual(set(cache._timestamps), {'first', 'third'})
+        cache.clear()
+        self.assertEqual(len(cache.cache), 0)
+        self.assertEqual(len(cache._timestamps), 0)
+
+    def test_network_and_local_worker_limits(self):
+        """文件任务并发遵循默认值、网络盘降并发和显式设置。
+
+        场景：分别创建本地默认、UNC 默认及手动指定并发数的工作线程对象。
+        预期：本地默认 2，UNC 默认 1，显式并发不超过任务数；不访问网络盘。
+        """
+        local = self.module.FileBatchOpWorker('copy', [], r'C:\target')
+        network = self.module.FileBatchOpWorker('copy', [], r'\\server\share')
+        configured = self.module.FileBatchOpWorker('copy', [], max_workers=4)
+        for count, expected in ((1, 1), (50, 2), (None, 2)):
+            with self.subTest(count=count):
+                self.assertEqual(local._get_io_workers(count), expected)
+        self.assertEqual(network._get_io_workers(50), 1)
+        self.assertEqual(configured._get_io_workers(2), 2)
+        self.assertEqual(configured._get_io_workers(None), 4)
+
+    def test_inflight_snapshot_does_not_schedule_duplicate_scan(self):
+        """上一次目录扫描未返回时，连续轮询不重复提交后台任务。
+
+        场景：模拟可见本地标签已有扫描任务，连续调用 50 次轮询。
+        预期：线程池未被获取，也没有同步调用 isdir 或 scandir。
+        """
+        tab = types.SimpleNamespace(
+            current_path=r'C:\test', _refresh_active=True, _snapshot_inflight=True,
+            _selection_guard_active=lambda: False, _is_slow_path=lambda path: False)
+        explorer_tab = sys.modules[self.module.FileExplorerTab._request_dir_snapshot.__module__]
+        with patch.object(explorer_tab, '_snapshot_thread_pool') as pool, \
+                patch.object(os, 'scandir') as scan, patch.object(os.path, 'isdir') as isdir:
+            for _index in range(50):
+                self.module.FileExplorerTab._poll_directory_changes(tab)
+        pool.assert_not_called()
+        scan.assert_not_called()
+        isdir.assert_not_called()
+
+    def test_background_tab_stops_refresh_timers(self):
+        """切到后台的标签停止目录轮询与路径同步定时器。
+
+        场景：模拟四个正在运行的定时器，将标签设置为不活跃。
+        预期：四个定时器均被停止，不执行目录扫描。
+        """
+        timer_names = ('dir_poll_timer', '_keepalive_sync_timer', '_path_sync_timer', '_path_sync_stop_timer')
+        timers = {name: Mock(isActive=Mock(return_value=True)) for name in timer_names}
+        tab = types.SimpleNamespace(current_path=r'C:\test', **timers)
+        self.module.FileExplorerTab.set_refresh_active(tab, False)
+        self.assertFalse(tab._refresh_active)
+        for timer in timers.values():
+            timer.stop.assert_called_once_with()
+
+    def test_stale_snapshot_never_refreshes_new_directory(self):
+        """快速切换目录后，旧目录的后台结果不会刷新新目录。
+
+        场景：当前目录已改为 new，收到 old 的快照，再收到 new 的相同和变化快照。
+        预期：旧结果被丢弃，相同结果不刷新，只有当前目录变化时发起一次刷新。
+        """
+        tab = types.SimpleNamespace(current_path='new', _snapshot_inflight=True,
+                                    _last_dir_snapshot=(1, 2), _request_refresh=Mock())
+        callback = self.module.FileExplorerTab._on_dir_snapshot_ready
+        callback(tab, 'old', (3, 4))
+        self.assertEqual(tab._last_dir_snapshot, (1, 2))
+        callback(tab, 'new', (1, 2))
+        tab._request_refresh.assert_not_called()
+        callback(tab, 'new', (3, 4))
+        tab._request_refresh.assert_called_once_with(reason='poll')
+
+    def test_watcher_storm_never_blindly_refreshes_active_view(self):
+        """目录事件风暴不直接刷新活动视图，避免周期性清空多选。"""
+        current_time = time.time() * 1000
+        tab = types.SimpleNamespace(
+            current_path=r'C:\test', _refresh_active=True,
+            _watcher_storm_times=[current_time] * 5,
+            _last_watcher_event={}, _watcher_debounce_ms=3000,
+            refresh_timer=Mock(isActive=Mock(return_value=False)),
+            _is_slow_path=lambda path: False,
+            _poll_directory_changes=Mock(), _request_refresh=Mock())
+        self.module.FileExplorerTab.on_directory_changed(tab, tab.current_path)
+        tab._poll_directory_changes.assert_not_called()
+        tab._request_refresh.assert_not_called()
+
+
+class OptimizationTests(unittest.TestCase):
+    """性能与交互优化：快捷键钩子、标签休眠、配置写盘、Explorer 监听和粘贴冲突，共 12 个用例。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.module = app
+
+    def shortcut_host(self, hotkeys=None, count=5):
+        tabs = Mock()
+        tabs.count.return_value = count
+        host = Mock()
+        host.config = {'hotkeys': hotkeys or {}}
+        host.get_active_group_tabwidget.return_value = tabs
+        host._select_tab_by_number = lambda number: self.module.MainWindow._select_tab_by_number(host, number)
+        return host, tabs
+
+    def run_shortcut(self, host, vk, ctrl=False, shift=False, alt=False):
+        return self.module.MainWindow._run_shortcut(host, vk, ctrl, shift, alt)
+
+    def test_space_dispatches_to_preview_with_legacy_configuration(self):
+        host = types.SimpleNamespace(
+            config={'quicklook_enabled': True},
+            _shortcut_gate=Mock(return_value=(False, True)),
+            _run_shortcut=Mock(),
+            _preview_selection=Mock(),
+        )
+        self.module.MainWindow._on_shortcut_key(host, 0x20, False, False, False)
+        host._preview_selection.assert_called_once_with()
+        host._run_shortcut.assert_not_called()
+
+    def test_settings_hide_preview_for_legacy_configuration(self):
+        from PyQt5.QtWidgets import QGroupBox
+        dialog = self.module.SettingsDialog({'quicklook_enabled': True})
+        self.addCleanup(dialog.deleteLater)
+        self.assertNotIn('QuickLook 预览', [group.title() for group in dialog.findChildren(QGroupBox)])
+
+    def test_settings_auto_height_survives_dialog_deletion(self):
+        from PyQt5 import sip
+        from PyQt5.QtTest import QTest
+
+        live = self.module.SettingsDialog({})
+        self.addCleanup(live.deleteLater)
+        doomed = self.module.SettingsDialog({})
+        sip.delete(doomed)
+        QTest.qWait(20)
+        self.assertEqual(live.minimumHeight(), live.maximumHeight())
+        self.assertLessEqual(live.height(), int(self.app.primaryScreen().availableGeometry().height() * 0.9))
+
+    def test_ctrl_number_switches_tab_in_active_group(self):
+        """Ctrl+数字切换活动标签组的标签，Ctrl+9 到最后一个。
+
+        场景：活动组有 5 个标签，依次按 Ctrl+3、Ctrl+9、Ctrl+7。
+        预期：切到索引 2 和 4；超出标签数的 Ctrl+7 不切换。
+        """
+        host, tabs = self.shortcut_host()
+        self.assertTrue(self.run_shortcut(host, 0x33, ctrl=True))
+        self.assertTrue(self.run_shortcut(host, 0x39, ctrl=True))
+        self.run_shortcut(host, 0x37, ctrl=True)
+        self.assertEqual([call.args[0] for call in tabs.setCurrentIndex.call_args_list], [2, 4])
+
+    def test_ctrl_number_respects_explorer_view_keys_and_settings(self):
+        """Ctrl+Shift+数字留给 Explorer 视图切换，关闭设置后 Ctrl+数字不生效。"""
+        host, tabs = self.shortcut_host()
+        self.assertFalse(self.run_shortcut(host, 0x33, ctrl=True, shift=True))
+        disabled, disabled_tabs = self.shortcut_host({'switch_tab_number': False})
+        self.assertFalse(self.run_shortcut(disabled, 0x33, ctrl=True))
+        tabs.setCurrentIndex.assert_not_called()
+        disabled_tabs.setCurrentIndex.assert_not_called()
+
+    def test_shortcut_modifiers_must_match(self):
+        """Alt 组合不被 AltGr(Ctrl+Alt) 触发，F5 带 Ctrl 时交给 Explorer。"""
+        host, _tabs = self.shortcut_host()
+        self.assertTrue(self.run_shortcut(host, 0x56, alt=True))
+        host.quick_paste_to_current_directory.assert_called_once_with()
+        self.assertFalse(self.run_shortcut(host, 0x51, ctrl=True, alt=True))
+        host.quick_cancel_background_file_operation.assert_not_called()
+        self.assertTrue(self.run_shortcut(host, 0x74))
+        self.assertFalse(self.run_shortcut(host, 0x74, ctrl=True))
+        host.refresh_current_tab.assert_called_once_with()
+
+    def test_keyboard_hook_thread_installs_and_stops(self):
+        """键盘钩子在独立线程安装，停止后线程退出。不模拟真实按键。"""
+        hook = self.module._ShortcutKeyHook()
+        self.assertTrue(hook.start())
+        thread = hook._thread
+        hook.stop()
+        self.assertFalse(thread.is_alive())
+
+    def test_config_flush_compares_with_last_written_content(self):
+        """配置未变化时不再读盘或写盘，变化后原子写入。
+
+        场景：首次写入后在外部改动文件，再用相同配置写盘，最后修改配置。
+        预期：相同配置不覆盖外部内容；配置变化后文件更新。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            host = types.SimpleNamespace(config={'a': 1})
+            path = Path(directory) / 'config' / 'config.json'
+            with patch_all('get_app_data_path', side_effect=lambda *parts: os.path.join(directory, *parts)):
+                flush = self.module.MainWindow._flush_config_to_disk
+                flush(host)
+                self.assertIn('"a": 1', path.read_text(encoding='utf-8'))
+                path.write_text('external', encoding='utf-8')
+                flush(host)
+                self.assertEqual(path.read_text(encoding='utf-8'), 'external')
+                host.config['a'] = 2
+                flush(host)
+                self.assertIn('"a": 2', path.read_text(encoding='utf-8'))
+
+    def test_browser_hibernate_keeps_path_for_rebuild(self):
+        """休眠销毁 Shell 视图并记录待导航路径；未初始化的视图不处理。"""
+        browser = types.SimpleNamespace(_init_ok=True, cleanup=Mock(), _pending_path=None)
+        self.assertTrue(self.module.IExplorerBrowserWidget.hibernate(browser, 'C:\\work'))
+        browser.cleanup.assert_called_once_with()
+        self.assertEqual(browser._pending_path, 'C:\\work')
+        idle = types.SimpleNamespace(_init_ok=False, cleanup=Mock())
+        self.assertFalse(self.module.IExplorerBrowserWidget.hibernate(idle, 'C:\\work'))
+        idle.cleanup.assert_not_called()
+
+    def test_tab_hibernate_skips_busy_tabs(self):
+        """有后台文件任务的标签不休眠，空闲后台标签休眠并标记状态。"""
+        explorer = Mock(spec=self.module.IExplorerBrowserWidget)
+        explorer._init_ok = True
+        explorer.hibernate.return_value = True
+        worker = Mock()
+        worker.isRunning.return_value = True
+        tab = types.SimpleNamespace(explorer=explorer, current_path='C:\\work', _refresh_active=False,
+                                    isVisible=lambda: False, _file_op_worker=worker)
+        hibernate = self.module.FileExplorerTab.hibernate_shell_view
+        self.assertFalse(hibernate(tab))
+        worker.isRunning.return_value = False
+        self.assertTrue(hibernate(tab))
+        self.assertTrue(tab._hibernated)
+        explorer.hibernate.assert_called_once_with('C:\\work')
+
+    def test_only_idle_background_tabs_hibernate(self):
+        """只释放超过闲置时间的非当前标签；设置为 0 时关闭。
+
+        场景：模拟时钟 10000 秒，三个标签分别闲置 31 分钟、5 分钟，以及闲置但为当前标签。
+        """
+        def tab(idle_minutes):
+            return types.SimpleNamespace(_last_active_at=10000 - idle_minutes * 60,
+                                         hibernate_shell_view=Mock(return_value=True))
+        idle, recent, current = tab(31), tab(5), tab(60)
+        stack = Mock()
+        stack.currentWidget.return_value = current
+        stack.count.return_value = 3
+        stack.widget.side_effect = [idle, recent, current].__getitem__
+        host = Mock()
+        host.config = {'tab_hibernate_minutes': 30}
+        host._all_groups.return_value = [(None, stack)]
+        with patch.object(self.module.time, 'monotonic', return_value=10000):
+            self.assertEqual(self.module.MainWindow._hibernate_idle_tabs(host), 1)
+            host.config['tab_hibernate_minutes'] = 0
+            self.assertEqual(self.module.MainWindow._hibernate_idle_tabs(host), 0)
+        idle.hibernate_shell_view.assert_called_once_with()
+        recent.hibernate_shell_view.assert_not_called()
+        current.hibernate_shell_view.assert_not_called()
+        host._schedule_tab_labels.assert_called_once_with()
+
+    def test_tab_tooltip_branch_matches_current_path(self):
+        """标签提示只显示当前路径对应的 Git 分支，导航后旧分支不会残留。"""
+        pane = types.SimpleNamespace(current_path='C:\\repo', _git_branch_info=('C:\\repo', 'main'))
+        self.assertEqual(self.module._tab_git_branch(pane), 'main')
+        pane.current_path = 'C:\\other'
+        self.assertEqual(self.module._tab_git_branch(pane), '')
+
+    def test_paste_conflict_skip_and_keep_both(self):
+        """同名冲突可按项跳过或保留两者，跳过不覆盖且计入跳过数。
+
+        场景：目标目录已有 a.txt 和 b.txt，来源 a 选跳过、b 选保留两者；同目录复制不算冲突。
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            source_dir, target_dir = Path(directory) / 'src', Path(directory) / 'dst'
+            source_dir.mkdir()
+            target_dir.mkdir()
+            for name in ('a.txt', 'b.txt'):
+                (source_dir / name).write_text('new', encoding='utf-8')
+                (target_dir / name).write_text('old', encoding='utf-8')
+            sources = [str(source_dir / 'a.txt'), str(source_dir / 'b.txt')]
+            self.assertEqual(self.module._find_copy_conflicts(sources, str(target_dir)), sources)
+            self.assertEqual(self.module._find_copy_conflicts(sources, str(source_dir)), [])
+            worker = self.module.FileBatchOpWorker('copy', sources, str(target_dir))
+            worker.conflict_actions = {sources[0]: 'skip', sources[1]: 'rename'}
+            worker.run()
+            self.assertEqual((worker.ok_count, worker.fail_count, worker.skipped_count), (1, 0, 1))
+            self.assertEqual((target_dir / 'a.txt').read_text(encoding='utf-8'), 'old')
+            self.assertEqual((target_dir / 'b.txt').read_text(encoding='utf-8'), 'old')
+            self.assertEqual((target_dir / 'b - copy.txt').read_text(encoding='utf-8'), 'new')
+
+    def test_conflict_dialog_applies_choice_to_all(self):
+        """冲突对话框默认保留两者，“全部跳过”后所有项改为跳过。"""
+        dialog = self.module.CopyConflictDialog(['C:\\a.txt', 'C:\\b.txt'], 'D:\\dst')
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(set(dialog.actions().values()), {'rename'})
+        dialog.set_all('skip')
+        self.assertEqual(dialog.actions(), {'C:\\a.txt': 'skip', 'C:\\b.txt': 'skip'})
+
+    def test_explorer_show_event_wait(self):
+        """窗口显示事件到达时立即唤醒扫描，无事件时按超时返回。不打开真实 Explorer。"""
+        host = types.SimpleNamespace(explorer_monitoring=True)
+        window = self.module.MainWindow
+        hook = window._create_explorer_show_hook(host)
+        self.assertIsNotNone(hook)
+        try:
+            self.assertFalse(window._wait_explorer_show_event(host, hook, 0.05))
+            hook['pending'].set()
+            self.assertTrue(window._wait_explorer_show_event(host, hook, 5))
+        finally:
+            hook['user32'].UnhookWinEvent(hook['handle'])
+
+
+if __name__ == '__main__':
+    unittest.main()

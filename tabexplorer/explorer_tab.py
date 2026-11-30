@@ -115,6 +115,28 @@ class _DirSnapshotRunnable(QRunnable):
             pass
 
 
+_SNAPSHOT_POOL = None
+
+
+def _snapshot_thread_pool():
+    """目录快照专用线程池：最多 2 个线程，避免多个标签的兜底扫描挤占搜索、预览等全局线程池任务。"""
+    global _SNAPSHOT_POOL
+    pool = _SNAPSHOT_POOL
+    try:
+        from PyQt5 import sip
+        if pool is not None and sip.isdeleted(pool):
+            pool = None
+    except ImportError:
+        pass
+    if pool is None:
+        from PyQt5.QtCore import QCoreApplication
+        pool = QThreadPool(QCoreApplication.instance())
+        pool.setMaxThreadCount(2)
+        pool.setExpiryTimeout(30000)
+        _SNAPSHOT_POOL = pool
+    return pool
+
+
 class FileExplorerTab(QWidget, NavigationMixin):
     # Singleton WH_MOUSE_LL hook for double-click detection (shared across all IEB tabs)
     _global_mouse_hook_handle = None
@@ -164,44 +186,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         except Exception:
             return None
 
-    def _refresh_file_watch_paths(self, path):
-        """同步当前目录下的文件 watcher，提升对文件内容修改的检测能力。"""
-        # 文件级 Watcher 已关闭（节省系统句柄资源），目录 Watcher + DirPoll 兜底仍生效
-        return
-        if not hasattr(self, 'file_watcher'):
-            return
-        try:
-            # 清理旧文件监听
-            old_files = getattr(self, '_watched_files', set())
-            for file_path in list(old_files):
-                self._force_remove_watcher(file_path)
-            self._watched_files = set()
-
-            if not path or not os.path.isdir(path):
-                return
-            # OneDrive/网络路径的os.scandir()会阻塞UI线程，跳过文件监视
-            if self._is_slow_path(path):
-                debug_print(f"[FileWatcher] Skipping file watch for slow path: {path}")
-                return
-
-            max_watch_files = 200
-            watched = set()
-            with os.scandir(path) as entries:
-                for entry in entries:
-                    if len(watched) >= max_watch_files:
-                        break
-                    try:
-                        if entry.is_file(follow_symlinks=False):
-                            file_path = os.path.normpath(entry.path)
-                            if self.file_watcher.addPath(file_path):
-                                watched.add(file_path)
-                    except Exception:
-                        continue
-            self._watched_files = watched
-            debug_print(f"[FileWatcher] Watching {len(watched)} files in current dir")
-        except Exception as e:
-            debug_print(f"[FileWatcher] Failed to refresh file watch paths: {e}")
-
     def set_refresh_active(self, active: bool):
         """设置当前标签的刷新活跃态：仅当前可见标签执行高频刷新。"""
         if getattr(self, '_deferred_nav', None) is not None:
@@ -232,7 +216,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
             if not (hasattr(self, '_path_sync_timer') and self._path_sync_timer and self._path_sync_timer.isActive()):
                 self._start_keepalive_sync()
         else:
-            self._refresh_file_watch_paths(None)
             if hasattr(self, 'dir_poll_timer') and self.dir_poll_timer and self.dir_poll_timer.isActive():
                 self.dir_poll_timer.stop()
                 debug_print(f"[DirPoll] Suspended polling for background tab: {current_path}")
@@ -2513,7 +2496,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self._refresh_burst_suppressed_until = 0  # 风暴期间暂停刷新的截止时间戳(ms)
         self._last_file_event = {}  # {file_path: timestamp_ms}
         self._file_event_debounce_ms = 400
-        self._watched_files = set()
         self._last_dir_snapshot = None
         # 后台目录快照（兜底轮询）：懒创建的信号对象 + in-flight 去重标志
         self._snapshot_signals = None
@@ -2619,7 +2601,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         except Exception:
             pass
 
-        self._watched_files.clear()
         self._last_watcher_event.clear()
         self._last_file_event.clear()
         self._last_dir_snapshot = None
@@ -2990,7 +2971,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             runnable = _DirSnapshotRunnable(
                 path, self._snapshot_signals,
                 getattr(self, '_snapshot_generation', 0))
-            QThreadPool.globalInstance().start(runnable)
+            _snapshot_thread_pool().start(runnable)
         except Exception as e:
             self._snapshot_inflight = False
             debug_print(f"[DirPoll] Failed to start snapshot worker: {e}")
@@ -3338,6 +3319,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
             message = (tr("后台复制已开始，可继续操作其他标签页（{} 可取消）").format(key) if key
                        else tr("后台复制已开始，可继续操作其他标签页"))
             show_toast(self, tr("提示"), message, level="info", duration=2600)
+        elif op_type == 'move':
+            show_toast(self, tr("提示"), tr("后台移动已开始，完成后可在“工具”菜单中撤销"), level="info", duration=2600)
         elif op_type in ('delete', 'permanent_delete'):
             show_toast(self, tr("提示"), tr("删除任务已开始，可在文件任务面板查看进度"), level="info", duration=2600)
 

@@ -1,5 +1,6 @@
 """后台文件任务、同名冲突处理与目录比较。"""
 
+import errno
 import os
 import queue
 import shutil
@@ -51,6 +52,7 @@ class FileBatchOpWorker(QThread):
         self.copy_state = {name: dict(state.get(name, {})) for name in ('targets', 'completed')}
         self.retry_paths = []
         self._completed_sources = set()
+        self.moved = []  # 成功重命名/移动的 (新路径, 原路径)，用于撤销
 
     def request_cancel(self):
         self._cancel_requested = True
@@ -158,55 +160,43 @@ class FileBatchOpWorker(QThread):
 
         shutil.rmtree(path, onerror=_onerror)
 
-    @staticmethod
-    def _estimate_path_units(path):
-        """估算工作量：文件/目录总条目数（用于更细粒度进度显示）。"""
+    def _move_path(self, source, target):
+        """移动或重命名单个文件/目录；跨盘时先完整复制，全部成功后才删除来源。"""
+        same_entry = os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(source))
+        if os.path.lexists(target) and not same_entry:
+            raise FileExistsError(target)
         try:
-            if os.path.isfile(path):
-                return 1
-            if not os.path.isdir(path):
-                return 1
-            total = 1  # 根目录本身
-            for root, dirs, files in os.walk(path):
-                total += len(dirs) + len(files)
-            return max(1, total)
-        except Exception:
-            return 1
+            os.rename(source, target)
+            return
+        except OSError as error:
+            # ERROR_NOT_SAME_DEVICE(17)：跨盘不能直接重命名
+            if getattr(error, 'winerror', None) != 17 and error.errno != errno.EXDEV:
+                raise
+        if os.path.isdir(source):
+            if self._is_reparse_path(source):
+                raise ValueError(tr("暂不支持移动目录链接: ") + source)
+            errors = self._copy_dir_cancelable(source, target)
+            self._raise_if_cancelled()
+            if errors:
+                raise RuntimeError("; ".join(errors[:5]))
+            self._rmtree_robust(source)
+        else:
+            self.bytes_total += os.path.getsize(source)
+            self._copy_file_task(source, target)
+            self._retry_remove_once_cleared(os.remove, source)
 
-    def _estimate_total_units(self):
-        total = 0
-        for p in self.src_paths:
-            total += self._estimate_path_units(p)
-        return max(1, total)
-
-    @staticmethod
-    def _collect_copy_tasks(src_dir, dst_dir):
-        """收集目录复制任务：目录创建顺序执行，文件复制可并发。"""
-        dirs_to_create = [dst_dir]
-        file_tasks = []
-        for root, dirs, files in os.walk(src_dir):
-            rel = os.path.relpath(root, src_dir)
-            dst_root = dst_dir if rel == '.' else os.path.join(dst_dir, rel)
-            for dname in dirs:
-                dirs_to_create.append(os.path.join(dst_root, dname))
-            for fname in files:
-                src_file = os.path.join(root, fname)
-                dst_file = os.path.join(dst_root, fname)
-                file_tasks.append((src_file, dst_file, fname))
-        return dirs_to_create, file_tasks
-
-    @classmethod
-    def _collect_delete_tasks(cls, src_dir):
-        """收集目录删除任务：文件可并发删除，目录按深度逆序删除。"""
+    def _collect_delete_tasks(self, src_dir):
+        """收集目录删除任务：文件可并发删除，目录按深度逆序删除；遍历过程中可取消。"""
         file_tasks = []
         dirs_to_remove = []
         def fail_walk(error):
             raise error
 
         for root, dirs, files in os.walk(src_dir, topdown=True, followlinks=False, onerror=fail_walk):
+            self._raise_if_cancelled()
             for name in dirs + files:
                 path = os.path.join(root, name)
-                if cls._is_reparse_path(path):
+                if self._is_reparse_path(path):
                     raise ValueError(tr("永久删除拒绝包含链接的目录: ") + path)
             for fname in files:
                 fpath = os.path.join(root, fname)
@@ -362,6 +352,8 @@ class FileBatchOpWorker(QThread):
 
     def _delete_dir_cancelable(self, src_dir):
         file_tasks, dirs_to_remove = self._collect_delete_tasks(src_dir)
+        # 根目录已按 1 个单位计入总量，这里补上目录内实际条目数，避免进度超过 100%。
+        self.total_units += len(file_tasks) + len(dirs_to_remove) - 1
         delete_errors = self._run_parallel_file_tasks(
             file_tasks,
             task_runner=lambda t: self._delete_file_task(t[0]),
@@ -453,6 +445,53 @@ class FileBatchOpWorker(QThread):
                         self.failed_paths.append(src)
                         errors.append(f"{src}: {e}")
 
+            elif self.op_type == 'move':
+                if not self.dst_dir or not os.path.isdir(self.dst_dir):
+                    self.failed_paths = list(self.src_paths)
+                    self.retry_paths = list(self.src_paths)
+                    self.completed.emit(self.op_type, 0, len(self.src_paths), [tr("移动失败：目标目录无效")])
+                    return
+                for src in self.src_paths:
+                    try:
+                        self._raise_if_cancelled()
+                        src_norm = os.path.normpath(src)
+                        name = os.path.basename(src_norm) or 'item'
+                        target = os.path.join(self.dst_dir, name)
+                        if os.path.normcase(os.path.dirname(src_norm)) == os.path.normcase(os.path.normpath(self.dst_dir)):
+                            raise ValueError(tr("来源已在目标目录中"))
+                        if self.conflict_actions.get(src) == 'skip' and os.path.lexists(target):
+                            self.skipped_count += 1
+                            self._completed_sources.add(src)
+                            self.done_units += 1
+                            self._emit_progress(name)
+                            continue
+                        dst_path = self._make_unique_path(target)
+                        if os.path.isdir(src_norm):
+                            source_real = os.path.normcase(os.path.realpath(src_norm))
+                            target_real = os.path.normcase(os.path.realpath(dst_path))
+                            try:
+                                nested = os.path.commonpath([source_real, target_real]) == source_real
+                            except ValueError:
+                                nested = False
+                            if nested:
+                                raise ValueError(tr("不能将目录移动到自身或其子目录"))
+                        self._move_path(src_norm, dst_path)
+                        self.moved.append((dst_path, src_norm))
+                        self.done_units += 1
+                        self._emit_progress(name)
+                        self.ok_count += 1
+                        self._completed_sources.add(src)
+                    except RuntimeError as e:
+                        if str(e) == "FILE_OP_CANCELLED":
+                            break
+                        self.fail_count += 1
+                        self.failed_paths.append(src)
+                        errors.append(f"{src}: {e}")
+                    except Exception as e:
+                        self.fail_count += 1
+                        self.failed_paths.append(src)
+                        errors.append(f"{src}: {e}")
+
             elif self.op_type in ('delete', 'permanent_delete'):
                 for src in self.src_paths:
                     try:
@@ -493,7 +532,9 @@ class FileBatchOpWorker(QThread):
                     self._raise_if_cancelled()
                     target = self.rename_plan[source]
                     normalized = os.path.normcase(os.path.abspath(target))
-                    if normalized in destinations or os.path.lexists(target):
+                    # 仅改大小写时目标在 Windows 上与来源是同一项，不算冲突
+                    case_only = normalized == os.path.normcase(os.path.abspath(source))
+                    if normalized in destinations or (os.path.lexists(target) and not case_only):
                         raise FileExistsError(target)
                     if not os.path.lexists(source):
                         raise FileNotFoundError(source)
@@ -501,10 +542,17 @@ class FileBatchOpWorker(QThread):
                 for source in self.src_paths:
                     self._raise_if_cancelled()
                     try:
-                        os.rename(source, self.rename_plan[source])
+                        self._move_path(source, self.rename_plan[source])
+                        self.moved.append((self.rename_plan[source], source))
                         self.ok_count += 1
                         self._completed_sources.add(source)
-                    except OSError as error:
+                    except RuntimeError as error:
+                        if str(error) == "FILE_OP_CANCELLED":
+                            raise
+                        self.fail_count += 1
+                        self.failed_paths.append(source)
+                        errors.append(f"{source}: {error}")
+                    except (OSError, ValueError) as error:
                         self.fail_count += 1
                         self.failed_paths.append(source)
                         errors.append(f"{source}: {error}")
@@ -603,11 +651,12 @@ class FileTaskPanel(QDialog):
         return running, failed
 
     def start_task(self, op_type, paths, destination=None, max_workers=0, tab=None, rename_plan=None,
-                   conflict_actions=None, resume_state=None):
+                   conflict_actions=None, resume_state=None, undo=False):
         worker = FileBatchOpWorker(op_type, paths, destination, self, max_workers=max_workers, resume_state=resume_state)
         worker.rename_plan = dict(rename_plan or {})
         worker.conflict_actions = dict(conflict_actions or {})
-        operation_name = {'copy': '复制', 'delete': '回收站', 'permanent_delete': '永久删除', 'rename': '重命名'}
+        operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'permanent_delete': '永久删除',
+                          'rename': '撤销' if undo else '重命名'}
         location = destination or (paths[0] if paths else '')
         row = QTreeWidgetItem([tr(operation_name.get(op_type, op_type)), location, tr("运行中"), ''])
         row.setToolTip(1, '\n'.join(paths) + ('\n' + destination if destination else ''))
@@ -615,7 +664,8 @@ class FileTaskPanel(QDialog):
                   'destination': destination, 'max_workers': max_workers, 'errors': [],
               'failed': [], 'done': False, 'completed': False, 'cancelled': False,
               'rename_plan': worker.rename_plan, 'conflict_actions': worker.conflict_actions,
-              'retry_paths': [], 'resume_state': worker.copy_state, 'started': False}
+              'retry_paths': [], 'resume_state': worker.copy_state, 'started': False,
+              'moved': [], 'undo': bool(undo)}
         row.setData(0, Qt.UserRole, len(self.records))
         self.records.append(record)
         self.table.addTopLevelItem(row)
@@ -656,6 +706,7 @@ class FileTaskPanel(QDialog):
         record['errors'] = list(errors)
         record['failed'] = list(worker.failed_paths)
         record['retry_paths'] = list(worker.retry_paths)
+        record['moved'] = [] if record.get('undo') else list(getattr(worker, 'moved', ()))
         record['completed'] = True
         record['cancelled'] = worker.cancelled
         if worker.cancelled:
@@ -728,6 +779,13 @@ class FileTaskPanel(QDialog):
 
     def has_running_tasks(self):
         return any(not entry['done'] for entry in self.records)
+
+    def last_undoable_record(self):
+        """最近一次已完成且仍可撤销的重命名/移动任务；撤销任务本身不再被撤销。"""
+        for record in reversed(self.records):
+            if record.get('completed') and record.get('moved'):
+                return record
+        return None
 
     def refresh_progress(self):
         for record in self.records:
@@ -853,32 +911,6 @@ class CopyConflictDialog(QDialog):
         return {source: combo.currentData() for source, combo in self._combos.items()}
 
 
-def _plan_batch_rename(paths, find_text, replacement):
-    import ntpath
-    if not find_text:
-        raise ValueError(tr("查找文本不能为空"))
-    plan = {}
-    targets = set()
-    sources = {ntpath.normcase(ntpath.abspath(path)) for path in paths}
-    reserved = {'CON', 'PRN', 'AUX', 'NUL'} | {f'{prefix}{number}' for prefix in ('COM', 'LPT') for number in range(1, 10)}
-    for source in paths:
-        old_name = ntpath.basename(source)
-        new_name = old_name.replace(find_text, replacement)
-        if old_name == new_name:
-            continue
-        if (not new_name or new_name in ('.', '..') or new_name.endswith((' ', '.'))
-                or any(character in '<>:"/\\|?*' or ord(character) < 32 for character in new_name)
-                or new_name.split('.')[0].upper() in reserved):
-            raise ValueError(tr("非法文件名: ") + new_name)
-        target = ntpath.join(ntpath.dirname(source), new_name)
-        normalized = ntpath.normcase(ntpath.abspath(target))
-        if normalized in targets or normalized in sources:
-            raise ValueError(tr("重命名目标冲突: ") + target)
-        targets.add(normalized)
-        plan[source] = target
-    return plan
-
-
 def _plan_swap_filenames(paths):
     if len(paths) != 2 or any(not os.path.isfile(path) for path in paths):
         raise ValueError(tr("请选择两个文件（不能选择文件夹）"))
@@ -902,7 +934,9 @@ def _swap_filenames(paths):
     if not plan:
         return
     sources = list(plan)
-    temporary = os.path.join(os.path.dirname(sources[0]), '.tabex-swap-' + uuid.uuid4().hex)
+    # 临时名保留原文件名，万一中途断电或崩溃，用户仍能认出这是哪个文件。
+    temporary = os.path.join(os.path.dirname(sources[0]),
+                             '.tabex-swap-' + uuid.uuid4().hex[:8] + '-' + os.path.basename(sources[0]))
     moves = [(sources[0], temporary), (sources[1], plan[sources[1]]), (temporary, plan[sources[0]])]
     completed = []
     try:

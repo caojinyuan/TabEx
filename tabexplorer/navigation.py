@@ -775,7 +775,6 @@ class NavigationMixin:
                     debug_print(f"[FileWatcher] Now watching: {path}")
                 else:
                     debug_print(f"[FileWatcher] Failed to watch: {path}")
-                self._refresh_file_watch_paths(path)
                 debug_print(f"[FileWatcher] Now watching: {self.file_watcher.directories()}")
         elif path_is_slow:
             # 慢盘不注册 watcher，清空上次快照，避免下次轮询用旧快照误判

@@ -259,13 +259,23 @@ class DiagnosticsTests(unittest.TestCase):
             try:
                 self.diagnostics.heartbeat(0.2)
                 self.diagnostics.heartbeat(0.5)
+                # 验证“0.3 秒内未写入”属于否定断言，必须实际等待一段时间
                 time.sleep(0.3)
                 self.assertEqual(path.stat().st_size, 0)
-                time.sleep(0.6)
+                # 超时后应写入：轮询文件大小（最多 5 秒），避免固定等待受机器负载影响
+                deadline = time.monotonic() + 5
+                while path.stat().st_size == 0 and time.monotonic() < deadline:
+                    time.sleep(0.02)
                 self.assertGreater(path.stat().st_size, 0)
+                # 栈分多次写入：等文件大小稳定后再记录，避免截到写入中途的大小
+                size = -1
+                while size != path.stat().st_size and time.monotonic() < deadline:
+                    size = path.stat().st_size
+                    time.sleep(0.05)
                 size = path.stat().st_size
                 self.diagnostics.heartbeat(0.2)
                 self.diagnostics.close()
+                # 验证关闭后不再写入同样是否定断言，需等待超过 0.2 秒的看门狗超时
                 time.sleep(0.5)
                 self.assertEqual(path.stat().st_size, size)
             finally:
@@ -322,6 +332,7 @@ class QtDiagnosticsTests(unittest.TestCase):
             export_diagnostics = module.MainWindow.export_diagnostics
             _diagnostic_export_finished = module.MainWindow._diagnostic_export_finished
             _capture_diagnostic_snapshot = module.MainWindow._capture_diagnostic_snapshot
+            _close_blocked = module.MainWindow._close_blocked
             _all_groups = lambda self: []
 
         host = ExportHost()

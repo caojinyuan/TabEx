@@ -3,10 +3,31 @@
 import json
 import os
 import sys
+import tempfile
 import time
 import uuid
 
 from .debuglog import _diagnostic_event
+
+
+def atomic_write_bytes(path, data, prefix='.tabex-', before_replace=None):
+    """写入同目录下的唯一临时文件并原子替换目标；失败时目标保持原样，临时文件被清理。"""
+    path = os.fspath(path)
+    descriptor, temporary = tempfile.mkstemp(prefix=prefix, suffix='.tmp',
+                                             dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if before_replace is not None:
+            before_replace()
+        os.replace(temporary, path)
+    finally:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
 
 
 def _preserve_unreadable_file(path):
@@ -68,8 +89,6 @@ class JsonFileStore:
     def save(self, value, indent=2):
         if self.write_blocked:
             return self.report_error(self.last_error)
-        temporary = self.path + '.tmp'
-        created = False
         try:
             if not isinstance(value, self.root_type):
                 raise ValueError('Invalid JSON data structure')
@@ -82,23 +101,12 @@ class JsonFileStore:
                 except FileNotFoundError:
                     pass
             if previous != content:
-                with open(temporary, 'w', encoding='utf-8') as handle:
-                    created = True
-                    handle.write(content)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, self.path)
+                # 每次保存使用独立的临时文件，避免同一文件的并发保存互相覆盖临时内容。
+                atomic_write_bytes(self.path, content.encode('utf-8'),
+                                   prefix=os.path.basename(self.path) + '.')
             self.last_written = content
             self.last_error = ''
             self._error_notified = False
             return True
         except (OSError, TypeError, ValueError) as error:
             return self.report_error(error)
-        finally:
-            if created:
-                try:
-                    os.remove(temporary)
-                except FileNotFoundError:
-                    pass
-                except OSError as error:
-                    self.report_error(error)

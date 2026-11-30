@@ -204,3 +204,75 @@ class FolderSizeChecker(QThread):
         self._mutex.lock()
         self.should_stop = True
         self._mutex.unlock()
+
+
+def _is_reparse_entry(entry):
+    """符号链接或目录联接（如“Application Data”）：统计时不跟随，避免重复计数和死循环。"""
+    try:
+        if entry.is_symlink():
+            return True
+        return bool(getattr(entry.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400)
+    except OSError:
+        return True
+
+
+class FolderSizeWorker(QThread):
+    """递归统计所选项目的文件数、文件夹数与总字节数；不跟随链接，可随时中断。"""
+    # 字节数可能超过 32 位 int，用 object 传递 Python 整数
+    progress = pyqtSignal(int, object)  # files, bytes
+    completed = pyqtSignal(int, int, object, list)  # files, folders, bytes, errors
+
+    MAX_ERRORS = 20
+
+    def __init__(self, paths, parent=None):
+        super().__init__(parent)
+        self.paths = list(paths)
+
+    def run(self):
+        files = folders = total = 0
+        errors = []
+        last_report = time.monotonic()
+
+        def note(error):
+            if len(errors) < self.MAX_ERRORS:
+                errors.append(str(error))
+
+        pending = []
+        for path in self.paths:
+            try:
+                if os.path.isdir(path):
+                    folders += 1
+                    pending.append(path)
+                else:
+                    files += 1
+                    total += os.stat(path, follow_symlinks=False).st_size
+            except OSError as error:
+                note(error)
+        while pending:
+            if self.isInterruptionRequested():
+                return
+            directory = pending.pop()
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if self.isInterruptionRequested():
+                            return
+                        try:
+                            if _is_reparse_entry(entry):
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                folders += 1
+                                pending.append(entry.path)
+                            else:
+                                files += 1
+                                total += entry.stat(follow_symlinks=False).st_size
+                        except OSError as error:
+                            note(error)
+            except OSError as error:
+                note(error)
+            now = time.monotonic()
+            if now - last_report >= 0.2:
+                last_report = now
+                self.progress.emit(files, total)
+        if not self.isInterruptionRequested():
+            self.completed.emit(files, folders, total, errors)

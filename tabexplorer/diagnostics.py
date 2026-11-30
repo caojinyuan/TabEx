@@ -15,6 +15,7 @@ import uuid
 import zipfile
 
 from .constants import DEBUG_LOG_BACKUP_COUNT
+from .json_store import atomic_write_bytes
 
 
 MAX_LOG_BYTES = 256 * 1024
@@ -100,14 +101,7 @@ def _process_alive(pid):
 
 
 def _write_json(path, value):
-    descriptor, temporary = tempfile.mkstemp(prefix='.diagnostic-', dir=str(path.parent))
-    try:
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as target:
-            json.dump(value, target, ensure_ascii=True, indent=2)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.remove(temporary)
+    atomic_write_bytes(path, json.dumps(value, ensure_ascii=True, indent=2).encode('utf-8'), prefix='.diagnostic-')
 
 
 class Diagnostics:

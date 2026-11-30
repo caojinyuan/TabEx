@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # 由底层到上层排列：同名对象以最先出现的模块（即定义处）为准
 MODULE_NAMES = (
     'paths', 'i18n', 'constants', 'debuglog', 'json_store', 'theme', 'menus', 'diagnostics', 'system', 'hotkeys', 'title_shortcuts', 'ocr_backend', 'ocr', 'preview', 'checksums',
-    'widgets', 'commands', 'context_tools', 'updates', 'workers', 'search', 'frequent', 'fileops', 'file_basket', 'pathbar', 'bookmarks', 'shellview', 'netstatus', 'screenshot',
-    'navigation', 'explorer_tab', 'tabbar', 'ai_actions', 'chat', 'settings', 'persistence', 'workspace',
+    'widgets', 'commands', 'context_tools', 'updates', 'workers', 'search', 'frequent', 'fileops', 'batch_rename', 'file_basket', 'pathbar', 'bookmarks', 'shellview', 'netstatus', 'screenshot',
+    'navigation', 'explorer_tab', 'tabbar', 'ai_actions', 'chat', 'settings', 'persistence', 'workspace', 'titlebar',
     'mainwindow', 'app',
 )
 MODULE_FILES = [ROOT / 'tabexplorer' / f'{name}.py' for name in MODULE_NAMES]

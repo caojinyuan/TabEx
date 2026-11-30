@@ -34,6 +34,7 @@ from .constants import (
 from .debuglog import debug_print, set_debug_mode, set_explorer_monitor_debug
 from .system import (
     get_process_memory_usage_mb, get_process_resources, get_system_cpu_percent, get_system_memory_status, HAS_PYWIN,
+    format_file_size,
     is_supported_title_shortcut_path, launch_detached, launch_shell_tool, normalize_external_launch_dir,
     normalize_terminal_tool_name, _retain_thread_until_finished, _retained_background_threads,
     _thread_name_summary,
@@ -45,6 +46,7 @@ from .hotkeys import (
     _TOOLBAR_HOTKEY_TOOLTIPS,
 )
 from .title_shortcuts import TitleShortcutBar
+from .titlebar import TitlebarMixin
 from .preview import file_view_has_focus, is_typing_key, TYPING_GUARD_SECONDS
 from .widgets import (
     _active_toasts, _build_te_icon, CommandCenter, _pinned_tab_icon, ResizableSplitter, _set_tool_icon, show_toast,
@@ -53,12 +55,13 @@ from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
     UpdateCheckWorker, _version_tuple,
 )
-from .workers import DiagnosticExportWorker, QuickFindWorker, OpenPathWorker
+from .workers import DiagnosticExportWorker, FolderSizeWorker, QuickFindWorker, OpenPathWorker
 from .search import apply_runtime_performance_config, QuickFindResultsDialog, _search_cache, SearchDialog
 from .fileops import (
     _confirm_file_preview, CopyConflictDialog, DirectoryCompareDialog, FileTaskPanel, _find_copy_conflicts,
-    _plan_batch_rename, _plan_swap_filenames, _swap_filenames,
+    _plan_swap_filenames, _swap_filenames,
 )
+from .batch_rename import BatchRenameDialog
 from .bookmarks import BookmarkDialog, BookmarkManager, BookmarkManagerDialog, _preserve_unreadable_file, is_builtin_bookmark
 from .shellview import (
     _explorer_location_to_path, _ieb_keyboard_filter, _path_is_slow_for_shell, _shell_file_operation_window_open,
@@ -98,7 +101,7 @@ def _remove_tab_and_page(tab_widget, index):
         page.deleteLater()
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, TitlebarMixin):
     def _is_control_panel_path_for_monitor(self, path):
         """判断路径是否为控制面板或其子目录（供Explorer Monitor用）"""
         if not path:
@@ -2608,508 +2611,6 @@ class MainWindow(QMainWindow):
         else:
             event.ignore()
     
-    def create_custom_titlebar(self, main_layout):
-        """创建工具栏（系统原生标题栏下方的功能按钮区域）"""
-        # 根据DPI调整工具栏高度（多 1px 给底部分隔线）
-        titlebar_height = int(32 * getattr(self, 'dpi_scale', 1.0)) + 1
-        titlebar = QWidget()
-        titlebar.setObjectName('tabexTitleBar')
-        titlebar.setFixedHeight(titlebar_height)
-        # Windows 11 下系统标题栏与工具栏同色（见 theme.apply_window_frame），合成 VS Code 式的标题区
-        _theme.bind_style(titlebar, "* { background-color: @titlebar-bg; }"
-                                    "QWidget#tabexTitleBar { border-bottom: 1px solid @titlebar-border; }")
-        titlebar_layout = QHBoxLayout(titlebar)
-        titlebar_layout.setContentsMargins(10, 0, 0, 0)
-        titlebar_layout.setSpacing(0)
-        # 命令中心居中，功能按钮区域始终靠右紧凑排列。
-        titlebar_layout.addStretch(1)
-        self.command_center = CommandCenter(titlebar, getattr(self, 'dpi_scale', 1.0))
-        self.command_center.setToolTip(_hotkey_hint(self.config, tr('搜索标签、书签和常用目录'), 'quick_open'))
-        self.command_center.clicked.connect(lambda: self.show_quick_open())
-        titlebar_layout.addWidget(self.command_center)
-        titlebar_layout.addStretch(1)
-        
-        # 保存引用（兼容其他代码对 titlebar_widget 的引用）
-        self.titlebar_widget = titlebar
-        
-        # TortoiseGit 按钮（可在设置中启用/禁用）
-        btn_size = int(32 * getattr(self, 'dpi_scale', 1.0))
-        btn_font_size = int(14 * getattr(self, 'dpi_scale', 1.0))
-        btn_radius = int(4 * getattr(self, 'dpi_scale', 1.0))
-
-        # 标题栏快捷方式区域（位于 Git 按钮左侧）
-        shortcut_btn_size = max(int(24 * getattr(self, 'dpi_scale', 1.0)), btn_size - int(6 * getattr(self, 'dpi_scale', 1.0)))
-        icon_size = max(14, int(shortcut_btn_size * 0.62))
-        self.title_shortcut_bar = TitleShortcutBar(self, icon_size=icon_size, button_size=shortcut_btn_size)
-        self.title_shortcut_bar.shortcutDropped.connect(self.on_title_shortcut_dropped)
-        self.title_shortcut_bar.shortcutClicked.connect(self.open_title_shortcut)
-        self.title_shortcut_bar.shortcutsChanged.connect(self.on_title_shortcuts_changed)
-        self.refresh_title_shortcuts_ui()
-        titlebar_layout.addWidget(self.title_shortcut_bar)
-
-        git_btn_style = f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                font-weight: bold;
-                color: #333;
-            }}
-            QPushButton:hover {{
-                background: #e0e0e0;
-            }}
-            QPushButton:pressed {{
-                background: #d0d0d0;
-            }}
-        """
-
-        # 快捷方式区域与 Git 区域分隔线
-        self.shortcut_git_separator = QFrame()
-        self.shortcut_git_separator.setFrameShape(QFrame.VLine)
-        self.shortcut_git_separator.setFrameShadow(QFrame.Plain)
-        _theme.bind_style(self.shortcut_git_separator, "background-color: @chrome-border; max-width: 1px;")
-        self.shortcut_git_separator.setFixedWidth(1)
-        self.shortcut_git_separator.setFixedHeight(int(20 * getattr(self, 'dpi_scale', 1.0)))
-        titlebar_layout.addWidget(self.shortcut_git_separator)
-        
-        # Git Log 按钮
-        self.git_log_button = QPushButton("🐢")
-        self.git_log_button.setToolTip(tr("打开 TortoiseGit 日志"))
-        self.git_log_button.setFixedSize(btn_size, btn_size)
-        self.git_log_button.setStyleSheet(git_btn_style)
-        self.git_log_button.clicked.connect(self.open_tortoisegit_log_current_tab)
-        titlebar_layout.addWidget(self.git_log_button)
-        
-        # Git Commit 按钮
-        self.git_commit_button = QPushButton("📤")
-        self.git_commit_button.setToolTip(tr("打开 TortoiseGit 提交窗口"))
-        self.git_commit_button.setFixedSize(btn_size, btn_size)
-        self.git_commit_button.setStyleSheet(git_btn_style)
-        self.git_commit_button.clicked.connect(self.open_tortoisegit_commit_current_tab)
-        titlebar_layout.addWidget(self.git_commit_button)
-
-        # 工具按钮文字样式
-        tool_btn_font_size = max(int(8 * getattr(self, 'dpi_scale', 1.0)), 8)
-        def _tool_btn_style(color):
-            return f"""
-                QPushButton {{
-                    background: transparent;
-                    border: none;
-                    border-radius: {btn_radius}px;
-                    font-size: {tool_btn_font_size}pt;
-                    font-weight: bold;
-                    color: {color};
-                    padding: 0px;
-                }}
-                QPushButton:hover {{
-                    background: #e0e0e0;
-                }}
-                QPushButton:pressed {{
-                    background: #d0d0d0;
-                }}
-            """
-
-        # Git 与终端/工具按钮组之间的分隔线
-        self.git_tools_separator = QFrame()
-        self.git_tools_separator.setFrameShape(QFrame.VLine)
-        self.git_tools_separator.setFrameShadow(QFrame.Plain)
-        _theme.bind_style(self.git_tools_separator, "background-color: @chrome-border; max-width: 1px;")
-        self.git_tools_separator.setFixedWidth(1)
-        self.git_tools_separator.setFixedHeight(int(20 * getattr(self, 'dpi_scale', 1.0)))
-        titlebar_layout.addWidget(self.git_tools_separator)
-
-        # 终端/工具按钮组（位于 Git 按钮右侧）
-        self.cmd_button = QPushButton("CMD")
-        self.cmd_button.setToolTip(tr("在当前标签页路径打开 cmd"))
-        self.cmd_button.setFixedSize(btn_size, btn_size)
-        self.cmd_button.setStyleSheet(_tool_btn_style("#1a1a1a"))
-        self.cmd_button.clicked.connect(self.open_cmd_current_tab)
-        titlebar_layout.addWidget(self.cmd_button)
-
-        self.powershell_button = QPushButton("PS")
-        self.powershell_button.setToolTip(tr("在当前标签页路径打开 PowerShell"))
-        self.powershell_button.setFixedSize(btn_size, btn_size)
-        self.powershell_button.setStyleSheet(_tool_btn_style("#2979ff"))
-        self.powershell_button.clicked.connect(self.open_powershell_current_tab)
-        titlebar_layout.addWidget(self.powershell_button)
-
-        self.git_bash_button = QPushButton("GB")
-        self.git_bash_button.setToolTip(tr("在当前标签页路径打开 Git Bash"))
-        self.git_bash_button.setFixedSize(btn_size, btn_size)
-        self.git_bash_button.setStyleSheet(_tool_btn_style("#e44d26"))
-        self.git_bash_button.clicked.connect(self.open_git_bash_current_tab)
-        titlebar_layout.addWidget(self.git_bash_button)
-
-        self.calculator_button = QPushButton("CAL")
-        self.calculator_button.setToolTip(tr("打开计算器"))
-        self.calculator_button.setFixedSize(btn_size, btn_size)
-        self.calculator_button.setStyleSheet(_tool_btn_style("#c43e1c"))
-        self.calculator_button.clicked.connect(self.open_calculator)
-        titlebar_layout.addWidget(self.calculator_button)
-        
-        # 分隔线（可选）
-        separator = QFrame()
-        separator.setFrameShape(QFrame.VLine)
-        separator.setFrameShadow(QFrame.Plain)
-        _theme.bind_style(separator, "background-color: @chrome-border; max-width: 1px;")
-        separator.setFixedWidth(1)
-        separator.setFixedHeight(int(20 * getattr(self, 'dpi_scale', 1.0)))
-        titlebar_layout.addWidget(separator)
-        
-        # 标签栏导航按钮（从标签栏移到这里）
-        # 后退按钮
-        self.back_button = QPushButton("◀")
-        self.back_button.setToolTip(_toolbar_hotkey_tooltip(self, 'back_button'))
-        self.back_button.setFixedSize(btn_size, btn_size)
-        self.back_button.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                font-weight: bold;
-                color: #202020;
-            }}
-            QPushButton:hover:!disabled {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed:!disabled {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-            QPushButton:disabled {{
-                color: #c0c0c0;
-            }}
-        """)
-        self.back_button.clicked.connect(self.go_back_current_tab)
-        self.back_button.setEnabled(False)
-        titlebar_layout.addWidget(self.back_button)
-        
-        # 前进按钮
-        self.forward_button = QPushButton("▶")
-        self.forward_button.setToolTip(_toolbar_hotkey_tooltip(self, 'forward_button'))
-        self.forward_button.setFixedSize(btn_size, btn_size)
-        self.forward_button.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                font-weight: bold;
-                color: #202020;
-            }}
-            QPushButton:hover:!disabled {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed:!disabled {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-            QPushButton:disabled {{
-                color: #c0c0c0;
-            }}
-        """)
-        self.forward_button.clicked.connect(self.go_forward_current_tab)
-        self.forward_button.setEnabled(False)
-        titlebar_layout.addWidget(self.forward_button)
-        
-        # 新建标签页按钮
-        self.add_tab_button = QPushButton("+")
-        self.add_tab_button.setToolTip(_toolbar_hotkey_tooltip(self, 'add_tab_button'))
-        self.add_tab_button.setFixedSize(btn_size, btn_size)
-        self.add_tab_button.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-                font-weight: 500;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-        """)
-        self.add_tab_button.clicked.connect(self.add_new_tab)
-        titlebar_layout.addWidget(self.add_tab_button)
-        
-        # 恢复标签页按钮
-        self.reopen_tab_button = QPushButton("↺")
-        self.reopen_tab_button.setToolTip(_toolbar_hotkey_tooltip(self, 'reopen_tab_button'))
-        self.reopen_tab_button.setFixedSize(btn_size, btn_size)
-        self.reopen_tab_button.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                font-weight: bold;
-                color: #202020;
-            }}
-            QPushButton:hover:!disabled {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed:!disabled {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-            QPushButton:disabled {{
-                color: #c0c0c0;
-            }}
-        """)
-        self.reopen_tab_button.clicked.connect(self.reopen_closed_tab)
-        self.reopen_tab_button.setEnabled(False)
-        titlebar_layout.addWidget(self.reopen_tab_button)
-
-        from PyQt5.QtWidgets import QStyle
-        self.tab_list_button = QToolButton(self)
-        self.tab_list_button.setToolTip(tr('查找标签'))
-        self.tab_list_button.setFixedSize(btn_size, btn_size)
-        _set_tool_icon(self.tab_list_button, 'view-list-details', QStyle.SP_FileDialogListView)
-        self.tab_list_button.clicked.connect(self.show_tab_list)
-        titlebar_layout.addWidget(self.tab_list_button)
-        
-        # 搜索按钮
-        self.search_button = QPushButton("⌕")
-        self.search_button.setToolTip(_toolbar_hotkey_tooltip(self, 'search_button'))
-        self.search_button.setFixedSize(btn_size, btn_size)
-        search_icon_size = int(13 * getattr(self, 'dpi_scale', 1.0))
-        self.search_button.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {search_icon_size}pt;
-                padding: 2px;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                border: 1px solid #d0d0d0;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                border: 1px solid #c0c0c0;
-                color: #000000;
-            }}
-        """)
-        self.search_button.clicked.connect(self.show_search_dialog)
-        titlebar_layout.addWidget(self.search_button)
-
-        from PyQt5.QtWidgets import QStyle
-        self.workspace_tools_button = QToolButton(self)
-        self.workspace_tools_button.setText(tr("工具"))
-        self.workspace_tools_button.setToolTip(tr("工作区与文件工具"))
-        _set_tool_icon(self.workspace_tools_button, 'workspace-tools', QStyle.SP_FileDialogDetailedView)
-        self.workspace_tools_button.setFixedSize(btn_size, btn_size)
-        self.workspace_tools_button.setPopupMode(QToolButton.InstantPopup)
-        tools_menu = QMenu(self.workspace_tools_button)
-        _theme.bind_style(tools_menu, _theme.GLOBAL_CSS)
-        self._populate_workspace_tools_menu(tools_menu)
-        self.workspace_tools_menu = tools_menu
-        self.workspace_tools_button.setMenu(tools_menu)
-        tools_menu.setToolTipsVisible(True)
-        tools_menu.aboutToShow.connect(lambda: self._refresh_context_actions())
-        titlebar_layout.addWidget(self.workspace_tools_button)
-
-        self.file_tasks_button = QToolButton(self)
-        self.file_tasks_button.setFixedSize(int(64 * self.dpi_scale), btn_size)
-        self.file_tasks_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.file_tasks_button.clicked.connect(self.show_file_tasks)
-        titlebar_layout.addWidget(self.file_tasks_button)
-        self._update_task_indicator()
-
-        # 插入分组按钮
-        self.insert_group_btn = QPushButton("☰")
-        self.insert_group_btn.setToolTip(_toolbar_hotkey_tooltip(self, 'insert_group_btn'))
-        self.insert_group_btn.setFixedSize(btn_size, btn_size)
-        self.insert_group_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-        """)
-        self.insert_group_btn.clicked.connect(self.insert_tab_group_marker)
-        titlebar_layout.addWidget(self.insert_group_btn)
-        
-        # 分屏对比按钮（切换右侧第二个独立浏览面板）
-        self.split_view_btn = QPushButton("◫")
-        self.split_view_btn.setToolTip(_toolbar_hotkey_tooltip(self, 'split_view_btn'))
-        self.split_view_btn.setFixedSize(btn_size, btn_size)
-        self.split_view_btn.setCheckable(True)
-        self.split_view_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-            QPushButton:checked {{
-                background: #BBDEFB;
-                color: #1565C0;
-            }}
-        """)
-        self.split_view_btn.clicked.connect(self.toggle_split_view)
-        titlebar_layout.addWidget(self.split_view_btn)
-        
-        # 书签管理按钮
-        bookmark_btn = QPushButton("★")
-        bookmark_btn.setToolTip(tr("书签管理"))
-        bookmark_btn_width = int(40 * getattr(self, 'dpi_scale', 1.0))
-        bookmark_btn.setFixedSize(bookmark_btn_width, titlebar_height)
-        bookmark_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-        """)
-        bookmark_btn.clicked.connect(self.show_bookmark_manager_dialog)
-        titlebar_layout.addWidget(bookmark_btn)
-        
-        # 设置按钮
-        settings_btn = QPushButton("⚙")
-        settings_btn.setToolTip(tr("设置"))
-        settings_btn.setFixedSize(bookmark_btn_width, titlebar_height)
-        settings_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-        """)
-        settings_btn.clicked.connect(self.show_settings_menu)
-        titlebar_layout.addWidget(settings_btn)
-
-        # AI 助手面板切换按钮
-        self.ai_chat_btn = QPushButton("🤖")
-        self.ai_chat_btn.setToolTip(tr("AI 助手面板"))
-        self.ai_chat_btn.setFixedSize(bookmark_btn_width, titlebar_height)
-        self.ai_chat_btn.setCheckable(True)
-        self.ai_chat_btn.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                border: none;
-                border-radius: {btn_radius}px;
-                font-size: {btn_font_size}pt;
-                color: #202020;
-            }}
-            QPushButton:hover {{
-                background: #e5e5e5;
-                color: #000000;
-            }}
-            QPushButton:checked {{
-                background: #BBDEFB;
-                color: #1565C0;
-            }}
-            QPushButton:pressed {{
-                background: #d5d5d5;
-                color: #000000;
-            }}
-        """)
-        self.ai_chat_btn.clicked.connect(self.toggle_chat_panel)
-        # 初始化时同步按钮状态
-        chat_config = self.config.get("ai_chat", {})
-        panel_visible = chat_config.get("panel_visible", False)
-        ai_enabled = chat_config.get("enabled", True)
-        self.ai_chat_btn.setChecked(panel_visible)
-        self.ai_chat_btn.setVisible(ai_enabled)
-        titlebar_layout.addWidget(self.ai_chat_btn)
-        
-        # 系统原生标题栏已提供最小化/最大化/关闭按钮，无需自定义
-        from PyQt5.QtWidgets import QStyle
-        icons = (
-            (self.git_log_button, 'app-tortoisegit-log', QStyle.SP_DirLinkIcon),
-            (self.git_commit_button, 'app-tortoisegit-commit', QStyle.SP_ArrowUp),
-            (self.git_bash_button, 'app-git-bash', QStyle.SP_ComputerIcon),
-            (self.cmd_button, 'app-cmd', QStyle.SP_ComputerIcon),
-            (self.powershell_button, 'app-powershell', QStyle.SP_DesktopIcon),
-            (self.calculator_button, 'accessories-calculator', QStyle.SP_FileDialogDetailedView),
-            (self.back_button, 'go-previous', QStyle.SP_ArrowBack),
-            (self.forward_button, 'go-next', QStyle.SP_ArrowForward),
-            (self.add_tab_button, 'tab-new', QStyle.SP_FileDialogNewFolder),
-            (self.reopen_tab_button, 'edit-undo', QStyle.SP_BrowserReload),
-            (self.search_button, 'edit-find', QStyle.SP_FileDialogContentsView),
-            (self.insert_group_btn, 'view-group', QStyle.SP_DirOpenIcon),
-            (self.split_view_btn, 'view-split-left-right', QStyle.SP_TitleBarNormalButton),
-            (bookmark_btn, 'user-bookmarks', QStyle.SP_DirIcon),
-            (settings_btn, 'preferences-system', QStyle.SP_FileDialogInfoView),
-            (self.ai_chat_btn, 'help-contents', QStyle.SP_MessageBoxInformation),
-        )
-        toolbar_style = (
-            'QPushButton, QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px;'
-            ' padding: 0; color: @titlebar-fg; }'
-            'QPushButton:hover:!disabled, QToolButton:hover:!disabled { background: @toolbar-hover-bg; }'
-            'QPushButton:pressed, QToolButton:pressed { background: @toolbar-active-bg; }'
-            'QPushButton:checked, QToolButton:checked { background: @toolbar-checked-bg;'
-            ' border-color: @toolbar-checked-border; }'
-            'QPushButton:focus, QToolButton:focus { border-color: @focus-border; }'
-        )
-        for button, theme, fallback in icons:
-            button.setText('')
-            button.setFixedSize(btn_size, btn_size)
-            _set_tool_icon(button, theme, fallback, max(16, int(18 * self.dpi_scale)))
-            _theme.bind_style(button, toolbar_style)
-        for button in (self.workspace_tools_button, self.file_tasks_button, self.tab_list_button):
-            _theme.bind_style(button, toolbar_style)
-            button.setAccessibleName(button.toolTip())
-        self.bookmark_button = bookmark_btn
-        self.settings_button = settings_btn
-        for button in (self.cmd_button, self.powershell_button, self.git_bash_button,
-                       self.git_log_button, self.git_commit_button):
-            button.setProperty('pane_hint', button.toolTip())
-        main_layout.addWidget(titlebar)
-    
     def toggle_maximize(self):
         """切换最大化/还原窗口"""
         if self.isMaximized():
@@ -3530,6 +3031,120 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as error:
             show_toast(self, tr("重命名失败"), str(error), level="error")
 
+    def copy_selection_to_other_pane(self):
+        self._transfer_selection_to_other_pane('copy')
+
+    def move_selection_to_other_pane(self):
+        self._transfer_selection_to_other_pane('move')
+
+    def _transfer_selection_to_other_pane(self, op_type):
+        """分屏时把当前一侧的选中项复制/移动到另一侧当前目录（类似双栏文件管理器的 F5/F6）。"""
+        split = self._get_split_pane()
+        if split is None:
+            show_toast(self, tr("提示"), tr('请先开启左右分屏'), level="warning")
+            return
+        source = self.get_active_pane()
+        target = self.get_current_tab_widget() if source is split else split
+        if source is None or target is None or not hasattr(source, '_get_selected_paths'):
+            return
+        paths = [p for p in (source._get_selected_paths() or []) if p and os.path.exists(p)]
+        if not paths:
+            show_toast(self, tr("提示"), tr("请先选择要复制的文件或文件夹"), level="warning")
+            return
+        dst_dir = getattr(target, 'current_path', '') or ''
+        if not dst_dir or dst_dir.startswith(('shell:', '::')):
+            show_toast(self, tr("提示"), tr("另一侧不是文件夹，无法复制或移动"), level="warning")
+            return
+        if os.path.normcase(os.path.normpath(dst_dir)) == os.path.normcase(
+                os.path.normpath(getattr(source, 'current_path', '') or '')):
+            show_toast(self, tr("提示"), tr("两侧是同一个目录"), level="warning")
+            return
+        conflict_actions = {}
+        if not target._is_slow_path(dst_dir):
+            conflicts = _find_copy_conflicts(paths, dst_dir)
+            if conflicts:
+                dialog = CopyConflictDialog(conflicts, dst_dir, self)
+                accepted = dialog.exec_() == QDialog.Accepted
+                conflict_actions = dialog.actions()
+                dialog.deleteLater()
+                self._guard_shortcuts_after_modal()
+                if not accepted:
+                    return
+                if all(conflict_actions.get(p) == 'skip' for p in paths):
+                    show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
+                    return
+        source._run_file_batch_op(op_type, paths, dst_dir, conflict_actions=conflict_actions)
+
+    def undo_last_file_operation(self):
+        """撤销最近一次重命名或移动：确认文件仍在新位置、原位置空闲后，预览并移回原位。"""
+        panel = self.get_file_task_panel()
+        record = panel.last_undoable_record()
+        if record is None:
+            show_toast(self, tr("提示"), tr("没有可撤销的重命名或移动"), level="info")
+            return
+        plan = {new: old for new, old in record['moved']}
+        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+        changed = [new for new in plan if not os.path.lexists(new)]
+        changed += [old for new, old in plan.items() if os.path.lexists(old) and not same(new, old)]
+        if changed:
+            show_toast(self, tr("无法撤销"), tr("文件已被改动：{}").format('\n'.join(changed[:5])), level="warning")
+            return
+        before = '\n'.join(plan) + '\n'
+        after = '\n'.join(plan.values()) + '\n'
+        if not _confirm_file_preview(self, tr("撤销文件操作"), tr("确认将以下项目恢复到原位置"), before, after):
+            return
+        record['moved'] = []
+        panel.start_task('rename', list(plan), rename_plan=plan, undo=True)
+        self.show_file_tasks()
+
+    def calculate_selected_folder_size(self):
+        """后台统计选中项（未选中时为当前目录）的大小并显示在状态栏；统计中再次执行则取消。"""
+        running = getattr(self, '_folder_size_worker', None)
+        if running is not None and running.isRunning():
+            running.requestInterruption()
+            self._folder_size_worker = None
+            show_toast(self, tr("文件夹大小"), tr("已取消计算"), level="info")
+            return
+        pane = self.get_active_pane()
+        if pane is None:
+            return
+        paths = [p for p in (pane._get_selected_paths() or []) if p] if hasattr(pane, '_get_selected_paths') else []
+        if not paths:
+            current = getattr(pane, 'current_path', '') or ''
+            if not current or current.startswith(('shell:', '::')):
+                show_toast(self, tr("提示"), tr("请先选择文件夹"), level="warning")
+                return
+            paths = [current]
+        label = os.path.basename(paths[0].rstrip('\\/')) or paths[0]
+        if len(paths) > 1:
+            label = tr("{} 等 {} 项").format(label, len(paths))
+
+        def set_status(text):
+            bar = getattr(pane, 'status_bar', None)
+            try:
+                if bar is not None:
+                    bar.setText(text)
+            except RuntimeError:
+                pass  # 标签已关闭
+
+        def completed(files, folders, size, errors):
+            if getattr(self, '_folder_size_worker', None) is worker:
+                self._folder_size_worker = None
+            text = tr("“{}”：{}（{} 个文件，{} 个文件夹）").format(label, format_file_size(size), files, folders)
+            if errors:
+                text += tr("，{} 项无法读取").format(len(errors))
+            set_status(text)
+            show_toast(self, tr("文件夹大小"), text, level="warning" if errors else "info")
+
+        worker = FolderSizeWorker(paths, self)
+        worker.progress.connect(lambda files, size: set_status(
+            tr("正在计算“{}”的大小：{} 个文件，{}").format(label, files, format_file_size(size))))
+        worker.completed.connect(completed)
+        self._folder_size_worker = worker
+        set_status(tr("正在计算“{}”的大小...").format(label))
+        worker.start()
+        _retain_thread_until_finished(worker)
+
     def quick_cancel_background_file_operation(self):
         """Alt+Q：取消当前标签页正在执行的后台复制/删除任务。"""
         current_tab = self.get_active_pane()
@@ -3806,6 +3421,10 @@ class MainWindow(QMainWindow):
             'quick_paste': self.quick_paste_to_current_directory,
             'quick_delete': self.quick_delete_selected_items,
             'swap_filenames': self.swap_selected_filenames,
+            'copy_to_other_pane': self.copy_selection_to_other_pane,
+            'move_to_other_pane': self.move_selection_to_other_pane,
+            'undo_file_op': self.undo_last_file_operation,
+            'folder_size': self.calculate_selected_folder_size,
             'cancel_file_op': self.quick_cancel_background_file_operation,
             'copy_filename': lambda: self.copy_selected_filename(mode="filename"),
             'copy_filepath': lambda: self.copy_selected_filename(mode="path"),
@@ -3881,24 +3500,19 @@ class MainWindow(QMainWindow):
         if not paths:
             show_toast(self, tr("提示"), tr("未选择"), level="warning")
             return
-        find_text, accepted = QInputDialog.getText(self, tr("批量重命名"), tr("查找文件名中的文本"))
-        if not accepted:
-            return
-        replacement, accepted = QInputDialog.getText(self, tr("批量重命名"), tr("替换为"))
-        if not accepted:
-            return
+        dialog = BatchRenameDialog(paths, self)
         try:
-            plan = _plan_batch_rename(paths, find_text, replacement)
-            if not plan:
-                show_toast(self, tr("提示"), tr("无变化"), level="info")
-                return
-            before = '\n'.join(plan) + '\n'
-            after = '\n'.join(plan.values()) + '\n'
-            if _confirm_file_preview(self, tr("批量重命名预览"), tr("确认重命名以下项目"), before, after):
-                self.get_file_task_panel().start_task('rename', list(plan), rename_plan=plan)
-                self.show_file_tasks()
-        except Exception as error:
+            accepted = dialog.exec_() == QDialog.Accepted
+            plan = dialog.plan() if accepted else {}
+        except ValueError as error:
             show_toast(self, tr("重命名失败"), str(error), level="error")
+            return
+        finally:
+            dialog.deleteLater()
+            self._guard_shortcuts_after_modal()
+        if plan:
+            self.get_file_task_panel().start_task('rename', list(plan), rename_plan=plan)
+            self.show_file_tasks()
 
     def show_directory_compare(self):
         left = getattr(self.get_current_tab_widget(), 'current_path', '')
@@ -4242,7 +3856,17 @@ class MainWindow(QMainWindow):
         menu.addSection(tr('文件操作'))
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
-        menu.addAction(tr('批量重命名预览...'), self.preview_batch_rename)
+        menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
+        self.copy_to_other_pane_action = menu.addAction(
+            _hotkey_hint(self.config, tr('复制选中项到另一侧'), 'copy_to_other_pane'),
+            self.copy_selection_to_other_pane)
+        self.move_to_other_pane_action = menu.addAction(
+            _hotkey_hint(self.config, tr('移动选中项到另一侧'), 'move_to_other_pane'),
+            self.move_selection_to_other_pane)
+        self.undo_file_op_action = menu.addAction(
+            _hotkey_hint(self.config, tr('撤销上次重命名/移动'), 'undo_file_op'), self.undo_last_file_operation)
+        self.folder_size_action = menu.addAction(
+            _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
         menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
         menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
         menu.addSection(tr('导航'))
@@ -6344,28 +5968,40 @@ class MainWindow(QMainWindow):
             return None
 
     def closeEvent(self, event):
-        """窗口关闭时停止服务器和监听"""
+        """窗口关闭：仍有不可中断的任务时拒绝关闭；否则按顺序保存状态并释放后台资源。"""
+        if self._close_blocked():
+            event.ignore()
+            return
+        self._interrupt_transient_workers()
+        self._persist_state_on_close()
+        self._stop_background_services()
+        self._stop_window_timers()
+        self._cleanup_tabs_on_close()
+        super().closeEvent(event)
+
+    def _close_blocked(self):
+        """检查是否有必须先结束的任务；需要阻止关闭时提示用户并返回 True。"""
         basket = getattr(self, '_file_basket', None)
         if basket is not None and basket.cancel_checksum():
-            event.ignore()
             show_toast(self, tr("文件收集篮"), tr("正在取消校验，请稍后退出。"), level="warning")
-            return
+            return True
         chat = getattr(self, 'chat_panel', None)
         if chat is not None and chat.has_running_actions():
             chat.cancel_actions()
-            event.ignore()
             show_toast(self, tr("提示"), tr("AI 文件操作正在结束，请稍后再退出"), level="warning")
-            return
+            return True
         if getattr(self, '_diagnostic_export_worker', None) is not None:
-            event.ignore()
             show_toast(self, tr("提示"), tr("诊断包正在导出，请完成后再退出"), level="warning")
-            return
+            return True
         panel = getattr(self, '_file_task_panel', None)
         if panel is not None and panel.has_running_tasks():
-            event.ignore()
             self.show_file_tasks()
             show_toast(self, tr("提示"), tr("仍有文件任务运行，请等待完成或取消任务后再退出"), level="warning")
-            return
+            return True
+        return False
+
+    def _interrupt_transient_workers(self):
+        """关闭比较、搜索、截图等临时窗口，并通知短任务线程尽快结束。"""
         comparison = getattr(self, '_directory_compare_dialog', None)
         if comparison is not None:
             comparison.close()
@@ -6373,6 +6009,10 @@ class MainWindow(QMainWindow):
         if quick_find is not None:
             quick_find.requestInterruption()
             self._quick_find_worker = None
+        folder_size = getattr(self, '_folder_size_worker', None)
+        if folder_size is not None:
+            folder_size.requestInterruption()
+            self._folder_size_worker = None
         for worker in getattr(self, '_open_path_workers', ()):
             worker.requestInterruption()
         try:
@@ -6400,6 +6040,7 @@ class MainWindow(QMainWindow):
         if screenshot is not None:
             screenshot.shutdown()
 
+    def _persist_state_on_close(self):
         self._save_frequent_dirs()
 
         # 先保存会话快照（此时分屏仍处于激活态，确保 split_session 被正确持久化）；
@@ -6416,15 +6057,14 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 print(f"Error merging split back: {e}")
 
-        # 清除搜索缓存
         try:
-            global _search_cache
             _search_cache.clear()
             debug_print(tr("[App] 程序关闭，已清除搜索缓存"))
         except Exception as e:
             print(f"Error clearing search cache: {e}")
-        
-        # 停止服务器
+
+    def _stop_background_services(self):
+        """停止单实例服务器、Explorer 监听和快捷键钩子，并等待对应线程退出。"""
         self.server_running = False
         if getattr(self, 'server_socket', None) is not None:
             try:
@@ -6438,8 +6078,7 @@ class MainWindow(QMainWindow):
             except Exception as e:
                 print(f"Error waiting for server thread: {e}")
         self.server_thread = None
-        
-        # 停止Explorer监听
+
         try:
             self.stop_explorer_monitor()
         except Exception as e:
@@ -6457,6 +6096,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print(f"Error stopping shortcut hook: {e}")
 
+    def _stop_window_timers(self):
         for timer_name in (
             '_shortcut_timer',
             '_session_snapshot_debounce_timer',
@@ -6473,8 +6113,9 @@ class MainWindow(QMainWindow):
                     timer.stop()
                 except Exception:
                     pass
-        
-        # 停止所有标签页中的定时器和COM对象
+
+    def _cleanup_tabs_on_close(self):
+        """停止所有标签页中的定时器并释放 COM 对象。"""
         try:
             for i in range(self.tab_widget.count()):
                 tab = self.get_tab_widget(i)
@@ -6486,7 +6127,6 @@ class MainWindow(QMainWindow):
                 if hasattr(tab, '_path_sync_timer') and tab._path_sync_timer:
                     tab._path_sync_timer.stop()
                     tab._path_sync_timer.deleteLater()
-                # 清理COM对象
                 if hasattr(tab, 'explorer'):
                     try:
                         tab.explorer.clear()
@@ -6494,8 +6134,6 @@ class MainWindow(QMainWindow):
                         pass
         except Exception as e:
             print(f"Error stopping timers: {e}")
-        
-        super().closeEvent(event)
 
     def open_bookmark_node(self, node):
         if not isinstance(node, dict):

@@ -23,10 +23,10 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 | 职责 | 主要模块 | 设计约束 |
 |---|---|---|
-| 启动与界面 | [app.py](../tabexplorer/app.py)、[mainwindow.py](../tabexplorer/mainwindow.py)、[explorer_tab.py](../tabexplorer/explorer_tab.py) | 单实例转发；主窗口组织标签、分屏与功能入口 |
+| 启动与界面 | [app.py](../tabexplorer/app.py)、[mainwindow.py](../tabexplorer/mainwindow.py)、[titlebar.py](../tabexplorer/titlebar.py)、[explorer_tab.py](../tabexplorer/explorer_tab.py) | 单实例转发；主窗口组织标签、分屏与功能入口 |
 | 导航与恢复 | [navigation.py](../tabexplorer/navigation.py)、[shellview.py](../tabexplorer/shellview.py) | 导航请求编号隔离过期回调；慢盘路径解析放入后台；Shell 视图操作仍在主线程 |
 | 数据保存 | [json_store.py](../tabexplorer/json_store.py)、[persistence.py](../tabexplorer/persistence.py) | 校验结构、保留损坏文件、读取失败时阻止覆盖；原子写入配置与会话数据 |
-| 搜索与文件任务 | [search.py](../tabexplorer/search.py)、[workers.py](../tabexplorer/workers.py)、[fileops.py](../tabexplorer/fileops.py) | 搜索流式返回；文件操作在后台执行，支持进度、取消与失败处理 |
+| 搜索与文件任务 | [search.py](../tabexplorer/search.py)、[workers.py](../tabexplorer/workers.py)、[fileops.py](../tabexplorer/fileops.py)、[batch_rename.py](../tabexplorer/batch_rename.py) | 搜索流式返回；文件操作在后台执行，支持进度、取消、失败处理与撤销重命名/移动 |
 | 日志与诊断 | [debuglog.py](../tabexplorer/debuglog.py)、[diagnostics.py](../tabexplorer/diagnostics.py) | 本地记录、调试日志轮转、诊断导出白名单与脱敏，不自动上传 |
 | 构建与验证 | [build_release.py](../tools/build_release.py)、[validate_runtime.py](../tools/validate_runtime.py) | 隔离个人数据；回归与原生验证通过后才替换构建输出 |
 
@@ -65,6 +65,15 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 <a id="changes"></a>
 
 ## 🆕 最近更新
+
+### v4.24 (2026-11-30)
+- **分屏文件操作**：“工具”菜单新增“复制/移动选中项到另一侧”，以另一侧当前目录为目标在后台执行，同名项沿用“保留两者 / 跳过”选择。同盘移动直接改名；跨盘移动先完整复制，成功后才删除来源。
+- **撤销重命名/移动**：“撤销上次重命名/移动”把最近一次重命名、批量重命名或移动的项目移回原位，预览确认后执行，只能撤销一次；文件之后被改动或原位置已被占用时拒绝撤销。
+- **批量重命名**：改为带实时预览的窗口，支持正则（`\1` 引用分组）、忽略大小写、主文件名大小写转换和编号模板（如 `{name}_{n:3}{ext}`），逐行标出非法名称和冲突。只改大小写的重命名不再被当作冲突。
+- **文件夹大小**：“计算选中文件夹大小”在后台递归统计（未选中时统计当前目录），进度和结果显示在状态栏，不跟随目录联接；统计中再次执行即取消。
+- **滚轮切换标签**：只在可见标签间切换，不会展开折叠的分组；触控板小幅滚动累计满一格才切换，避免轻扫一下连跳多个标签。
+- **性能与稳定性**：目录快照改用最多 2 个线程的专用线程池，不再挤占搜索和预览；永久删除扫描目录时即可取消，进度不再超过 100%；单次搜索上限从 100 万降到 10 万条并提示已达上限；JSON 配置每次保存使用独立临时文件；交换文件名的中间文件保留原文件名。
+- **代码整理**：删除标题栏中会被主题样式覆盖的约 230 行内联样式、未使用的文件级监听和复制估算代码；标题栏构建移到 `titlebar.py`，关闭流程拆为按职责的步骤；拖拽插入指示线改用主题强调色。
 
 ### v4.23 (2026-11-27)
 - **目录比较**：修改任一侧路径后，旧结果不能再用于复制。重新比较时会按当前内容检查同大小文件，即使修改时间没变也能发现差异。
@@ -229,12 +238,15 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 - **比较后复制到另一侧**：在结果中多选差异项后点“复制到右侧 →”或“← 复制到左侧”，确认后作为后台文件任务执行。“仅一侧存在”的项直接复制，整个目录缺失时只复制该目录；“内容不同”的文件先把目标侧旧文件移入回收站再复制，移入失败的不复制；类型不同、读取失败的项跳过。目标已出现同名项时跳过，不生成副本。
 - **分屏同步浏览**：按 `F3` 分屏后，在标题栏搜索按钮右侧的“工作区与文件工具”菜单 →“导航”中勾选。一侧进入子目录或返回上级时，另一侧按相同的相对路径移动，适合对照两个版本的工程目录；两侧起始目录相同也支持，跟随后可立即从任意一侧继续导航，无需等待。另一侧没有对应目录时只提示不移动。此功能只同步目录路径，**不联动滚动条、文件选中状态或文件内容**。跳到无关目录、切换标签不会带动另一侧；关闭分屏后自动关闭，不随会话保存。
 - **常用目录**：见下文“常用目录跳转”。
-- **批量重命名预览**：对当前面板选中项的文件名执行文本替换，预览完整映射后确认。拒绝非法名称和冲突，不覆盖目标；执行失败时在任务面板显示，已完成项不会自动回滚。
+- **批量重命名**：对当前面板选中项打开重命名窗口，可组合查找替换（可选正则、区分大小写）、主文件名大小写转换和编号模板 `{name}`/`{ext}`/`{n}`/`{n:3}`；编号按文件名排序分配。下方逐行实时预览新名称，非法名称和冲突标红，存在错误时不能执行。不覆盖目标；执行失败时在任务面板显示，已完成项不会自动回滚，可用“撤销上次重命名/移动”恢复。
+- **复制/移动到另一侧**：分屏时把当前一侧的选中项复制或移动到另一侧当前目录，作为后台文件任务执行；同名项逐项选择保留两者或跳过。跨盘移动先完整复制，全部成功后才删除来源，中途取消时来源保留。可在设置中为这两个命令分配快捷键（默认未绑定，避免与 Explorer 的 `F5` 刷新冲突）。
+- **撤销上次重命名/移动**：撤销最近一次完成的重命名、批量重命名或移动。执行前检查文件仍在新位置、原位置未被占用，预览后确认；撤销本身不能再被撤销。只在本次运行内有效，不撤销复制或删除。
+- **计算选中文件夹大小**：后台递归统计文件数、文件夹数和总大小，进度显示在当前面板状态栏，完成后弹出提示；不跟随符号链接和目录联接，无法读取的项目计数提示。统计中再次执行即取消。
 - **永久删除**：独立确认窗口列出目标，不进入回收站。包含目录链接的递归永久删除会被拒绝。
 
 AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现文件变化则拒绝写入。补丁目标必须唯一，保留原编码和换行，补丁预览文件上限 5 MB。原有大于 5 KB 文件禁止整体覆盖的限制保留。
 
-**取消边界**：复制按 1 MB 分块检查取消；正在执行的磁盘或网络系统调用返回前无法中断。已成功复制、重命名或移入回收站的项目不会因取消自动撤销。复制目录中的已完成文件会保留。
+**取消边界**：复制按 1 MB 分块检查取消；正在执行的磁盘或网络系统调用返回前无法中断。已成功复制、重命名或移入回收站的项目不会因取消自动撤销（重命名和移动可用“撤销上次重命名/移动”手动恢复）。复制目录中的已完成文件会保留。永久删除在扫描目录阶段即可取消，取消时不删除任何文件。
 
 ### 分屏操作与功能发现
 - 开启分屏后，书签栏下方显示紧凑操作条：**同步导航：关/开**、**目录差异比较**及**当前操作侧**。菜单和操作条共用同一个同步开关，状态持续可见；关闭分屏后隐藏操作条并关闭同步。
@@ -546,7 +558,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 
 [诊断测试](../tests/test_diagnostics.py) 包含 **34 项**用例，覆盖脱敏白名单、旧会话保留、日志容量、资源趋势的轮转与采样间隔、异常钩子、真实线程栈、主线程卡死看门狗（心跳停止超过 30 秒自动把所有线程栈写入 fault.log）、生产模式 Qt 致命错误记录、取消及后台导出、失败恢复、EXE 路径、统一日志目录、迁移失败保护、活跃会话保留、权限回退及数据目录隔离。单独运行：`python -W ignore::DeprecationWarning -m unittest discover -s tests -p test_diagnostics.py -v`。不通过故意触发原生崩溃来验证。
 
-[测试脚本](../tests/test_regressions.py) 当前包含 **158 项测试**，加上诊断测试共 **181 项**，每项均有中文场景或预期说明。最新的 **18 项 InterfaceTests** 覆盖任务反馈/通知动作、菜单分组、分屏颜色像素、地址栏焦点、搜索高级选项、同名标签及跨组跳转、关闭按钮稳定性、通知叠放、中英文窗口布局、连续固定后的红图钉、取消固定末尾排序、原生程序图标、后备图标唯一性及单文件EXE资源路径。单独运行：`python -W ignore::DeprecationWarning -m unittest discover -s tests -k InterfaceTests -v`。布局检查覆盖普通/放大字号及 Qt 150% 缩放；截图写入系统临时目录的 `TabEx-ui-check`、`tabex-ui-checks`、`TabEx-pin-check.png` 及 `TabEx-toast-check.png`。主窗口测试隔离默认标签创建、外部监听、快捷键钩子和持久化，不等同于完整原生 Explorer 操作、重新打包的EXE或跨显示器 DPI 切换验证。
+原 `tests/test_regressions.py` 已按子系统拆分为 [test_regressions_search.py](../tests/test_regressions_search.py)、[test_regressions_fileops.py](../tests/test_regressions_fileops.py)、[test_regressions_ui.py](../tests/test_regressions_ui.py)、[test_regressions_performance.py](../tests/test_regressions_performance.py)、[test_regressions_settings.py](../tests/test_regressions_settings.py) 和 [test_regressions_tabs.py](../tests/test_regressions_tabs.py)，共用辅助在 [regression_support.py](../tests/regression_support.py)；类名和用例名不变，`-k 类名` 照常可用。[test_improvements.py](../tests/test_improvements.py) 覆盖滚轮切换、Intel HEX 错误记录、JSON 并发保存、永久删除进度与取消、移动/撤销、批量重命名和文件夹大小。拆分前的回归测试包含 **158 项测试**，加上诊断测试共 **181 项**（历史基线），每项均有中文场景或预期说明。最新的 **18 项 InterfaceTests** 覆盖任务反馈/通知动作、菜单分组、分屏颜色像素、地址栏焦点、搜索高级选项、同名标签及跨组跳转、关闭按钮稳定性、通知叠放、中英文窗口布局、连续固定后的红图钉、取消固定末尾排序、原生程序图标、后备图标唯一性及单文件EXE资源路径。单独运行：`python -W ignore::DeprecationWarning -m unittest discover -s tests -k InterfaceTests -v`。布局检查覆盖普通/放大字号及 Qt 150% 缩放；截图写入系统临时目录的 `TabEx-ui-check`、`tabex-ui-checks`、`TabEx-pin-check.png` 及 `TabEx-toast-check.png`。主窗口测试隔离默认标签创建、外部监听、快捷键钩子和持久化，不等同于完整原生 Explorer 操作、重新打包的EXE或跨显示器 DPI 切换验证。
 
 **12 项 OptimizationTests** 覆盖：`Ctrl+数字` 切换与设置开关、修饰键必须匹配、真实键盘钩子线程的安装和停止、配置写盘比较、标签休眠条件与闲置计时、Git 分支提示、粘贴冲突的跳过/保留两者、冲突对话框批量选择及窗口显示事件等待。单独运行：`python -W ignore::DeprecationWarning -m unittest discover -s tests -k OptimizationTests -v`。钩子测试不注入真实按键，监听测试不打开真实 Explorer 窗口。
 
@@ -623,7 +635,7 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 ```powershell
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts\TabExplorer-validated.exe
 ```
-`--skip-install` 仅适用于已安装锁定构建依赖的环境。Windows CI 采用同一流水线，上传验证报告、截图及通过验证的 EXE；不能将工作流文件存在等同于远程 CI 已通过。
+`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
 
 ### 原生与性能验收
 ```powershell
@@ -680,9 +692,9 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
   - `debuglog.py`（调试日志与诊断接入）、`diagnostics.py`（崩溃诊断记录）、`system.py`（进程资源与外部程序启动）
   - `hotkeys.py`（快捷键与键盘钩子）、`screenshot.py`（屏幕截图）、`title_shortcuts.py`（标题栏快捷方式）、`widgets.py`（提示、图标等通用控件）、`menus.py`（临时菜单的弹出与释放）
   - `commands.py`（复用现有操作的功能搜索）、`runtime_validation.py`（原生验收与资源/延迟门槛）、`runtime_scenarios.py`（隔离生命周期循环）
-  - `updates.py`（检查更新）、`workers.py`（后台线程）、`search.py`（搜索）、`fileops.py`（文件任务与目录比较）
+  - `updates.py`（检查更新）、`workers.py`（后台线程）、`search.py`（搜索）、`fileops.py`（文件任务、移动/撤销与目录比较）、`batch_rename.py`（批量重命名规则与预览窗口）
   - `pathbar.py`（面包屑地址栏）、`bookmarks.py`（书签）、`shellview.py`（嵌入资源管理器视图）、`explorer_tab.py`（文件浏览标签页）
-  - `tabbar.py`（标签栏）、`chat.py`（AI 助手）、`settings.py`（设置窗口）、`mainwindow.py`（主窗口）、`app.py`（启动流程）
+  - `tabbar.py`（标签栏）、`chat.py`（AI 助手）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）、`mainwindow.py`（主窗口）、`app.py`（启动流程）
 - `tabexplorer/ai_actions.py` - AI 动作执行与 UI 请求桥接
 - `tabexplorer/persistence.py` - 配置存储和会话收集/恢复
 - `tabexplorer/instance.py` - 进程锁和本地实例消息

@@ -27,7 +27,7 @@ from .widgets import _set_tool_icon, show_toast
 
 # 性能优化配置常量
 MAX_SEARCH_CACHE_SIZE = 50  # 搜索缓存最大数量
-MAX_SEARCH_RESULTS = 1000000  # 单次搜索最大结果数
+MAX_SEARCH_RESULTS = 100000  # 单次搜索最大结果数；更多结果难以浏览且占用大量内存
 MAX_CACHED_RESULTS_PER_QUERY = 5000  # 单次搜索最多缓存结果数（控制内存占用）
 CONTENT_SEARCH_CHUNK_SIZE = 10 * 1024 * 1024  # 内容搜索分块大小（10MB）
 CONTENT_SEARCH_MAX_BYTES_PER_FILE = 64 * 1024 * 1024  # 单文件最多扫描64MB，避免超大文件拖慢整体
@@ -862,7 +862,7 @@ class SearchDialog(QDialog):
         self._queue_idle_ticks = 0
         
         # 结果限制配置（使用虚拟滚动优化，支持更多结果）
-        self.max_results = 1000000  # 最多显示100万个结果（虚拟滚动优化）
+        self.max_results = MAX_SEARCH_RESULTS
         self.current_result_count = 0
         self.batch_insert_size = 500  # 批量插入大小
         
@@ -1816,6 +1816,8 @@ class SearchDialog(QDialog):
                 # 搜索完成
                 final_count = shown_count
                 degrade_note = tr("，元数据降级 {} 条").format(metadata_degrade_count) if metadata_degrade_count > 0 else ""
+                if final_count >= self.max_results:
+                    degrade_note += tr("（已达结果上限）")
                 self.result_queue.put({'type': 'status', 'text': tr("Everything搜索完成，共找到 {} 个结果{}").format(final_count, degrade_note)})
                 
             except Exception as e:

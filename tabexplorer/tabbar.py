@@ -510,16 +510,19 @@ class CustomTabBar(QTabBar):
                         target_rect = self.tabRect(insert_idx)
                         if target_rect.isValid():
                             x = int(target_rect.left())
-                line_pen = QPen(QColor("#D32F2F"))
+                indicator = _theme.qcolor('focus-border')
+                if not indicator.isValid():
+                    indicator = QColor("#D32F2F")
+                indicator.setAlpha(255)
+                line_pen = QPen(indicator)
                 line_pen.setWidth(4)
                 painter.setPen(line_pen)
                 y1 = 8
                 y2 = max(y1 + 10, self.height() - 3)
                 painter.drawLine(x, y1, x, y2)
 
-                dot_color = QColor("#D32F2F")
                 painter.setPen(Qt.NoPen)
-                painter.setBrush(dot_color)
+                painter.setBrush(indicator)
                 # 倒三角箭头，明确指示插入点
                 painter.drawPolygon(
                     QPoint(x - 8, 1),
@@ -877,6 +880,31 @@ class CustomTabBar(QTabBar):
             self.mouseDoubleClickEvent(event)
             return True
         return super().event(event)
+
+    def wheelEvent(self, event):
+        # Qt 5.15 的默认滚轮切换只跳过禁用标签，会选中折叠分组中被隐藏的标签并导致分组自动展开；
+        # 这里只在可见且可用的标签之间切换，保持分组折叠状态不变。
+        delta = event.angleDelta()
+        step = delta.x() if abs(delta.x()) > abs(delta.y()) else delta.y()
+        if step == 0:
+            event.ignore()
+            return
+        # 触控板每次只上报很小的增量，累计满一格（120）才切换，避免轻扫一下连跳多个标签。
+        pending = getattr(self, '_wheel_remainder', 0)
+        if pending and (pending > 0) != (step > 0):
+            pending = 0
+        pending += step
+        notches = int(pending / 120)
+        self._wheel_remainder = pending - notches * 120
+        offset = -1 if step > 0 else 1
+        for _ in range(abs(notches)):
+            index = self.currentIndex() + offset
+            while 0 <= index < self.count():
+                if self.isTabVisible(index) and self.isTabEnabled(index):
+                    self.setCurrentIndex(index)
+                    break
+                index += offset
+        event.accept()
     
     def mouseDoubleClickEvent(self, event):
         debug_print(f"[DEBUG] TabBar double click event triggered")

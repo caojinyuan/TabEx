@@ -6,9 +6,9 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
-import tempfile
 
 from .i18n import tr
+from .json_store import atomic_write_bytes
 
 MAX_FILES = 10000
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -79,18 +79,8 @@ def export_manifest(destination, paths, cancelled=lambda: False):
     encoded = json.dumps({'format': FORMAT, 'files': files}, ensure_ascii=False, indent=2).encode('utf-8')
     if len(encoded) > MAX_JSON_BYTES:
         raise ValueError(tr("清单过大（最多 8 MiB）。"))
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=root, prefix='.tabex-sha-', delete=False) as f:
-            temp = Path(f.name)
-            f.write(encoded)
-            f.flush()
-            os.fsync(f.fileno())
-        _check_cancel(cancelled)
-        os.replace(temp, destination)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+    atomic_write_bytes(destination, encoded, prefix='.tabex-sha-',
+                       before_replace=lambda: _check_cancel(cancelled))
     return len(files)
 
 
