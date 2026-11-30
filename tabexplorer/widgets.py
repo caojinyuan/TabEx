@@ -16,7 +16,7 @@ from .i18n import tr
 from .constants import MAX_ACTIVE_TOASTS
 from .debuglog import debug_print
 from .system import find_git_install_root
-from .title_shortcuts import TitleShortcutBar
+from .title_shortcuts import TitleShortcutBar, uniform_icon
 
 
 # 全局轻量提示气泡，用于替换阻塞式消息框
@@ -126,7 +126,8 @@ def _native_tool_icon(tool_name):
     if tool_name not in _TOOL_NATIVE_CACHE:
         path = _native_tool_executable(tool_name)
         icon = TitleShortcutBar._extract_icon_fast(path) if path else None
-        _TOOL_NATIVE_CACHE[tool_name] = icon if icon is not None and not icon.isNull() else QIcon()
+        # 与标题栏快捷方式同样裁掉透明留边，CMD/PowerShell/Git 等原生图标视觉大小一致
+        _TOOL_NATIVE_CACHE[tool_name] = uniform_icon(icon) if icon is not None and not icon.isNull() else QIcon()
     return _TOOL_NATIVE_CACHE[tool_name]
 
 

@@ -13,7 +13,7 @@ import sys
 from functools import lru_cache
 
 from PyQt5.QtCore import QPointF, QRectF, Qt
-from PyQt5.QtGui import QColor, QPainter, QPalette
+from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette
 from PyQt5.QtWidgets import (QApplication, QPlainTextEdit, QProxyStyle, QStyle, QStyleOptionButton, QTextEdit,
                              QToolTip)
 
@@ -242,7 +242,8 @@ _MONOKAI_COMMENT = '#75715E'
 _THEMES = {theme.id: theme for theme in (
     ColorTheme('light', 'Light Modern', 'light', {
         'editor-bg': '#FFFFFF', 'fg': '#3B3B3B', 'fg-muted': '#6F6F6F', 'focus-border': '#005FB8',
-        'chrome-bg': '#F8F8F8', 'chrome-border': '#E5E5E5', 'titlebar-fg': '#1E1E1E', 'icon-fg': None,
+        'chrome-bg': '#F3F3F3', 'chrome-border': '#E5E5E5', 'titlebar-fg': '#1E1E1E', 'icon-fg': None,
+        'titlebar-border': '#F3F3F3',
         'tab-inactive-fg': '#868686', 'input-border': '#CECECE', 'input-placeholder': '#767676',
         'button-hover-bg': '#0258A8', 'menu-bg': '#FFFFFF', 'menu-border': '#CECECE', 'menu-separator': '#E5E5E5',
         'list-hover-bg': '#F2F2F2', 'list-active-bg': '#E8E8E8', 'list-active-fg': '#000000',
@@ -280,6 +281,7 @@ _THEMES = {theme.id: theme for theme in (
     ColorTheme('dark', 'Dark Modern', 'dark', {
         'editor-bg': '#1F1F1F', 'fg': '#CCCCCC', 'fg-muted': '#9D9D9D', 'focus-border': '#0078D4',
         'chrome-bg': '#181818', 'chrome-border': '#2B2B2B', 'tab-active-fg': '#FFFFFF', 'link-fg': '#4DAAFC',
+        'titlebar-border': '#181818',
         'input-bg': '#313131', 'input-border': '#3C3C3C', 'input-placeholder': '#989898',
         'button-hover-bg': '#026EC1', 'menu-bg': '#1F1F1F', 'menu-border': '#454545', 'menu-separator': '#454545',
         'list-hover-bg': '#2A2D2E', 'list-active-bg': '#04395E', 'list-active-fg': '#FFFFFF',
@@ -526,6 +528,21 @@ def qcolor(token):
     """当前主题令牌的 QColor（含透明度）；未定义时返回无效颜色。"""
     value = _current.colors.get(token)
     return QColor(*_rgba(value)) if value else QColor()
+
+
+UI_FONT_POINT_SIZE = 9.0
+_CJK_UI_FAMILY = 'Microsoft YaHei UI'
+
+
+def ui_font(point_size=UI_FONT_POINT_SIZE):
+    """与资源管理器一致的界面字体：系统消息字体（英文系统为 Segoe UI），中文字形回退到微软雅黑 UI。"""
+    family = QFontDatabase.systemFont(QFontDatabase.GeneralFont).family() or 'Segoe UI'
+    if family.startswith('MS Shell Dlg'):
+        family = 'Segoe UI'
+    font = QFont(family)
+    font.setFamilies([family] if family == _CJK_UI_FAMILY else [family, _CJK_UI_FAMILY])
+    font.setPointSizeF(point_size)
+    return font
 
 
 def view_tint():

@@ -144,6 +144,59 @@ if _COMTYPES_AVAILABLE:
 
     _CLSID_ExplorerBrowser = GUID("{71F96385-DDD6-48D3-A0C1-AE06E8B055FB}")
 
+    class _IObjectWithSite(IUnknown):
+        _iid_ = GUID("{FC4801A3-2BA9-11CF-A229-00AA003D7352}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, 'SetSite',
+                      (['in'], ctypes.POINTER(IUnknown), 'pUnkSite')),
+            COMMETHOD([], HRESULT, 'GetSite',
+                      (['in'], ctypes.POINTER(GUID), 'riid'),
+                      (['out'], ctypes.POINTER(ctypes.c_void_p), 'ppvSite')),
+        ]
+
+    class _IServiceProvider(IUnknown):
+        _iid_ = GUID("{6D5140C1-7436-11CE-8034-00AA006009FA}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, 'QueryService',
+                      (['in'], ctypes.POINTER(GUID), 'guidService'),
+                      (['in'], ctypes.POINTER(GUID), 'riid'),
+                      (['out'], ctypes.POINTER(ctypes.c_void_p), 'ppvObject')),
+        ]
+
+    class _IExplorerPaneVisibility(IUnknown):
+        _iid_ = GUID("{E07010EC-BC17-44C0-97B0-46C7C95B9EDC}")
+        _methods_ = [
+            COMMETHOD([], HRESULT, 'GetPaneState',
+                      (['in'], ctypes.POINTER(GUID), 'ep'),
+                      (['out'], ctypes.POINTER(ctypes.c_uint), 'peps')),
+        ]
+
+    # 旧式命令模块（组织 / 包含到库中 / 共享 / 新建文件夹 / 视图切换）的窗格 ID
+    _HIDDEN_EXPLORER_PANES = frozenset(GUID(value) for value in (
+        "{D9745868-CA5F-4A76-91CD-F5A129FBB076}",  # EP_Commands
+        "{72E81700-E3EC-4660-BF24-3C3B7B648806}",  # EP_Commands_Organize
+        "{21F7C32D-EEAA-439B-BB51-37B96FD6A943}",  # EP_Commands_View
+    ))
+    _EPS_DONTCARE = 0x0
+    _EPS_DEFAULT_OFF = 0x2
+    _EPS_FORCE = 0x20000
+
+    class _PaneVisibilitySite(comtypes.COMObject):
+        """IExplorerBrowser 的站点：隐藏 Windows 7 风格命令栏，与 TabEx 自己的工具栏不重复。"""
+        _com_interfaces_ = [_IServiceProvider, _IExplorerPaneVisibility]
+
+        def QueryService(self, this, guidService, riid, ppvObject):
+            if guidService and guidService[0] == _IExplorerPaneVisibility._iid_:
+                return self.IUnknown_QueryInterface(None, riid, ppvObject)
+            if ppvObject:
+                ppvObject[0] = None
+            return -2147467262  # E_NOINTERFACE
+
+        def GetPaneState(self, this, ep, peps):
+            hidden = bool(ep) and ep[0] in _HIDDEN_EXPLORER_PANES
+            peps[0] = (_EPS_DEFAULT_OFF | _EPS_FORCE) if hidden else _EPS_DONTCARE
+            return 0
+
     class _NavEventSink(comtypes.COMObject):
         """IExplorerBrowserEvents sink – receives navigation-complete callbacks."""
         _com_interfaces_ = [_IExplorerBrowserEvents]
@@ -737,6 +790,7 @@ class IExplorerBrowserWidget(QWidget):
         self._browser      = None
         self._cookie       = ctypes.c_ulong(0)
         self._nav_sink     = None
+        self._pane_site    = None
         self._location_url = ''
         self._pending_path = None
         self._init_ok      = False
@@ -942,6 +996,13 @@ class IExplorerBrowserWidget(QWidget):
             if rc.right <= rc.left or rc.bottom <= rc.top:
                 debug_print(f"[IExplorerBrowser] Empty host client rect: {rc.right}x{rc.bottom}")
                 return False
+            # 站点须在 Initialize 之前设置，浏览器创建框架时才会询问窗格可见性
+            pane_site = _PaneVisibilitySite()
+            try:
+                browser.QueryInterface(_IObjectWithSite).SetSite(pane_site)
+            except Exception as site_error:
+                pane_site = None
+                debug_print(f"[IExplorerBrowser] SetSite failed: {site_error}")
             fs = _FOLDERSETTINGS(4, 0)  # ViewMode=FVM_DETAILS, fFlags=0
             browser.Initialize(hwnd, ctypes.byref(rc), ctypes.byref(fs))
             QTimer.singleShot(0, self._sync_browser_rect)
@@ -950,6 +1011,7 @@ class IExplorerBrowserWidget(QWidget):
             sink   = _NavEventSink(self._on_nav_complete, self._on_nav_failed)
             cookie = browser.Advise(sink)  # out-param returned by comtypes
             self._browser  = browser
+            self._pane_site = pane_site
             self._nav_sink = sink
             self._cookie   = ctypes.c_ulong(cookie)
             self._init_ok  = True
@@ -1343,6 +1405,12 @@ class IExplorerBrowserWidget(QWidget):
             self._browser.Destroy()
         except Exception:
             dbg_exc("IExplorerBrowser.Destroy")
+        if getattr(self, '_pane_site', None) is not None:
+            try:
+                self._browser.QueryInterface(_IObjectWithSite).SetSite(None)
+            except Exception:
+                dbg_exc("IExplorerBrowser.SetSite(None)")
+            self._pane_site = None
         try:
             hwnd = int(self.winId())
             _ieb_keyboard_filter.unregister_ieb_hwnd(hwnd)

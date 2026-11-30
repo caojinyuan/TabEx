@@ -5,13 +5,63 @@ import os
 import subprocess
 
 from PyQt5.QtCore import pyqtSignal, QEvent, QFileInfo, QMimeData, QSize, Qt, QTimer
-from PyQt5.QtGui import QDrag, QIcon
+from PyQt5.QtGui import QDrag, QIcon, QImage, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QFileIconProvider, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
 
 from . import theme as _theme
 from .menus import exec_menu
 from .i18n import tr
 from .system import is_supported_title_shortcut_path
+
+
+_EXTRACT_ICON_PX = 64
+_UNIFORM_ICON_SIZES = (16, 20, 24, 28, 32, 40, 48, 64)
+_SCAN_LIMIT_PX = 128
+_ALPHA_THRESHOLD = 24
+
+
+def _opaque_bounds(image):
+    """非透明像素的包围盒 (left, top, right, bottom)；全透明返回 None。image 为 ARGB32。"""
+    width, height = image.width(), image.height()
+    bits = image.constBits()
+    bits.setsize(image.sizeInBytes())
+    stride = image.bytesPerLine()
+    data = bytes(bits)
+    alpha = b''.join(data[row * stride:row * stride + width * 4][3::4] for row in range(height))
+    rows = [row for row in range(height) if max(alpha[row * width:(row + 1) * width]) > _ALPHA_THRESHOLD]
+    if not rows:
+        return None
+    columns = [column for column in range(width) if max(alpha[column::width]) > _ALPHA_THRESHOLD]
+    return columns[0], rows[0], columns[-1], rows[-1]
+
+
+def uniform_icon(icon):
+    """来源不一的程序图标统一视觉大小：取最大位图，裁掉透明留边后等比居中放进各尺寸的正方形。"""
+    if icon is None or icon.isNull():
+        return QIcon()
+    sizes = icon.availableSizes()
+    largest = max(sizes, key=lambda size: size.width() * size.height()) if sizes else QSize(256, 256)
+    source = icon.pixmap(largest).toImage().convertToFormat(QImage.Format_ARGB32)
+    if source.isNull() or source.width() <= 0 or source.height() <= 0:
+        return icon
+    if max(source.width(), source.height()) > _SCAN_LIMIT_PX:
+        source = source.scaled(_SCAN_LIMIT_PX, _SCAN_LIMIT_PX, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        source = source.convertToFormat(QImage.Format_ARGB32)
+    bounds = _opaque_bounds(source)
+    if bounds is None:
+        return icon
+    left, top, right, bottom = bounds
+    cropped = source.copy(left, top, right - left + 1, bottom - top + 1)
+    result = QIcon()
+    for size in _UNIFORM_ICON_SIZES:
+        scaled = cropped.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        canvas = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        painter.drawImage((size - scaled.width()) // 2, (size - scaled.height()) // 2, scaled)
+        painter.end()
+        result.addPixmap(QPixmap.fromImage(canvas))
+    return result
 
 
 class TitleShortcutBar(QWidget):
@@ -34,7 +84,7 @@ class TitleShortcutBar(QWidget):
 
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(8)
+        self._layout.setSpacing(2)
 
         self._hint_label = QLabel(tr("拖入应用或快捷方式"))
         _theme.bind_style(self._hint_label, "QLabel { color: #666; font-size: 9pt; padding: 0 4px; }")
@@ -208,10 +258,16 @@ class TitleShortcutBar(QWidget):
 
                 icon_location = getattr(shortcut, 'IconLocation', '') or ''
                 if icon_location:
-                    icon_path = icon_location.split(',', 1)[0].strip().strip('"')
-                    icon_path = os.path.expandvars(icon_path)
-                    if os.path.exists(icon_path):
-                        icon = self._extract_icon_fast(icon_path) if icon_path.lower().endswith('.exe') else None
+                    icon_path, _sep, icon_index = icon_location.rpartition(',')
+                    if not _sep:
+                        icon_path, icon_index = icon_location, '0'
+                    icon_path = os.path.expandvars(icon_path.strip().strip('"'))
+                    try:
+                        icon_index = int(icon_index.strip() or 0)
+                    except ValueError:
+                        icon_index = 0
+                    if icon_path and os.path.exists(icon_path):
+                        icon = self._extract_icon_fast(icon_path, icon_index)
                         if not icon or icon.isNull():
                             icon = self._icon_provider.icon(QFileInfo(icon_path))
                         if not icon.isNull():
@@ -231,13 +287,29 @@ class TitleShortcutBar(QWidget):
         return self._icon_provider.icon(QFileInfo(path))
 
     @staticmethod
-    def _extract_icon_fast(exe_path):
-        """Extract icon from .exe using ExtractIconExW (fast, no shell timeout)."""
+    def _extract_icon_fast(exe_path, index=0):
+        """Extract a high-resolution icon (exe/dll/ico, honoring the icon index) without shell timeouts."""
         try:
             import ctypes
             import ctypes.wintypes
-            from PyQt5.QtGui import QPixmap
             from PyQt5.QtWinExtras import QtWin
+
+            _DestroyIcon = ctypes.windll.user32.DestroyIcon
+            # SHDefExtractIcon 按请求尺寸取最接近的图标资源，避免只有 32px 可用而被放大发虚
+            _SHDefExtractIconW = ctypes.windll.shell32.SHDefExtractIconW
+            _SHDefExtractIconW.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint,
+                                           ctypes.POINTER(ctypes.wintypes.HICON),
+                                           ctypes.POINTER(ctypes.wintypes.HICON), ctypes.c_uint]
+            _SHDefExtractIconW.restype = ctypes.c_long
+            hicon = ctypes.wintypes.HICON()
+            if _SHDefExtractIconW(exe_path, int(index), 0, ctypes.byref(hicon), None,
+                                  (16 << 16) | _EXTRACT_ICON_PX) == 0 and hicon.value:
+                try:
+                    pixmap = QtWin.fromHICON(hicon.value)
+                    if not pixmap.isNull():
+                        return QIcon(pixmap)
+                finally:
+                    _DestroyIcon(hicon)
 
             _ExtractIconExW = ctypes.windll.shell32.ExtractIconExW
             _ExtractIconExW.argtypes = [ctypes.c_wchar_p, ctypes.c_int,
@@ -245,11 +317,10 @@ class TitleShortcutBar(QWidget):
                                         ctypes.POINTER(ctypes.wintypes.HICON),
                                         ctypes.c_uint]
             _ExtractIconExW.restype = ctypes.c_uint
-            _DestroyIcon = ctypes.windll.user32.DestroyIcon
 
             hicon_large = ctypes.wintypes.HICON()
             hicon_small = ctypes.wintypes.HICON()
-            count = _ExtractIconExW(exe_path, 0,
+            count = _ExtractIconExW(exe_path, int(index),
                                     ctypes.byref(hicon_large),
                                     ctypes.byref(hicon_small), 1)
             if count and hicon_large.value:
@@ -290,8 +361,8 @@ class TitleShortcutBar(QWidget):
             btn = QToolButton(self)
             btn.setAutoRaise(True)
             btn.setFixedSize(self._button_size, self._button_size)
-            icon_px = max(12, min(self._icon_size + 1, self._button_size - 4))
-            btn.setIconSize(QSize(icon_px, icon_px))
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.setIconSize(QSize(self._icon_size, self._icon_size))
             btn.setToolTip(f"{os.path.basename(path)}\n{path}\n" + tr("左键启动应用/快捷方式，右键移除，拖拽可排序"))
             # Use cached icon or defer loading to avoid SHGetFileInfo blocking startup
             cached_icon = self._icon_cache.get(path)
@@ -307,8 +378,8 @@ class TitleShortcutBar(QWidget):
             _theme.bind_style(
                 btn,
                 "QToolButton { background: transparent; border: none; border-radius: 4px; padding: 0px; margin: 0px; }"
-                "QToolButton:hover { background: #e0e0e0; }"
-                "QToolButton:pressed { background: #d0d0d0; }"
+                "QToolButton:hover { background: @toolbar-hover-bg; }"
+                "QToolButton:pressed { background: @toolbar-active-bg; }"
             )
             btn.setAcceptDrops(True)
             btn.installEventFilter(self)
@@ -323,7 +394,7 @@ class TitleShortcutBar(QWidget):
         try:
             if not btn or not btn.isVisible():
                 return
-            icon = self._resolve_shortcut_icon(path)
+            icon = uniform_icon(self._resolve_shortcut_icon(path))
             self._icon_cache[path] = icon
             if not icon.isNull():
                 btn.setIcon(icon)

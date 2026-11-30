@@ -3,7 +3,7 @@
 import os
 
 from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, Qt, QVariantAnimation
-from PyQt5.QtGui import QDragEnterEvent, QDropEvent
+from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent
 from PyQt5.QtWidgets import (
     QDialog, QHeaderView, QLineEdit, QMenuBar, QTabBar, QTabWidget, QToolButton, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout,
@@ -452,8 +452,26 @@ class CustomTabBar(QTabBar):
         self.updateGeometry()
         self.update()
 
+    def _paint_tab_separators(self):
+        """Windows 11 式标签分隔：只在两个都未选中、未悬停的相邻标签之间画一条短竖线。"""
+        from PyQt5.QtGui import QPainter
+        current, hovered = self.currentIndex(), self.tabAt(self.mapFromGlobal(QCursor.pos()))
+        if not self.underMouse():
+            hovered = -1
+        visible = [i for i in range(self.count()) if self.isTabVisible(i) and self.tabRect(i).width() > 4]
+        painter = QPainter(self)
+        color = _theme.qcolor('tab-separator')
+        for left, right in zip(visible, visible[1:]):
+            if {left, right} & {current, hovered}:
+                continue
+            rect = self.tabRect(left)
+            inset = rect.height() // 4
+            painter.fillRect(rect.right(), rect.top() + inset, 1, rect.height() - 2 * inset, color)
+        painter.end()
+
     def paintEvent(self, event):
         super().paintEvent(event)
+        self._paint_tab_separators()
         try:
             mw = getattr(self, 'main_window', None)
             if mw is None:

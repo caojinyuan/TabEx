@@ -978,6 +978,38 @@ class InterfaceTests(unittest.TestCase):
                     self.assertIsNotNone(icon)
                     self.assertFalse(icon.isNull())
 
+    def test_shortcut_icons_share_the_same_visual_size(self):
+        """来源不同的程序图标（自带透明留边、只有小尺寸、非正方形）统一后在同一尺寸下占满同样大小，比例不变。"""
+        from PyQt5.QtGui import QColor, QIcon, QImage, QPixmap
+        from PyQt5.QtCore import QRect
+
+        def icon_with(canvas, glyph):
+            pixmap = QPixmap(canvas, canvas)
+            pixmap.fill(QColor(0, 0, 0, 0))
+            image = pixmap.toImage()
+            image.fill(QColor(0, 0, 0, 0))
+            for y_pos in range(glyph.top(), glyph.bottom() + 1):
+                for x_pos in range(glyph.left(), glyph.right() + 1):
+                    image.setPixelColor(x_pos, y_pos, QColor('#2b7cd3'))
+            return QIcon(QPixmap.fromImage(image))
+
+        padded = icon_with(48, QRect(12, 12, 24, 24))
+        small = icon_with(16, QRect(0, 0, 16, 16))
+        portrait = icon_with(32, QRect(8, 0, 16, 32))
+        for size in (16, 24):
+            with self.subTest(size=size):
+                extents = []
+                for icon in (padded, small, portrait):
+                    image = self.module.uniform_icon(icon).pixmap(size, size).toImage()
+                    image = image.convertToFormat(QImage.Format_ARGB32)
+                    self.assertEqual((image.width(), image.height()), (size, size))
+                    left, top, right, bottom = self.module._opaque_bounds(image)
+                    extents.append((right - left + 1, bottom - top + 1))
+                self.assertEqual(extents[0], (size, size))
+                self.assertEqual(extents[1], (size, size))
+                self.assertEqual(extents[2], (size // 2, size))
+        self.assertTrue(self.module.uniform_icon(QIcon()).isNull())
+
     def test_icon_assets_resolve_from_onefile_bundle_directory(self):
         """模拟单文件EXE资源目录，图标从包内icons加载而不是依赖源码目录；缺失时仍有后备。"""
         from PyQt5.QtWidgets import QToolButton, QStyle

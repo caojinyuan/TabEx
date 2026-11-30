@@ -3964,9 +3964,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
         button = getattr(self, 'file_tasks_button', None)
         if button is not None:
             _set_tool_icon(button, 'task-warning' if failed else 'file-tasks',
-                           QStyle.SP_MessageBoxWarning if failed else QStyle.SP_FileDialogDetailedView)
+                           QStyle.SP_MessageBoxWarning if failed else QStyle.SP_FileDialogDetailedView,
+                           max(16, int(16 * getattr(self, 'dpi_scale', 1.0))))
             count = running if running else failed
-            button.setText(str(count) if count < 100 else '99+')
+            # 没有任务时只显示图标，与其它工具栏按钮同宽；有任务时在图标旁显示数量
+            button.setText('' if not count else str(count) if count < 100 else '99+')
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if count else Qt.ToolButtonIconOnly)
+            scale = getattr(self, 'dpi_scale', 1.0)
+            button.setFixedWidth(int((56 if count else 32) * scale))
             button.setToolTip(summary)
             button.setAccessibleName(summary)
         action = getattr(self, 'file_tasks_action', None)
@@ -5251,45 +5256,46 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tabbar = self.tab_widget.tabBar()
         tabbar.setAcceptDrops(True)
         
-        # 根据DPI缩放标签栏尺寸：VS Code 式扁平标签填满标签栏，活动标签与下方内容同色并带顶部强调线
+        # Windows 11 资源管理器式标签：顶部圆角，活动标签与下方书签栏、地址栏同色连成一体
         tab_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
-        tab_width = int(120 * self.dpi_scale)
-        tab_padding_v = int(2 * self.dpi_scale)
-        tab_padding_h = int(6 * self.dpi_scale)
-        tab_height = tab_bar_height - 2 - 2 * tab_padding_v
-        tab_font_size = int(12 * self.dpi_scale)
-        
+        tab_width = int(160 * self.dpi_scale)
+        tab_margin_top = int(4 * self.dpi_scale)
+        tab_padding_h = int(10 * self.dpi_scale)
+        tab_radius = int(6 * self.dpi_scale)
+        tab_height = tab_bar_height - tab_margin_top
+
         tab_css = f"""
             QTabBar::tab {{
                 background: @tab-inactive-bg;
                 color: @tab-inactive-fg;
                 border: none;
-                border-right: 1px solid @tab-separator;
-                border-top: 2px solid transparent;
-                padding: {tab_padding_v}px {tab_padding_h}px;
+                border-top-left-radius: {tab_radius}px;
+                border-top-right-radius: {tab_radius}px;
+                margin: {tab_margin_top}px 0px 0px 0px;
+                padding: 0px {tab_padding_h}px;
                 height: {tab_height}px;
                 width: {tab_width}px;
                 min-width: {tab_width}px;
                 max-width: {tab_width}px;
-                font-family: 'Microsoft YaHei UI', 'Segoe UI', Arial, sans-serif;
-                font-size: {tab_font_size}px;
-                margin: 0px;
-                text-align: center;
+                text-align: left;
+            }}
+            QTabBar::tab:first {{
+                margin-left: {int(6 * self.dpi_scale)}px;
             }}
             QTabBar::tab:hover:!selected {{
-                background: @tab-hover-bg;
+                background: @toolbar-hover-bg;
             }}
             QTabBar::tab:selected {{
                 background: @tab-active-bg;
                 color: @tab-active-fg;
-                border-top: 2px solid @tab-active-border-top;
             }}
             QTabBar[activePane="false"]::tab:selected {{
-                border-top-color: @tab-unfocused-border-top;
                 color: @tab-unfocused-active-fg;
             }}
         """
         _theme.bind_style(tabbar, tab_css)
+        # 活动标签直接与下方书签栏相接，不需要 Fusion 风格在标签栏边缘画的基线
+        tabbar.setDrawBase(False)
         # 设置标签文本省略模式 - 左边省略，保留右侧文件/文件夹名称
         tabbar.setElideMode(Qt.ElideLeft)
 
@@ -5303,6 +5309,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # 将 tab_widget 添加到标签栏容器（只显示标签栏部分）
         self.tab_widget.setMaximumHeight(tab_bar_height)  # 限制最大高度
+        _theme.bind_style(self.tab_widget, "QTabWidget::pane { border: none; }")
         tab_bar_layout.addWidget(self.tab_widget)
 
         # 右侧分屏标签组（默认隐藏，F3 时显示）：与左侧标签栏并排于书签栏上方，
@@ -5316,12 +5323,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.split_tab_widget.setTabBar(split_tabbar)
         split_tabbar.setAcceptDrops(True)
         _theme.bind_style(split_tabbar, tab_css)
+        split_tabbar.setDrawBase(False)
         split_tabbar.setElideMode(Qt.ElideLeft)
         # 右侧分屏标签栏也支持右键菜单（固定/取消固定/书签等），与左侧一致
         split_tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
         split_tabbar.customContextMenuRequested.connect(
             lambda pos: self.tab_context_menu(pos, self.split_tab_widget))
         self.split_tab_widget.setMaximumHeight(tab_bar_height)
+        _theme.bind_style(self.split_tab_widget, "QTabWidget::pane { border: none; }")
         self.split_tab_widget.setVisible(False)
         self._split_active = False
         tab_bar_layout.addWidget(self.split_tab_widget)

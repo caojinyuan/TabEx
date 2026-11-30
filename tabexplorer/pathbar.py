@@ -30,17 +30,17 @@ class SimplePathBar(QWidget):
     pathChanged = pyqtSignal(str)
     activated = pyqtSignal()
 
-    _FONT   = "font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; font-size: 11pt;"
     _S_BAR  = ("SimplePathBar { background: @editor-bg; border: none; }")
-    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1px solid @focus-border; border-radius: 2px;"
-               " font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif; font-size: 10pt;"
-               " color: @input-fg; padding: 2px 6px; selection-background-color: @selection-bg;"
+    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1px solid @focus-border; border-radius: 4px;"
+               " color: @input-fg; padding: 0px 7px; selection-background-color: @selection-bg;"
                " selection-color: @selection-fg; }")
 
-    # 绘制配色取主题令牌（VS Code 面包屑：普通段淡色，当前段与悬停段高亮）
+    # 绘制配色取主题令牌（普通段淡色，当前段与悬停段高亮）
     _CHEVRON   = '\u203a'    # ›
     _PAD       = 6           # 段内文字左右内边距
     _SEP_W     = 16          # 分隔符宽度
+    _MARGIN_X  = 8           # Windows 11 式圆角地址框与控件边缘的距离
+    _MARGIN_Y  = 4
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -55,20 +55,14 @@ class SimplePathBar(QWidget):
         self._press_pos = None         # 左键按下位置（用于拖拽判定）
         self._press_idx = -1           # 按下时命中的区索引
         self._dragging = False
-        self.setFixedHeight(30)
+        self.setFixedHeight(36)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)    # hover 高亮需要
         self.setAttribute(Qt.WA_StyledBackground, True)
         _theme.bind_style(self, self._S_BAR)
 
-        from PyQt5.QtGui import QFont
-        self._font = QFont("Segoe UI", 11)
-        try:
-            self._font.setWeight(QFont.Medium)  # 500
-        except Exception:
-            pass
-        # 让 self.fontMetrics()（_choose_display_parts / _elide_crumb_text 使用）
-        # 与 paintEvent 绘制字体一致，避免宽度测算与实际绘制不符导致的折叠/裁剪偏差。
+        # 与资源管理器地址栏一致：常规字重的界面字体；测算与绘制共用同一字体
+        self._font = QApplication.font()
         self.setFont(self._font)
         # 编辑框：常驻子控件，编辑模式下覆盖显示，不参与常态绘制
         self._edit = QLineEdit(self)
@@ -121,13 +115,17 @@ class SimplePathBar(QWidget):
         _theme.bind_style(self._edit, self._S_EDIT + (f'QLineEdit {{ border: 2px solid {border}; }}' if split else ''))
         self.update()
 
+    def _box_rect(self):
+        """圆角地址框所在区域（编辑框也覆盖在这里）。"""
+        return self.rect().adjusted(self._MARGIN_X, self._MARGIN_Y, -self._MARGIN_X, -self._MARGIN_Y)
+
     def enter_edit_mode(self):
         if self._in_edit:
             return
         debug_print(f"[SimplePathBar] enter_edit_mode: path='{self._current_path}'")
         self._ensure_completer()
         self._in_edit = True
-        self._edit.setGeometry(self.rect())
+        self._edit.setGeometry(self._box_rect())
         self._edit.setText(self._current_path)
         self._edit.show()
         self._edit.raise_()
@@ -171,15 +169,19 @@ class SimplePathBar(QWidget):
         from PyQt5.QtCore import QRectF
         painter = QPainter(self)
         painter.fillRect(self.rect(), _theme.qcolor('editor-bg'))
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        box = self._box_rect()
         if self._split_indicator:
             token = 'focus-border' if self._pane_active else 'pane-inactive-border'
             painter.fillRect(0, self.height() - 2, self.width(), 2, _theme.qcolor(token))
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        painter.setPen(_theme.qcolor('input-border'))
+        painter.setBrush(_theme.qcolor('input-bg'))
+        painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0)
         painter.setFont(self._font)
         fm = painter.fontMetrics()
-        h = self.height()
-        y = int((h + fm.ascent() - fm.descent()) / 2)
+        y = int(box.top() + (box.height() + fm.ascent() - fm.descent()) / 2)
+        right_limit = box.right() - 4
         regions = []
         parts = self._segments
         if not parts:
@@ -195,13 +197,13 @@ class SimplePathBar(QWidget):
         pad = self._PAD
         sep_w = self._SEP_W
         chevron = self._CHEVRON
-        x = 2
+        x = box.left() + 3
 
         def hover_bg(x0, x1):
             painter.save()
             painter.setPen(Qt.NoPen)
             painter.setBrush(col_hover)
-            painter.drawRoundedRect(QRectF(float(x0), 4.0, float(x1 - x0), float(h - 8)), 3.0, 3.0)
+            painter.drawRoundedRect(QRectF(float(x0), box.top() + 3.0, float(x1 - x0), box.height() - 6.0), 3.0, 3.0)
             painter.restore()
 
         idx = 0
@@ -241,7 +243,7 @@ class SimplePathBar(QWidget):
                 x += sep_w
                 idx += 1
             is_current = (full == self._current_path)
-            max_text_w = max(0, (self.width() - 2) - x - pad * 2)
+            max_text_w = max(0, right_limit - x - pad * 2)
             shown = self._elide_crumb_text(label, is_current=is_current, max_text_width=max_text_w)
             w = fm.horizontalAdvance(shown) + pad * 2
             hovered = (self._hover_idx == idx)
@@ -432,7 +434,7 @@ class SimplePathBar(QWidget):
                 return parts
 
             fm = self.fontMetrics()
-            avail = max(120, int(self.width() or 0) - 12)
+            avail = max(120, int(self.width() or 0) - 2 * self._MARGIN_X - 12)
             sep_w = 18
             ellipsis_w = max(24, fm.horizontalAdvance('...') + 8)
 
@@ -522,7 +524,7 @@ class SimplePathBar(QWidget):
     def resizeEvent(self, event):
         # 单控件自绘：尺寸变化时重定位编辑框覆盖层并请求重绘（无子控件重建）
         if self._in_edit:
-            self._edit.setGeometry(self.rect())
+            self._edit.setGeometry(self._box_rect())
         self.update()
         super().resizeEvent(event)
 

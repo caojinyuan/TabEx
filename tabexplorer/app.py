@@ -76,15 +76,11 @@ def main():
     scale_factor = dpi / 96.0  # 96是标准DPI
     debug_print(f"[DPI] Screen DPI: {dpi}, Scale Factor: {scale_factor:.2f}")
     
-    # 根据DPI动态调整全局样式
-    base_font_size = 9  # 基础字体大小 (pt)
-    scaled_font_size = int(base_font_size * scale_factor)
-    
-    # 设置全局字体
-    from PyQt5.QtGui import QFont
-    app_font = QFont("Microsoft YaHei UI", scaled_font_size)
+    # 全局字体：Windows 原生界面字体，按 DPI 缩放
+    from . import theme as _theme
+    app_font = _theme.ui_font(_theme.UI_FONT_POINT_SIZE * scale_factor)
     app.setFont(app_font)
-    debug_print(f"[DPI] Global font size: {scaled_font_size}pt")
+    debug_print(f"[DPI] Global font: {app_font.families()} {app_font.pointSizeF():.2f}pt")
     
     # 安装 IExplorerBrowser 键盘消息过滤器
     app.installNativeEventFilter(_ieb_keyboard_filter)

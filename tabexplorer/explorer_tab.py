@@ -870,6 +870,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
         
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         # 路径栏（极简单行输入框）
         self.path_bar = SimplePathBar(self)
@@ -908,12 +909,12 @@ class FileExplorerTab(QWidget, NavigationMixin):
 
         # 状态栏（参考系统 Explorer 样式：细高、浅底色、顶部分割线）
         self.status_bar = QLabel(tr("就绪"))
-        self.status_bar.setFixedHeight(20)
+        self.status_bar.setFixedHeight(24)
         self.status_bar.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         _theme.bind_style(
             self.status_bar,
             "QLabel { padding: 0px 8px; background: @statusbar-bg; border-top: 1px solid @statusbar-border;"
-            " font-size: 12px; color: @statusbar-fg; }"
+            " color: @statusbar-fg; }"
         )
         # 支持在状态栏上按住拖动整个软件窗口
         self._status_drag_pos = None
@@ -924,22 +925,22 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self.status_bar.mouseDoubleClickEvent = self._status_bar_mouse_double_click
         # 右侧资源占用标签（CPU/内存），默认隐藏，可在设置中开启
         self.resource_label = QLabel("")
-        self.resource_label.setFixedHeight(20)
+        self.resource_label.setFixedHeight(24)
         self.resource_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         _theme.bind_style(
             self.resource_label,
             "QLabel { padding: 0px 10px; background: @statusbar-bg; border-top: 1px solid @statusbar-border;"
-            " font-size: 12px; color: @statusbar-fg; }"
+            " color: @statusbar-fg; }"
         )
         self.resource_label.mouseDoubleClickEvent = self._status_bar_mouse_double_click
         self.resource_label.hide()
         self.cancel_file_op_btn = QPushButton(tr("取消"), self)
-        self.cancel_file_op_btn.setFixedHeight(20)
+        self.cancel_file_op_btn.setFixedHeight(24)
         self.cancel_file_op_btn.setFixedWidth(52)
         _theme.bind_style(
             self.cancel_file_op_btn,
             "QPushButton { background: @statusbar-bg; border: none; border-top: 1px solid @statusbar-border;"
-            " color: @statusbar-fg; font-size: 11px; padding: 0 6px; }"
+            " color: @statusbar-fg; padding: 0 6px; }"
             "QPushButton:hover { background: @statusbar-hover-bg; }"
             "QPushButton:pressed { background: @statusbar-hover-bg; }"
             "QPushButton:disabled { color: @fg-disabled; }"

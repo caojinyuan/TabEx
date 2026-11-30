@@ -106,7 +106,7 @@ def capture(name, output):
     import win32con
     import win32process
     from PyQt5.QtCore import QBuffer, QCoreApplication, QEvent, QIODevice, QMimeData, QPoint, Qt, QTimer, QUrl
-    from PyQt5.QtGui import QDrag, QFont
+    from PyQt5.QtGui import QDrag
     from PyQt5.QtTest import QTest
     from PyQt5.QtWidgets import QApplication, QLabel, QMenu, QInputDialog, QTreeWidgetItemIterator
     from tabexplorer.shellview import _ieb_keyboard_filter
@@ -118,7 +118,8 @@ def capture(name, output):
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName('TabExplorer')
-    app.setFont(QFont('Microsoft YaHei UI', 9))
+    from tabexplorer import theme as _theme
+    app.setFont(_theme.ui_font())
     app.setWindowIcon(_build_te_icon())
     app.installNativeEventFilter(_ieb_keyboard_filter)
     window = MainWindow()

@@ -24,8 +24,8 @@ class TitlebarMixin:
         _theme.bind_style(titlebar, "* { background-color: @titlebar-bg; }"
                                     "QWidget#tabexTitleBar { border-bottom: 1px solid @titlebar-border; }")
         titlebar_layout = QHBoxLayout(titlebar)
-        titlebar_layout.setContentsMargins(10, 0, 0, 0)
-        titlebar_layout.setSpacing(0)
+        titlebar_layout.setContentsMargins(10, 0, 8, 0)
+        titlebar_layout.setSpacing(2)
         # 命令中心居中，功能按钮区域始终靠右紧凑排列。
         titlebar_layout.addStretch(1)
         self.command_center = CommandCenter(titlebar, getattr(self, 'dpi_scale', 1.0))
@@ -40,10 +40,9 @@ class TitlebarMixin:
         # TortoiseGit 按钮（可在设置中启用/禁用）
         btn_size = int(32 * getattr(self, 'dpi_scale', 1.0))
 
-        # 标题栏快捷方式区域（位于 Git 按钮左侧）
-        shortcut_btn_size = max(int(24 * getattr(self, 'dpi_scale', 1.0)), btn_size - int(6 * getattr(self, 'dpi_scale', 1.0)))
-        icon_size = max(14, int(shortcut_btn_size * 0.62))
-        self.title_shortcut_bar = TitleShortcutBar(self, icon_size=icon_size, button_size=shortcut_btn_size)
+        # 标题栏快捷方式区域（位于 Git 按钮左侧）：与工具栏按钮同尺寸、同图标大小
+        icon_size = max(16, int(16 * getattr(self, 'dpi_scale', 1.0)))
+        self.title_shortcut_bar = TitleShortcutBar(self, icon_size=icon_size, button_size=btn_size)
         self.title_shortcut_bar.shortcutDropped.connect(self.on_title_shortcut_dropped)
         self.title_shortcut_bar.shortcutClicked.connect(self.open_title_shortcut)
         self.title_shortcut_bar.shortcutsChanged.connect(self.on_title_shortcuts_changed)
@@ -246,7 +245,7 @@ class TitlebarMixin:
             (self.ai_chat_btn, 'help-contents', QStyle.SP_MessageBoxInformation),
         )
         toolbar_style = (
-            'QPushButton, QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px;'
+            'QPushButton, QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px;'
             ' padding: 0; color: @titlebar-fg; }'
             'QPushButton:hover:!disabled, QToolButton:hover:!disabled { background: @toolbar-hover-bg; }'
             'QPushButton:pressed, QToolButton:pressed { background: @toolbar-active-bg; }'
@@ -254,14 +253,23 @@ class TitlebarMixin:
             ' border-color: @toolbar-checked-border; }'
             'QPushButton:focus, QToolButton:focus { border-color: @focus-border; }'
         )
+        icon_px = max(16, int(16 * self.dpi_scale))
         for button, theme, fallback in icons:
             button.setText('')
             button.setFixedSize(btn_size, btn_size)
-            _set_tool_icon(button, theme, fallback, max(16, int(18 * self.dpi_scale)))
+            button.setFocusPolicy(Qt.NoFocus)
+            _set_tool_icon(button, theme, fallback, icon_px)
             _theme.bind_style(button, toolbar_style)
         for button in (self.workspace_tools_button, self.file_tasks_button, self.tab_list_button):
+            spec = button.property('tabexIconSpec')
+            _set_tool_icon(button, spec[0], QStyle.StandardPixmap(spec[1]), icon_px)
+            button.setFocusPolicy(Qt.NoFocus)
             _theme.bind_style(button, toolbar_style)
             button.setAccessibleName(button.toolTip())
+        # 仅图标与“图标+工具”两种形态都不画下拉箭头（Windows 11 命令栏风格），避免箭头压住文字
+        _theme.bind_style(self.workspace_tools_button, toolbar_style + (
+            'QToolButton { padding: 0px 8px; }'
+            'QToolButton::menu-indicator { image: none; width: 0px; }'))
         self.bookmark_button = bookmark_btn
         self.settings_button = settings_btn
         for button in (self.cmd_button, self.powershell_button, self.git_bash_button,
