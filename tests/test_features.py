@@ -17,6 +17,7 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QStackedWidget, QTabWidget, QWidget
 from PyQt5.QtTest import QTest
 
@@ -258,6 +259,49 @@ class TabFeatureTests(unittest.TestCase):
         bar._group_animation.setCurrentTime(500)
         self.assertTrue(bar.isTabVisible(1))
         self.assertEqual(bar.tabRect(0).width(), expanded_width)
+
+    def test_group_chip_remains_visible_and_clickable_after_expand(self):
+        """Keep the group chip visible and clickable across collapse/expand cycles."""
+        host, tabs, bar = self.animated_host()
+        chip = bar.tabButton(0, bar.LeftSide)
+        self.assertTrue(chip.isVisible())
+        for collapsed in (True, False, True, False):
+            QTest.mouseClick(chip, Qt.LeftButton)
+            self.app.processEvents()
+            self.assertEqual(tabs[0].tab_group_collapsed, collapsed)
+            self.assertTrue(chip.isVisible())
+            bar._group_animation.setCurrentTime(500)
+            self.app.processEvents()
+            self.assertTrue(chip.isVisible())
+            self.assertEqual(chip.text(), '▸ Work · 2' if collapsed else 'Work')
+            self.assertEqual(bar.isTabVisible(1), not collapsed)
+
+    def test_group_chip_stays_visible_after_rename_with_multiple_groups(self):
+        """Preserve chip visibility when renaming one of multiple tab groups."""
+        tabs = [self.make_tab('A', color='#64B5F6', name='Work'),
+                self.make_tab('B', color='#64B5F6'),
+                self.make_tab('C', color='#F4A261', name='Other'),
+                self.make_tab('D', color='#F4A261')]
+        host = self.host(tabs)
+        host.resize(800, 100)
+        host.tab_widget.resize(800, 80)
+        host.show()
+        self.addCleanup(host.close)
+        self.app.processEvents()
+        bar = host.tab_widget.tabBar()
+        first, second = (bar.tabButton(index, bar.LeftSide) for index in (0, 2))
+        tabs[0].tab_group_name = 'Longer group name'
+        host._apply_tab_grouping_for_pane(host.tab_widget)
+        self.app.processEvents()
+        self.assertTrue(first.isVisible())
+        self.assertEqual(first.text(), 'Longer group name')
+        QTest.mouseClick(second, Qt.LeftButton)
+        bar._group_animation.setCurrentTime(500)
+        self.app.processEvents()
+        self.assertTrue(first.isVisible())
+        self.assertTrue(second.isVisible())
+        self.assertTrue(tabs[2].tab_group_collapsed)
+        self.assertFalse(tabs[0].tab_group_collapsed)
 
     def test_group_animation_selection_and_removal_interrupt_safely(self):
         host, tabs, bar = self.animated_host()

@@ -17,7 +17,7 @@ from .widgets import _set_tool_icon
 from .bookmarks import is_builtin_bookmark
 
 
-_TAB_WHEEL_INTERVAL_SECONDS = 0.2
+_TAB_WHEEL_INTERVAL_SECONDS = 0.1
 
 
 class DragDropTabWidget(QTabWidget):
@@ -652,6 +652,7 @@ class CustomTabBar(QTabBar):
                 chip.set_group(*spec)
                 if chip.sizeHint().width() != old_width or chip.has_group_name != old_has_name:
                     self.setTabButton(index, QTabBar.LeftSide, chip)
+                    chip.setVisible(self.isTabVisible(index))
 
     def _on_group_chip_clicked(self, chip):
         index = self.tabAt(chip.mapToParent(QPoint(1, 1)))

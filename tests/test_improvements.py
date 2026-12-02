@@ -73,16 +73,16 @@ class TabWheelTests(TempDirTestCase):
         for name in 'ABCDE':
             bar.addTab(name)
         with patch('tabexplorer.tabbar.monotonic') as clock:
-            clock.return_value = 10.0
+            clock.return_value = 0.0
             bar.wheelEvent(_wheel(-360))
             self.assertEqual(bar.currentIndex(), 1)
-            clock.return_value = 10.19
+            clock.return_value = 0.099
             bar.wheelEvent(_wheel(-120))
             self.assertEqual(bar.currentIndex(), 1)
-            clock.return_value = 10.21
+            clock.return_value = 0.1
             bar.wheelEvent(_wheel(-120))
             self.assertEqual(bar.currentIndex(), 2)
-            clock.return_value = 10.42
+            clock.return_value = 0.21
             bar.wheelEvent(_wheel(120))
             self.assertEqual(bar.currentIndex(), 1)
 
@@ -92,7 +92,7 @@ class TabWheelTests(TempDirTestCase):
             clock.return_value = 10.0
             bar.wheelEvent(_wheel(-120))
             self.assertEqual(bar.currentIndex(), 2)
-            clock.return_value = 10.1
+            clock.return_value = 10.05
             bar.wheelEvent(_wheel(-90))
             clock.return_value = 10.25
             bar.wheelEvent(_wheel(-30))
