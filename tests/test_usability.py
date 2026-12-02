@@ -201,6 +201,82 @@ class ContextControlsTests(unittest.TestCase):
         self.window.deleteLater()
         self.qt.processEvents()
 
+    def test_tab_widths_fit_group_chips_and_titles_in_both_panes(self):
+        w = self.window
+        w.resize(1800, 650)
+        w._activate_split_layout()
+        for tabs, content in w._all_groups():
+            first = content.widget(0)
+            first.bookmark_group_color = '#64B5F6'
+            first.tab_group_name = 'Work'
+            first.tab_group_collapsed = True
+            for color, name, collapsed in (
+                    ('#64B5F6', 'Work', True), ('#F4A261', 'Other', False), ('', '', False)):
+                pane = QWidget()
+                pane.current_path = 'src'
+                pane.bookmark_group_color = color
+                pane.tab_group_name = name
+                pane.tab_group_collapsed = collapsed
+                content.addWidget(pane)
+                tabs.addTab(QWidget(), 'src')
+            for index in range(tabs.count()):
+                tabs.setTabText(index, 'src')
+            w._apply_tab_grouping_for_pane(tabs)
+            self.qt.processEvents()
+            bar = tabs.tabBar()
+            self.assertFalse(bar.expanding())
+            collapsed, expanded, plain = (bar.tabRect(i).width() for i in (0, 2, 3))
+            self.assertFalse(bar.isTabVisible(1))
+            self.assertGreater(collapsed, expanded)
+            for index in (0, 2, 3):
+                natural = super(app.CustomTabBar, bar).tabSizeHint(index).width()
+                natural -= max(0, bar.fontMetrics().horizontalAdvance(bar.tabText(index))
+                               - int(160 * w.dpi_scale))
+                expected = natural if index in (0, 2) else round(natural * 1.5)
+                self.assertEqual(bar.tabRect(index).width(), expected)
+            for index in (0, 2, 3):
+                self.assertGreater(bar.tabButton(index, bar.RightSide).width(), 0)
+                self.assertTrue(bar.tabRect(index).contains(bar.tabButton(index, bar.RightSide).geometry()))
+            first.tab_group_name = 'A much longer group name'
+            w._apply_tab_grouping_for_pane(tabs)
+            self.qt.processEvents()
+            self.assertGreater(bar.tabRect(0).width(), collapsed)
+            renamed_width = bar.tabRect(0).width()
+            first.tab_group_collapsed = False
+            w._apply_tab_grouping_for_pane(tabs)
+            self.qt.processEvents()
+            self.assertTrue(bar.isTabVisible(1))
+            self.assertLess(bar.tabRect(0).width(), renamed_width)
+            first.tab_group_name = ''
+            first.tab_group_collapsed = True
+            w._apply_tab_grouping_for_pane(tabs)
+            self.qt.processEvents()
+            self.assertIsNotNone(bar.tabButton(0, bar.LeftSide))
+            natural = super(app.CustomTabBar, bar).tabSizeHint(0).width()
+            natural -= max(0, bar.fontMetrics().horizontalAdvance(bar.tabText(0))
+                           - int(160 * w.dpi_scale))
+            self.assertEqual(bar.tabSizeHint(0).width(), round(natural * 1.5))
+            tabs.setTabText(3, 'x' * 200)
+            self.qt.processEvents()
+            self.assertLess(bar.tabSizeHint(3).width(), 350 * w.dpi_scale)
+
+    def test_address_bar_uses_larger_font_in_display_and_edit_modes(self):
+        bar = self.panes[0].path_bar
+        self.assertGreater(bar.font().pointSizeF(), QApplication.font().pointSizeF())
+        self.assertEqual(bar._font.toString(), bar.font().toString())
+        self.assertEqual(bar._edit.font().toString(), bar.font().toString())
+        bar.resize(500, 36)
+        bar.set_path(r'C:\work\project')
+        bar.show()
+        self.qt.processEvents()
+        self.assertTrue(bar._display_regions)
+        self.assertLessEqual(bar.fontMetrics().height(), bar._box_rect().height())
+        bar.enter_edit_mode()
+        self.assertEqual(bar._edit.font().toString(), bar.font().toString())
+        bar.set_pane_active(True, True)
+        self.assertEqual(bar._edit.font().toString(), bar.font().toString())
+        bar.exit_edit_mode()
+
     def test_split_action_state_scope_and_disable_reason(self):
         w = self.window
         w._refresh_context_actions()
@@ -263,17 +339,146 @@ class ContextControlsTests(unittest.TestCase):
         callback.assert_called_once()
         self.assertEqual(self.window.config['recent_commands'][0], app.tr('目录差异比较...'))
 
-    def test_command_center_shows_folder_and_opens_quick_open(self):
-        """命令中心显示活动标签的文件夹名，提示中带快捷键，点击打开快速打开。"""
+    def test_titlebar_shows_version_not_path_and_keeps_quick_open_shortcut(self):
+        """标题栏只显示版本；快速打开仍可从菜单和快捷键使用。"""
         w = self.window
         w._refresh_context_actions()
-        self.assertEqual(w.command_center._context, os.path.basename(self.panes[0].current_path))
-        self.assertIn('Ctrl+P', w.command_center.toolTip())
-        self.assertFalse(w.command_center.icon().isNull())
-        with patch.object(w, 'show_quick_open') as show:
-            w.command_center.click()
-        show.assert_called_once_with()
+        w._update_window_title(self.panes[0].current_path)
+        self.assertEqual(w.title_label.text(), f'TabExplorer v{app.APP_VERSION}')
+        self.assertEqual(w.windowTitle(), w.title_label.text())
+        self.assertFalse(hasattr(w, 'command_center'))
         self.assertIn('Ctrl+P', w.quick_open_action.text())
+
+    def test_titlebar_overflow_keeps_tools_accessible(self):
+        w = self.window
+        w.title_label.setFont(QFont('Segoe UI', 9))
+        w.resize(400, 650)
+        self.qt.processEvents()
+        scroll = w.toolbar_scroll.horizontalScrollBar()
+        self.assertGreater(scroll.maximum(), 0)
+        self.assertTrue(w.toolbar_scroll_right.isVisible())
+        self.assertEqual(w.title_label.width(), w.title_label.sizeHint().width())
+        while scroll.value() < scroll.maximum():
+            before = scroll.value()
+            w.toolbar_scroll_right.click()
+            self.qt.processEvents()
+            self.assertGreater(scroll.value(), before)
+        position = w.settings_button.mapTo(w.toolbar_scroll.viewport(), w.settings_button.rect().center())
+        self.assertTrue(w.toolbar_scroll.viewport().rect().contains(position))
+        w.resize(1800, 650)
+        self.qt.processEvents()
+        self.assertEqual(scroll.maximum(), 0)
+        self.assertFalse(w.toolbar_scroll_right.isVisible())
+
+    def test_native_titlebar_hit_testing_and_maximized_geometry(self):
+        w = self.window
+        if not w._use_native_titlebar:
+            self.skipTest('requires Windows Qt platform')
+        import win32api
+        import win32con
+        import win32gui
+
+        native = w._native_titlebar
+
+        def verify_buttons():
+            info = native._caption_info()
+            origin = win32gui.ClientToScreen(native.hwnd, (0, 0))
+            scale = w.devicePixelRatioF()
+            gap = w.caption_button_space.mapTo(w, w.caption_button_space.rect().topLeft())
+            self.assertLessEqual(origin[0] + round(gap.x() * scale), info.rects[2].left + 1)
+            for index, expected in ((2, 8), (3, 9), (5, 20)):
+                rect = info.rects[index]
+                self.assertGreater(rect.right, rect.left)
+                x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+                packed = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+                self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, packed), expected)
+            label = w.title_label.mapTo(w, w.title_label.rect().center())
+            x, y = origin[0] + round(label.x() * scale), origin[1] + round(label.y() * scale)
+            packed = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+            self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, packed), 2)
+
+        QTest.qWait(100)
+        verify_buttons()
+        monitors = win32api.EnumDisplayMonitors()
+        for _monitor, _dc, bounds in monitors:
+            win32gui.SetWindowPos(native.hwnd, 0, bounds[0] + 50, bounds[1] + 50, 0, 0,
+                                  win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE)
+            QTest.qWait(50)
+            verify_buttons()
+        w.showMaximized()
+        QTest.qWait(100)
+        verify_buttons()
+        work = win32api.GetMonitorInfo(win32api.MonitorFromWindow(
+            native.hwnd, win32con.MONITOR_DEFAULTTONEAREST))['Work']
+        client = win32gui.GetClientRect(native.hwnd)
+        origin = win32gui.ClientToScreen(native.hwnd, (0, 0))
+        self.assertEqual((*origin, origin[0] + client[2], origin[1] + client[3]), work)
+        w.showMinimized()
+        QTest.qWait(100)
+        self.assertTrue(w.isMinimized())
+        w.showMaximized()
+        QTest.qWait(100)
+        self.assertTrue(w.isMaximized())
+        verify_buttons()
+
+    def test_native_child_windows_pass_caption_hits_to_main_window(self):
+        w = self.window
+        if not w._use_native_titlebar:
+            self.skipTest('requires Windows Qt platform')
+        import win32gui
+        from PyQt5.QtCore import QPoint
+
+        w.resize(1400, 650)
+        self.config['enable_title_shortcuts'] = True
+        w.apply_title_shortcuts_config()
+        gap = int(w.caption_button_space.winId())
+        tools = int(w.titlebar_tools.winId())
+        button = int(w.settings_button.winId())
+        hint = int(w.title_shortcut_bar._hint_label.winId())
+        QTest.qWait(100)
+        native = w._native_titlebar
+
+        def pack(x, y):
+            return (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+
+        def screen_point(widget, point):
+            pos = widget.mapTo(w, point)
+            origin = win32gui.ClientToScreen(native.hwnd, (0, 0))
+            scale = w.devicePixelRatioF()
+            return pack(origin[0] + round(pos.x() * scale), origin[1] + round(pos.y() * scale))
+
+        def verify():
+            info = native._caption_info()
+            for index, expected in ((2, 8), (3, 9), (5, 20)):
+                rect = info.rects[index]
+                point = pack((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+                self.assertEqual(native.user32.SendMessageW(gap, 0x0084, 0, point), -1)
+                self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, point), expected)
+            blank = QPoint(15, w.titlebar_tools.height() // 2)
+            self.assertIs(w.childAt(w.titlebar_tools.mapTo(w, blank)), w.titlebar_tools)
+            point = screen_point(w.titlebar_tools, blank)
+            self.assertEqual(native.user32.SendMessageW(tools, 0x0084, 0, point), -1)
+            self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, point), 2)
+            point = screen_point(w.settings_button, w.settings_button.rect().center())
+            self.assertEqual(native.user32.SendMessageW(button, 0x0084, 0, point), 1)
+            point = screen_point(w.title_shortcut_bar._hint_label,
+                                 w.title_shortcut_bar._hint_label.rect().center())
+            self.assertEqual(native.user32.SendMessageW(hint, 0x0084, 0, point), 1)
+
+        verify()
+        blank = screen_point(w.titlebar_tools, QPoint(15, w.titlebar_tools.height() // 2))
+        native.user32.SendMessageW(native.hwnd, 0x00A3, 2, blank)
+        QTest.qWait(100)
+        self.assertTrue(w.isMaximized())
+        verify()
+        w.add_new_tab.reset_mock()
+        QTest.mouseClick(w.add_tab_button, Qt.LeftButton)
+        w.add_new_tab.assert_called_once()
+        w.showMinimized()
+        QTest.qWait(100)
+        w.showMaximized()
+        QTest.qWait(100)
+        verify()
 
     def test_quick_open_lists_each_path_once_and_activates_its_tab(self):
         """快速打开：同一路径只列一次（右侧标签成为别名），选中后切到该标签；最近关闭的标签可直接恢复。"""

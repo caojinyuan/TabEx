@@ -1,20 +1,21 @@
-"""主窗口顶部工具栏（命令中心、启动区、Git/终端按钮、导航与面板开关）的构建。"""
+"""主窗口标题栏与工具按钮的构建。"""
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QMenu, QPushButton, QToolButton, QWidget
+from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget
 
 from . import theme as _theme
-from .hotkeys import _hotkey_hint, _toolbar_hotkey_tooltip
+from .constants import APP_VERSION
+from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .title_shortcuts import TitleShortcutBar
-from .widgets import CommandCenter, _set_tool_icon
+from .widgets import _set_tool_icon
 
 
 class TitlebarMixin:
     """由 MainWindow 继承；按钮外观统一由主题样式和图标决定。"""
 
     def create_custom_titlebar(self, main_layout):
-        """创建工具栏（系统原生标题栏下方的功能按钮区域）"""
+        """创建版本、启动区和工具按钮的一行标题栏。"""
         # 根据DPI调整工具栏高度（多 1px 给底部分隔线）
         titlebar_height = int(32 * getattr(self, 'dpi_scale', 1.0)) + 1
         titlebar = QWidget()
@@ -26,13 +27,46 @@ class TitlebarMixin:
         titlebar_layout = QHBoxLayout(titlebar)
         titlebar_layout.setContentsMargins(10, 0, 8, 0)
         titlebar_layout.setSpacing(2)
-        # 命令中心居中，功能按钮区域始终靠右紧凑排列。
-        titlebar_layout.addStretch(1)
-        self.command_center = CommandCenter(titlebar, getattr(self, 'dpi_scale', 1.0))
-        self.command_center.setToolTip(_hotkey_hint(self.config, tr('搜索标签、书签和常用目录'), 'quick_open'))
-        self.command_center.clicked.connect(lambda: self.show_quick_open())
-        titlebar_layout.addWidget(self.command_center)
-        titlebar_layout.addStretch(1)
+        self.title_label = QLabel(f"TabExplorer v{APP_VERSION}", titlebar)
+        _theme.bind_style(self.title_label, "QLabel { color: @titlebar-fg; }")
+        titlebar_layout.addWidget(self.title_label)
+        self.titlebar_drag_space = QWidget(titlebar)
+        self.titlebar_drag_space.setFixedWidth(int(12 * self.dpi_scale))
+        titlebar_layout.addWidget(self.titlebar_drag_space)
+
+        self.toolbar_scroll = QScrollArea(titlebar)
+        self.toolbar_scroll.setFrameShape(QFrame.NoFrame)
+        self.toolbar_scroll.setWidgetResizable(True)
+        self.toolbar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.toolbar_scroll.setMinimumWidth(0)
+        tools = self.titlebar_tools = QWidget()
+        tools_layout = QHBoxLayout(tools)
+        tools_layout.setContentsMargins(0, 0, 0, 0)
+        tools_layout.setSpacing(2)
+        tools_layout.addStretch(1)
+        self.toolbar_scroll.setWidget(tools)
+        self.toolbar_scroll_left = QToolButton(titlebar)
+        self.toolbar_scroll_right = QToolButton(titlebar)
+        for button, arrow, tip in ((self.toolbar_scroll_left, Qt.LeftArrow, tr('向左滚动工具栏')),
+                                   (self.toolbar_scroll_right, Qt.RightArrow, tr('向右滚动工具栏'))):
+            button.setArrowType(arrow)
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
+            button.setFixedSize(int(20 * self.dpi_scale), titlebar_height - 1)
+            button.hide()
+        scrollbar = self.toolbar_scroll.horizontalScrollBar()
+        self.toolbar_scroll_left.clicked.connect(
+            lambda: scrollbar.setValue(scrollbar.value() - max(1, scrollbar.pageStep())))
+        self.toolbar_scroll_right.clicked.connect(
+            lambda: scrollbar.setValue(scrollbar.value() + max(1, scrollbar.pageStep())))
+        scrollbar.rangeChanged.connect(lambda low, high: (
+            self.toolbar_scroll_left.setVisible(high > low),
+            self.toolbar_scroll_right.setVisible(high > low)))
+        titlebar_layout.addWidget(self.toolbar_scroll_left)
+        titlebar_layout.addWidget(self.toolbar_scroll, 1)
+        titlebar_layout.addWidget(self.toolbar_scroll_right)
+        titlebar_layout = tools_layout
         
         # 保存引用（兼容其他代码对 titlebar_widget 的引用）
         self.titlebar_widget = titlebar
@@ -253,6 +287,8 @@ class TitlebarMixin:
             ' border-color: @toolbar-checked-border; }'
             'QPushButton:focus, QToolButton:focus { border-color: @focus-border; }'
         )
+        for button in (self.toolbar_scroll_left, self.toolbar_scroll_right):
+            _theme.bind_style(button, toolbar_style)
         icon_px = max(16, int(16 * self.dpi_scale))
         for button, theme, fallback in icons:
             button.setText('')
@@ -275,4 +311,23 @@ class TitlebarMixin:
         for button in (self.cmd_button, self.powershell_button, self.git_bash_button,
                        self.git_log_button, self.git_commit_button):
             button.setProperty('pane_hint', button.toolTip())
-        main_layout.addWidget(titlebar)
+        if getattr(self, '_use_native_titlebar', False):
+            caption_row = QWidget()
+            caption_row.setObjectName('tabexCaptionRow')
+            caption_row.setAttribute(Qt.WA_TranslucentBackground)
+            caption_row.setFixedHeight(titlebar_height)
+            _theme.bind_style(caption_row, "QWidget#tabexCaptionRow { background: transparent; }")
+            row_layout = QHBoxLayout(caption_row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(0)
+            row_layout.addWidget(titlebar, 1)
+            self.caption_button_space = QWidget(caption_row)
+            self.caption_button_space.setObjectName('tabexCaptionButtonSpace')
+            self.caption_button_space.setAttribute(Qt.WA_TranslucentBackground)
+            _theme.bind_style(self.caption_button_space,
+                              "QWidget#tabexCaptionButtonSpace { background: transparent; }")
+            self.caption_button_space.setFixedWidth(int(160 * self.dpi_scale))
+            row_layout.addWidget(self.caption_button_space)
+            main_layout.addWidget(caption_row)
+        else:
+            main_layout.addWidget(titlebar)

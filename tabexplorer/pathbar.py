@@ -55,18 +55,23 @@ class SimplePathBar(QWidget):
         self._press_pos = None         # 左键按下位置（用于拖拽判定）
         self._press_idx = -1           # 按下时命中的区索引
         self._dragging = False
-        self.setFixedHeight(36)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)    # hover 高亮需要
         self.setAttribute(Qt.WA_StyledBackground, True)
         _theme.bind_style(self, self._S_BAR)
 
-        # 与资源管理器地址栏一致：常规字重的界面字体；测算与绘制共用同一字体
+        # 测算、绘制和编辑共用放大后的界面字体。
         self._font = QApplication.font()
+        if self._font.pointSizeF() > 0:
+            self._font.setPointSizeF(self._font.pointSizeF() + 2)
+        else:
+            self._font.setPixelSize(max(1, round(self._font.pixelSize() * 1.2)))
         self.setFont(self._font)
+        self.setFixedHeight(max(36, self.fontMetrics().height() + 2 * self._MARGIN_Y + 4))
         # 编辑框：常驻子控件，编辑模式下覆盖显示，不参与常态绘制
         self._edit = QLineEdit(self)
         _theme.bind_style(self._edit, self._S_EDIT)
+        self._edit.setFont(self._font)
         self._edit.setFrame(False)
         self._edit.returnPressed.connect(self._commit_edit)
         self._edit.installEventFilter(self)

@@ -47,9 +47,10 @@ from .hotkeys import (
 )
 from .title_shortcuts import TitleShortcutBar
 from .titlebar import TitlebarMixin
+from .native_titlebar import NativeTitlebar, supported as native_titlebar_supported
 from .preview import file_view_has_focus, is_typing_key, TYPING_GUARD_SECONDS
 from .widgets import (
-    _active_toasts, _build_te_icon, CommandCenter, _pinned_tab_icon, ResizableSplitter, _set_tool_icon, show_toast,
+    _active_toasts, _build_te_icon, _pinned_tab_icon, ResizableSplitter, _set_tool_icon, show_toast,
 )
 from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
@@ -1558,13 +1559,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
             action = getattr(self, attr, None)
             if action is not None:
                 action.setText(_hotkey_hint(self.config, tr(label), command))
-        center = getattr(self, 'command_center', None)
-        if center is not None:
-            center.set_context(_tab_display_labels([path])[0] if path else 'TabEx')
-            center.setToolTip('\n'.join((
-                _hotkey_hint(self.config, tr('搜索标签、书签和常用目录'), 'quick_open'),
-                _hotkey_hint(self.config, tr('查找功能'), 'command_palette'))))
-
     def _resize_tools_button(self):
         button = getattr(self, 'workspace_tools_button', None)
         if button is None:
@@ -2264,11 +2258,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
             else:
                 self.title_label.setText(base_title)
 
-        # 组合窗口标题
-        if current_path:
-            title = f"{base_title} - {current_path}"
-        else:
-            title = base_title
+        title = base_title
         if self.is_restoring:
             title = tr("{} - 窗口恢复中").format(title)
         try:
@@ -5211,20 +5201,26 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.setMinimumSize(min_width, min_height)
         
         
-        # 使用系统原生标题栏（彻底修复无边框窗口最小化恢复后 backing store 停摆问题）
+        # 保留系统窗口框架，避免无边框窗口最小化恢复后 backing store 停摆。
         self.setWindowFlags(Qt.Window)
+        self._use_native_titlebar = native_titlebar_supported()
+        if self._use_native_titlebar:
+            self.setAttribute(Qt.WA_TranslucentBackground)
 
         # 填充窗口背景，避免边框与内容之间出现半透明缝隙
-        self.setAutoFillBackground(True)
+        self.setAutoFillBackground(not self._use_native_titlebar)
         # 再次用样式表确保非客户区以主题底色填充；菜单、提示、滚动条统一为 VS Code 风格
-        _theme.bind_style(self, "QMainWindow { background: @editor-bg; }" + _theme.GLOBAL_CSS)
+        background = 'transparent' if self._use_native_titlebar else '@editor-bg'
+        _theme.bind_style(self, "QMainWindow { background: " + background + "; }" + _theme.GLOBAL_CSS)
         
         
         # 创建主容器，无边距，主题底色填充
         main_container = QWidget()
-        main_container.setAutoFillBackground(True)
+        main_container.setObjectName('tabexMainContainer')
+        main_container.setAutoFillBackground(not self._use_native_titlebar)
         _theme.bind_style(main_container, "QWidget { background: @editor-bg; margin: 0px; padding: 0px; border: none; }"
-                          + _theme.GLOBAL_CSS)
+                          + _theme.GLOBAL_CSS + ("QWidget#tabexMainContainer { background: transparent; }"
+                                                 if self._use_native_titlebar else ""))
         container_layout = QVBoxLayout(main_container)
         container_layout.setContentsMargins(0, 0, 0, 0)
         container_layout.setSpacing(0)
@@ -5251,6 +5247,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         custom_tabbar.main_window = self
         custom_tabbar.owner_tabwidget = self.tab_widget
         self.tab_widget.setTabBar(custom_tabbar)
+        custom_tabbar.setExpanding(False)
 
         # 设置选中标签页背景色为淡黄色
         tabbar = self.tab_widget.tabBar()
@@ -5258,7 +5255,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # Windows 11 资源管理器式标签：顶部圆角，活动标签与下方书签栏、地址栏同色连成一体
         tab_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
-        tab_width = int(160 * self.dpi_scale)
         tab_margin_top = int(4 * self.dpi_scale)
         tab_padding_h = int(10 * self.dpi_scale)
         tab_radius = int(6 * self.dpi_scale)
@@ -5274,9 +5270,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 margin: {tab_margin_top}px 0px 0px 0px;
                 padding: 0px {tab_padding_h}px;
                 height: {tab_height}px;
-                width: {tab_width}px;
-                min-width: {tab_width}px;
-                max-width: {tab_width}px;
                 text-align: left;
             }}
             QTabBar::tab:first {{
@@ -5321,6 +5314,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         split_tabbar.main_window = self
         split_tabbar.owner_tabwidget = self.split_tab_widget
         self.split_tab_widget.setTabBar(split_tabbar)
+        split_tabbar.setExpanding(False)
         split_tabbar.setAcceptDrops(True)
         _theme.bind_style(split_tabbar, tab_css)
         split_tabbar.setDrawBase(False)
@@ -5442,6 +5436,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # 设置主容器为中心部件
         self.setCentralWidget(main_container)
+        if self._use_native_titlebar:
+            self._native_titlebar = NativeTitlebar(self)
+            self._native_titlebar.start()
 
         # 性能优化：延迟加载固定标签页（移到 _delayed_initialization）
         # 先检查是否有固定标签或缓存标签，如果没有才添加默认标签页
@@ -5463,6 +5460,15 @@ class MainWindow(QMainWindow, TitlebarMixin):
         """窗口大小改变事件"""
         super().resizeEvent(event)
         self._resize_tools_button()
+        titlebar = getattr(self, '_native_titlebar', None)
+        if titlebar is not None:
+            titlebar.update_caption_width()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        titlebar = getattr(self, '_native_titlebar', None)
+        if titlebar is not None:
+            QTimer.singleShot(0, titlebar.update_caption_width)
 
     def _bring_to_front(self):
         """强制将窗口置顶并获取焦点（兼容 Windows 防偷焦机制）"""

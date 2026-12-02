@@ -245,6 +245,20 @@ class TabFeatureTests(unittest.TestCase):
         bar._group_animation.setCurrentTime(500)
         self.assertEqual(bar.tabRect(1).width(), width)
 
+    def test_group_animation_updates_dynamic_header_width(self):
+        host, tabs, bar = self.animated_host()
+        bar.setStyleSheet('QTabBar::tab { padding: 2px 6px; }')
+        self.app.processEvents()
+        expanded_width = bar.tabRect(0).width()
+        host.set_tab_group_collapsed(tabs[0], host.tab_widget, True)
+        bar._group_animation.setCurrentTime(500)
+        self.assertFalse(bar.isTabVisible(1))
+        self.assertGreater(bar.tabRect(0).width(), expanded_width)
+        host.set_tab_group_collapsed(tabs[0], host.tab_widget, False)
+        bar._group_animation.setCurrentTime(500)
+        self.assertTrue(bar.isTabVisible(1))
+        self.assertEqual(bar.tabRect(0).width(), expanded_width)
+
     def test_group_animation_selection_and_removal_interrupt_safely(self):
         host, tabs, bar = self.animated_host()
         host.set_tab_group_collapsed(tabs[0], host.tab_widget, True)

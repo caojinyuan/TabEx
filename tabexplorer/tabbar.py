@@ -1,6 +1,7 @@
 """标签栏、标签列表与拖放标签控件。"""
 
 import os
+from time import monotonic
 
 from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, Qt, QVariantAnimation
 from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent
@@ -14,6 +15,9 @@ from .i18n import tr
 from .debuglog import debug_print
 from .widgets import _set_tool_icon
 from .bookmarks import is_builtin_bookmark
+
+
+_TAB_WHEEL_INTERVAL_SECONDS = 0.2
 
 
 class DragDropTabWidget(QTabWidget):
@@ -164,7 +168,8 @@ def tab_is_available(bar, index):
 class _GroupChip(QToolButton):
     """分组首个标签左侧的名称标签；点击折叠/展开分组。"""
 
-    def set_group(self, text, color, tooltip):
+    def set_group(self, text, color, tooltip, has_name):
+        self.has_group_name = has_name
         self.setText(text)
         self.setToolTip(tooltip)
         style = (f"QToolButton {{ background: {color}; color: #1f1f1f; border: none; border-radius: 6px;"
@@ -373,6 +378,8 @@ class CustomTabBar(QTabBar):
         self._suppress_context_menu_once = False
         self._drop_indicator_active = False
         self._drop_indicator_index = -1
+        self._wheel_remainder = 0
+        self._last_wheel_switch = None
         self._group_widths = {}
         self._group_target_visibility = {}
         self._group_animation = QVariantAnimation(self)
@@ -390,12 +397,22 @@ class CustomTabBar(QTabBar):
         size = super().tabSizeHint(index)
         if index in self._group_widths:
             size.setWidth(self._group_widths[index])
+        else:
+            scale = float(getattr(self.main_window, 'dpi_scale', 1.0) or 1.0)
+            text_width = self.fontMetrics().horizontalAdvance(self.tabText(index))
+            width = size.width() - max(0, text_width - int(160 * scale))
+            chip = self.tabButton(index, QTabBar.LeftSide)
+            if not isinstance(chip, _GroupChip) or not chip.has_group_name:
+                width = round(width * 1.5)
+            size.setWidth(width)
         return size
 
     def minimumTabSizeHint(self, index):
         if index in self._group_widths:
             return self.tabSizeHint(index)
-        return super().minimumTabSizeHint(index)
+        size = super().minimumTabSizeHint(index)
+        size.setWidth(min(size.width(), self.tabSizeHint(index).width()))
+        return size
 
     def animate_group_change(self, change):
         # QTabWidget resets expanding when installing its bar; disable it here
@@ -608,7 +625,7 @@ class CustomTabBar(QTabBar):
                 size = end - start + 1
                 text = (f"▸ {name} · {size}" if name else f"▸ {size}") if collapsed else name
                 tip = tr("点击展开分组") if collapsed else tr("点击折叠分组")
-                chips[start] = (text, color if show_colors else '#d0d0d0', tip)
+                chips[start] = (text, color if show_colors else '#d0d0d0', tip, bool(name))
         for index, pane in enumerate(panes):
             if index not in grouped and pane is not None:
                 pane.tab_group_name = ''
@@ -627,8 +644,14 @@ class CustomTabBar(QTabBar):
                 chip = _GroupChip(self)
                 chip.setCursor(Qt.PointingHandCursor)
                 chip.clicked.connect(lambda _checked=False, button=chip: self._on_group_chip_clicked(button))
+                chip.set_group(*spec)
                 self.setTabButton(index, QTabBar.LeftSide, chip)
-            chip.set_group(*spec)
+            else:
+                old_width = chip.sizeHint().width()
+                old_has_name = chip.has_group_name
+                chip.set_group(*spec)
+                if chip.sizeHint().width() != old_width or chip.has_group_name != old_has_name:
+                    self.setTabButton(index, QTabBar.LeftSide, chip)
 
     def _on_group_chip_clicked(self, chip):
         index = self.tabAt(chip.mapToParent(QPoint(1, 1)))
@@ -908,21 +931,30 @@ class CustomTabBar(QTabBar):
         if step == 0:
             event.ignore()
             return
-        # 触控板每次只上报很小的增量，累计满一格（120）才切换，避免轻扫一下连跳多个标签。
-        pending = getattr(self, '_wheel_remainder', 0)
+        now = monotonic()
+        if (self._last_wheel_switch is not None
+                and now - self._last_wheel_switch < _TAB_WHEEL_INTERVAL_SECONDS):
+            self._wheel_remainder = 0
+            event.accept()
+            return
+        # 触控板小增量累计满一格才切换；多格事件也只切换一次。
+        pending = self._wheel_remainder
         if pending and (pending > 0) != (step > 0):
             pending = 0
         pending += step
         notches = int(pending / 120)
         self._wheel_remainder = pending - notches * 120
+        if notches == 0:
+            event.accept()
+            return
         offset = -1 if step > 0 else 1
-        for _ in range(abs(notches)):
-            index = self.currentIndex() + offset
-            while 0 <= index < self.count():
-                if self.isTabVisible(index) and self.isTabEnabled(index):
-                    self.setCurrentIndex(index)
-                    break
-                index += offset
+        index = self.currentIndex() + offset
+        while 0 <= index < self.count():
+            if self.isTabVisible(index) and self.isTabEnabled(index):
+                self._last_wheel_switch = now
+                self.setCurrentIndex(index)
+                break
+            index += offset
         event.accept()
     
     def mouseDoubleClickEvent(self, event):

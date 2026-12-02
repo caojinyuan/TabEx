@@ -21,6 +21,8 @@ def tr(zh_text):
 
 
 _LANG_EN = {
+    "向左滚动工具栏": "Scroll toolbar left",
+    "向右滚动工具栏": "Scroll toolbar right",
     "目录已更改，请重新比较。": "Folders changed. Compare again before using the results.",
     # ── 移动到另一侧、撤销、批量重命名、文件夹大小 ─────────────────────────
     "暂不支持移动目录链接: ": "Moving folder links is not supported yet: ",

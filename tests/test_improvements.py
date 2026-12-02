@@ -54,15 +54,51 @@ class TabWheelTests(TempDirTestCase):
     def test_direction_change_discards_partial_scroll_and_mouse_notch_switches_immediately(self):
         """反向滚动清空未满一格的累计量；普通鼠标每格立即切换，到边界时停住。"""
         bar = self.bar()
-        bar.wheelEvent(_wheel(-90))
-        bar.wheelEvent(_wheel(60))
-        self.assertEqual(bar.currentIndex(), 0)
-        bar.wheelEvent(_wheel(-60))
-        self.assertEqual(bar.currentIndex(), 0)
-        bar.wheelEvent(_wheel(-120))
-        self.assertEqual(bar.currentIndex(), 2)
-        bar.wheelEvent(_wheel(-240))
-        self.assertEqual(bar.currentIndex(), 3)
+        with patch('tabexplorer.tabbar.monotonic') as clock:
+            clock.return_value = 10.0
+            bar.wheelEvent(_wheel(-90))
+            bar.wheelEvent(_wheel(60))
+            self.assertEqual(bar.currentIndex(), 0)
+            bar.wheelEvent(_wheel(-60))
+            self.assertEqual(bar.currentIndex(), 0)
+            bar.wheelEvent(_wheel(-120))
+            self.assertEqual(bar.currentIndex(), 2)
+            clock.return_value = 10.25
+            bar.wheelEvent(_wheel(-240))
+            self.assertEqual(bar.currentIndex(), 3)
+
+    def test_fast_wheel_events_are_rate_limited_without_delayed_jumps(self):
+        bar = CustomTabBar()
+        self.addCleanup(bar.deleteLater)
+        for name in 'ABCDE':
+            bar.addTab(name)
+        with patch('tabexplorer.tabbar.monotonic') as clock:
+            clock.return_value = 10.0
+            bar.wheelEvent(_wheel(-360))
+            self.assertEqual(bar.currentIndex(), 1)
+            clock.return_value = 10.19
+            bar.wheelEvent(_wheel(-120))
+            self.assertEqual(bar.currentIndex(), 1)
+            clock.return_value = 10.21
+            bar.wheelEvent(_wheel(-120))
+            self.assertEqual(bar.currentIndex(), 2)
+            clock.return_value = 10.42
+            bar.wheelEvent(_wheel(120))
+            self.assertEqual(bar.currentIndex(), 1)
+
+    def test_partial_deltas_during_cooldown_do_not_carry_over(self):
+        bar = self.bar()
+        with patch('tabexplorer.tabbar.monotonic') as clock:
+            clock.return_value = 10.0
+            bar.wheelEvent(_wheel(-120))
+            self.assertEqual(bar.currentIndex(), 2)
+            clock.return_value = 10.1
+            bar.wheelEvent(_wheel(-90))
+            clock.return_value = 10.25
+            bar.wheelEvent(_wheel(-30))
+            self.assertEqual(bar.currentIndex(), 2)
+            bar.wheelEvent(_wheel(-90))
+            self.assertEqual(bar.currentIndex(), 3)
 
 
 class IntelHexErrorTests(TempDirTestCase):
