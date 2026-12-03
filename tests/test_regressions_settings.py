@@ -207,6 +207,31 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(bindings, self.module._hotkey_bindings({}))
 
+    def test_multi_row_setting_defaults_off_and_survives_reload(self):
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer.persistence import ConfigStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = ConfigStore(os.path.join(directory, 'config.json'))
+            config = store.load()
+            self.assertFalse(config['multi_row_tabs'])
+            parent = QWidget()
+            parent.config = config
+            parent.save_config = lambda: store.save(parent.config)
+            parent.apply_tortoisegit_buttons_config = Mock()
+            parent.setup_shortcuts = Mock()
+            self.addCleanup(parent.deleteLater)
+            dialog = self.module.SettingsDialog(config, parent)
+            self.addCleanup(dialog.deleteLater)
+            self.assertFalse(dialog.multi_row_tabs_cb.isChecked())
+            dialog.multi_row_tabs_cb.setChecked(True)
+            dialog.auto_startup_cb.setChecked(False)
+            with patch.object(dialog, '_is_auto_startup_enabled', return_value=False):
+                dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            restored = self.module.SettingsDialog(store.load())
+            self.addCleanup(restored.deleteLater)
+            self.assertTrue(restored.multi_row_tabs_cb.isChecked())
+
     def test_screenshot_hotkey_row_is_editable_and_has_its_own_switch(self):
         """屏幕截图的按键框和启用开关都可操作（不是灰色禁用），并能改键、关闭。"""
         from PyQt5.QtGui import QKeySequence

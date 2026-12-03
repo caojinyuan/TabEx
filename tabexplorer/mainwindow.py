@@ -719,6 +719,23 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._apply_tab_grouping_for_pane(self.tab_widget)
         self._apply_tab_grouping_for_pane(getattr(self, 'split_tab_widget', None))
 
+    def apply_multi_row_tabs_config(self):
+        enabled = bool(self.config.get('multi_row_tabs', False))
+        for tabs in (self.tab_widget, self.split_tab_widget):
+            tabs.tabBar().set_multi_row(enabled)
+        self._update_tab_bar_height()
+
+    def _update_tab_bar_height(self):
+        height = self._single_tab_bar_height
+        if self.config.get('multi_row_tabs', False):
+            bars = [self.tab_widget.tabBar()]
+            if self._split_active:
+                bars.append(self.split_tab_widget.tabBar())
+            height = max([height] + [bar._row_height for bar in bars])
+        self._tab_bar_container.setFixedHeight(height)
+        self.tab_widget.setMaximumHeight(height)
+        self.split_tab_widget.setMaximumHeight(height)
+
     def tabbar_mouse_double_click(self, event):
         tabbar = self.tab_widget.tabBar()
         pos = event.pos()
@@ -801,6 +818,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
         if count <= 0:
             return 0
         local = bar.mapFromGlobal(gpos)
+        if getattr(bar, '_multi_row', False):
+            slot = bar.row_insert_index(local)
+            while slot < count and not tab_is_available(bar, slot):
+                slot += 1
+            return slot
         idx = bar.tabAt(local)
         if idx < 0:
             first_rect = bar.tabRect(0)
@@ -1465,6 +1487,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
             if getattr(pane, '_hibernated', False):
                 tip.append(tr('已休眠，切换到该标签时重新加载'))
             tabs.setTabToolTip(index, '\n'.join(tip))
+        for tabs, _stack in self._all_groups():
+            bar = tabs.tabBar()
+            if getattr(bar, '_multi_row', False):
+                bar._schedule_row_layout()
 
     def show_tab_list(self):
         dialog = TabListDialog(self)
@@ -2147,6 +2173,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.split_content_stack.setVisible(True)
         self.split_tab_widget.setVisible(True)
         self._split_active = True
+        self._update_tab_bar_height()
         # 分屏后：左侧内容(0)、右侧内容(1) 不可折叠，AI 面板(2) 可折叠（如果存在）
         try:
             self.splitter.setCollapsible(0, False)
@@ -2237,6 +2264,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def _teardown_split_group(self):
         """收起右侧标签组：隐藏其标签栏与内容栈，从分割器移除并恢复单组布局。"""
         self._split_active = False
+        self._update_tab_bar_height()
         if getattr(self, '_sync_browse', False):
             self._set_sync_browse(False)
         stw = getattr(self, 'split_tab_widget', None)
@@ -4242,6 +4270,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
             self.config["enable_mouse_gestures"] = dlg.mouse_gestures_cb.isChecked()
             self.config["file_op_max_workers"] = dlg.file_op_workers_spin.value()
             self.config["show_tab_group_markers"] = dlg.show_tab_group_markers_cb.isChecked()
+            self.config["multi_row_tabs"] = dlg.multi_row_tabs_cb.isChecked()
             self.config["background_warmup"] = dlg.background_warmup_cb.isChecked()
             self._shell_warmup.apply()
 
@@ -4285,6 +4314,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
             self.apply_tortoisegit_buttons_config()
             self.apply_title_shortcuts_config()
             self.apply_tab_group_markers_config()
+            self.apply_multi_row_tabs_config()
             
             # 重新设置快捷键
             # 清除旧的快捷键
@@ -5344,6 +5374,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # Windows 11 资源管理器式标签：顶部圆角，活动标签与下方书签栏、地址栏同色连成一体
         tab_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
+        self._single_tab_bar_height = tab_bar_height
         tab_margin_top = int(4 * self.dpi_scale)
         tab_padding_h = int(10 * self.dpi_scale)
         tab_radius = int(6 * self.dpi_scale)
@@ -5383,6 +5414,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
         # 创建标签栏容器（只显示标签和按钮，不显示内容）
         tab_bar_container = QWidget()
+        self._tab_bar_container = tab_bar_container
         tab_bar_container.setFixedHeight(tab_bar_height)  # 固定高度，只显示标签栏
         _theme.bind_style(tab_bar_container, "background-color: @tab-bar-bg;")
         tab_bar_layout = QHBoxLayout(tab_bar_container)
@@ -5417,6 +5449,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.split_tab_widget.setVisible(False)
         self._split_active = False
         tab_bar_layout.addWidget(self.split_tab_widget)
+        custom_tabbar.rowsHeightChanged.connect(self._update_tab_bar_height)
+        split_tabbar.rowsHeightChanged.connect(self._update_tab_bar_height)
+        self.apply_multi_row_tabs_config()
         
         # 将标签栏容器添加到主布局
         main_layout.addWidget(tab_bar_container)

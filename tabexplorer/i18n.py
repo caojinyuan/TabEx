@@ -767,6 +767,7 @@ _LANG_EN = {
     "单独控制 Explorer Monitor 的日志输出（需要先启用调试输出）": "Control Explorer Monitor logging (requires debug output enabled)",
     "分钟": "min",
     "标签页设置": "Tab Settings",
+    "标签页自动换行显示": "Wrap tabs onto multiple rows",
     "关闭时缓存当前标签页，下次启动时恢复": "Cache tabs on close, restore on next launch",
     "关闭软件时保存非固定标签，下次启动时自动恢复（不包括固定标签）": "Save non-pinned tabs on close; restore at next launch",
     "鼠标手势设置": "Mouse Gestures",

@@ -172,6 +172,127 @@ class TabFeatureTests(unittest.TestCase):
     def paths(self, host):
         return [host.content_stack.widget(index).current_path for index in range(host.content_stack.count())]
 
+    def test_multi_row_widths_match_single_row_when_tabs_overflow(self):
+        tabs = [self.make_tab(('LongFolderName' if i % 2 else 'Short') + str(i),
+                              color='#64B5F6' if i < 2 else '',
+                              name='Work' if i < 2 else '')
+                for i in range(16)]
+        host = self.host(tabs)
+        host.resize(850, 500)
+        host.tab_widget.setGeometry(0, 0, 850, 450)
+        bar = host.tab_widget.tabBar()
+        bar.setExpanding(False)
+        bar.setElideMode(Qt.ElideLeft)
+        bar.setStyleSheet('QTabBar::tab { border: none; margin: 4px 0 0 0;'
+                          ' padding: 0px 10px; height: 28px; }')
+        host.show()
+        self.addCleanup(host.close)
+        for width in (850, 600, 3200, 4000):
+            host.tab_widget.resize(width, 450)
+            active_widths = None
+            if bar._multi_row:
+                QTest.qWait(50)
+                active_widths = [bar.tabRect(i).width() for i in range(bar.count())]
+            bar.set_multi_row(False)
+            QTest.qWait(50)
+            single = [bar.tabRect(i).width() for i in range(bar.count())]
+            if active_widths is not None:
+                self.assertEqual(active_widths, single)
+            bar.set_multi_row(True)
+            QTest.qWait(50)
+            self.assertEqual([bar.tabRect(i).width() for i in range(bar.count())], single)
+            if sum(single) > width:
+                self.assertGreater(bar.tabRect(bar.count() - 1).top(), bar.tabRect(0).top())
+
+    def test_multi_row_tabs_wrap_click_close_and_resize(self):
+        tabs = [self.make_tab('Tab {}'.format(i)) for i in range(8)]
+        host = self.host(tabs)
+        host.resize(300, 300)
+        host.tab_widget.setGeometry(0, 0, 300, 250)
+        bar = host.tab_widget.tabBar()
+        bar.set_multi_row(True)
+        host.show()
+        self.addCleanup(host.close)
+        QTest.qWait(50)
+        self.assertGreater(bar.tabRect(7).top(), bar.tabRect(0).top())
+        self.assertTrue(all(bar.rect().contains(bar.tabRect(i)) for i in range(8)))
+        rect = bar.tabRect(3)
+        self.assertEqual(bar.row_insert_index(rect.topLeft()), 3)
+        self.assertEqual(bar.row_insert_index(rect.topRight()), 4)
+        QTest.mouseClick(bar, Qt.LeftButton, pos=bar.tabRect(7).center())
+        self.assertEqual(host.tab_widget.currentIndex(), 7)
+        button = bar.tabButton(7, bar.RightSide)
+        self.assertTrue(button.isVisible())
+        QTest.mouseClick(button, Qt.LeftButton)
+        self.assertEqual(host.tab_widget.count(), 7)
+        host.tab_widget.resize(1800, 250)
+        QTest.qWait(50)
+        self.assertEqual(bar.tabRect(0).top(), bar.tabRect(6).top())
+        bar.set_multi_row(False)
+        QTest.qWait(50)
+        self.assertTrue(bar.usesScrollButtons())
+
+    def test_multi_row_respects_collapsed_groups(self):
+        tabs = [self.make_tab('A', color='#64B5F6', name='Work'),
+                self.make_tab('B', color='#64B5F6'), self.make_tab('C')]
+        host = self.host(tabs)
+        host.resize(250, 200)
+        host.tab_widget.setGeometry(0, 0, 250, 150)
+        bar = host.tab_widget.tabBar()
+        bar.set_multi_row(True)
+        host.show()
+        self.addCleanup(host.close)
+        QTest.qWait(50)
+        host.set_tab_group_collapsed(tabs[0], host.tab_widget, True)
+        bar._group_animation.setCurrentTime(500)
+        QTest.qWait(50)
+        self.assertFalse(bar.tabRect(1).isValid())
+        chip = bar.tabButton(0, bar.LeftSide)
+        QTest.mouseClick(chip, Qt.LeftButton)
+        bar._group_animation.setCurrentTime(500)
+        QTest.qWait(50)
+        self.assertTrue(bar.tabRect(1).isValid())
+
+    def test_multi_row_split_height_and_restoring_single_row(self):
+        from PyQt5.QtWidgets import QHBoxLayout, QVBoxLayout
+        window = app.MainWindow
+        host = type('RowHost', (QWidget,), {
+            'apply_multi_row_tabs_config': window.apply_multi_row_tabs_config,
+            '_update_tab_bar_height': window._update_tab_bar_height,
+        })()
+        self.addCleanup(host.deleteLater)
+        host.config = {'multi_row_tabs': True}
+        host._single_tab_bar_height = 32
+        host._split_active = True
+        host._tab_bar_container = QWidget(host)
+        outer = QVBoxLayout(host)
+        outer.addWidget(host._tab_bar_container)
+        layout = QHBoxLayout(host._tab_bar_container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        host.tab_widget, host.split_tab_widget = QTabWidget(), QTabWidget()
+        for tabs, count in ((host.tab_widget, 2), (host.split_tab_widget, 8)):
+            bar = app.CustomTabBar()
+            bar.owner_tabwidget = tabs
+            tabs.setTabBar(bar)
+            layout.addWidget(tabs)
+            bar.rowsHeightChanged.connect(host._update_tab_bar_height)
+            for index in range(count):
+                tabs.addTab(QWidget(), 'Tab {}'.format(index))
+        host.resize(600, 500)
+        host.show()
+        self.addCleanup(host.close)
+        host.apply_multi_row_tabs_config()
+        QTest.qWait(100)
+        left, right = host.tab_widget.tabBar(), host.split_tab_widget.tabBar()
+        self.assertGreater(right._row_height, left._row_height)
+        self.assertEqual(host._tab_bar_container.height(), right._row_height)
+        host.config['multi_row_tabs'] = False
+        host.apply_multi_row_tabs_config()
+        QTest.qWait(50)
+        self.assertEqual(host._tab_bar_container.height(), 32)
+        self.assertFalse(left._multi_row)
+        self.assertFalse(right._multi_row)
+
     def test_close_others_and_right_keep_pinned_and_clicked_tab(self):
         """关闭其他/右侧标签：保留被点击的标签和固定标签，其余按对象逐个关闭。"""
         tabs = [self.make_tab('P', pinned=True), self.make_tab('A'), self.make_tab('B'), self.make_tab('C')]

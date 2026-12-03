@@ -3,11 +3,11 @@
 import os
 from time import monotonic
 
-from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, Qt, QVariantAnimation
+from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent
 from PyQt5.QtWidgets import (
     QDialog, QHeaderView, QLineEdit, QMenuBar, QTabBar, QTabWidget, QToolButton, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout,
+    QTreeWidgetItem, QVBoxLayout, QStyle, QStyleOptionTab, QStylePainter, QToolTip,
 )
 
 from . import theme as _theme
@@ -351,8 +351,14 @@ class TabListDialog(QDialog):
 
 
 class CustomTabBar(QTabBar):
+    rowsHeightChanged = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._multi_row = False
+        self._row_rects = []
+        self._row_height = 0
+        self._layout_pending = False
         self.main_window = None
         self.owner_tabwidget = None  # 所属标签组的 QTabWidget（左侧或右侧分屏组）
         self.hovered_tab = -1  # 当前鼠标悬停的标签页索引
@@ -392,6 +398,129 @@ class CustomTabBar(QTabBar):
         self._drag_end_timer.setSingleShot(True)
         self._drag_end_timer.setInterval(150)
         self._drag_end_timer.timeout.connect(self._on_drag_end_timeout)
+
+    def set_multi_row(self, enabled):
+        enabled = bool(enabled)
+        if self._multi_row == enabled:
+            return
+        self._multi_row = enabled
+        owner = self._owner_tw()
+        if owner is not None:
+            if enabled:
+                owner.installEventFilter(self)
+            else:
+                owner.removeEventFilter(self)
+        self.setUsesScrollButtons(not enabled)
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
+        self._schedule_row_layout()
+
+    def _schedule_row_layout(self):
+        if not self._layout_pending:
+            self._layout_pending = True
+            QTimer.singleShot(0, self._update_row_layout)
+
+    def _update_row_layout(self):
+        self._layout_pending = False
+        if not self._multi_row:
+            self._row_rects = []
+            self._row_height = 0
+            self.updateGeometry()
+            self.rowsHeightChanged.emit()
+            self.update()
+            return
+        owner = self._owner_tw()
+        width = max(1, owner.width() if owner is not None else self.width())
+        sizes = [self.tabSizeHint(i) for i in range(self.count())]
+        height = max([size.height() for size in sizes] or [super().sizeHint().height(), 1])
+        rects = []
+        x = y = 0
+        for index, size in enumerate(sizes):
+            if not self.isTabVisible(index):
+                rects.append(QRect())
+                continue
+            # Qt's single-row layout may shrink the size hint when tabs overflow.
+            tab_width = min(width, max(1, super().tabRect(index).width()))
+            if x and x + tab_width > width:
+                x = 0
+                y += height
+            rects.append(QRect(x, y, tab_width, height))
+            x += tab_width
+        row_height = y + height
+        changed = row_height != self._row_height
+        self._row_rects = rects
+        self._row_height = row_height
+        self.setFixedHeight(row_height)
+        self._position_row_buttons()
+        self.updateGeometry()
+        self.update()
+        if changed:
+            self.rowsHeightChanged.emit()
+
+    def _position_row_buttons(self):
+        for index, rect in enumerate(self._row_rects):
+            for side in (QTabBar.LeftSide, QTabBar.RightSide):
+                button = self.tabButton(index, side)
+                if button is None:
+                    continue
+                if not rect.isValid():
+                    button.hide()
+                    continue
+                size = button.sizeHint().expandedTo(button.minimumSizeHint())
+                size = size.boundedTo(rect.size())
+                x = rect.left() + 6 if side == QTabBar.LeftSide else rect.right() - size.width() - 5
+                button.setGeometry(x, rect.center().y() - size.height() // 2, size.width(), size.height())
+                button.show()
+
+    def tabRect(self, index):
+        if self._multi_row:
+            if 0 <= index < len(self._row_rects):
+                return QRect(self._row_rects[index])
+            return QRect()
+        return super().tabRect(index)
+
+    def tabAt(self, pos):
+        if self._multi_row:
+            return next((i for i, rect in enumerate(self._row_rects) if rect.contains(pos)), -1)
+        return super().tabAt(pos)
+
+    def row_insert_index(self, pos):
+        visible = [(i, rect) for i, rect in enumerate(self._row_rects) if rect.isValid()]
+        if not visible:
+            return 0
+        rows = {}
+        for index, rect in visible:
+            rows.setdefault(rect.top(), []).append((index, rect))
+        top = min(rows, key=lambda y: max(y - pos.y(), pos.y() - rows[y][0][1].bottom(), 0))
+        row = rows[top]
+        for index, rect in row:
+            if pos.x() < rect.center().x():
+                return index
+        return row[-1][0] + 1
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        if self._multi_row:
+            owner = self._owner_tw()
+            return QSize(owner.width() if owner is not None else size.width(),
+                         self._row_height or size.height())
+        return size
+
+    def minimumSizeHint(self):
+        size = super().minimumSizeHint()
+        if self._multi_row:
+            size.setWidth(0)
+        return size
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._multi_row:
+            self._schedule_row_layout()
+
+    def eventFilter(self, watched, event):
+        if self._multi_row and watched is self._owner_tw() and event.type() == QEvent.Resize:
+            self._schedule_row_layout()
+        return super().eventFilter(watched, event)
 
     def tabSizeHint(self, index):
         size = super().tabSizeHint(index)
@@ -451,6 +580,8 @@ class CustomTabBar(QTabBar):
                     button.hide()
         self.updateGeometry()
         self.update()
+        if self._multi_row:
+            self._schedule_row_layout()
 
     def _finish_group_animation(self, apply_visibility=True):
         self._group_animation.stop()
@@ -469,6 +600,8 @@ class CustomTabBar(QTabBar):
                     button.setVisible(self.isTabVisible(index))
         self.updateGeometry()
         self.update()
+        if self._multi_row:
+            self._schedule_row_layout()
 
     def _paint_tab_separators(self):
         """Windows 11 式标签分隔：只在两个都未选中、未悬停的相邻标签之间画一条短竖线。"""
@@ -480,6 +613,8 @@ class CustomTabBar(QTabBar):
         painter = QPainter(self)
         color = _theme.qcolor('tab-separator')
         for left, right in zip(visible, visible[1:]):
+            if self.tabRect(left).top() != self.tabRect(right).top():
+                continue
             if {left, right} & {current, hovered}:
                 continue
             rect = self.tabRect(left)
@@ -488,7 +623,24 @@ class CustomTabBar(QTabBar):
         painter.end()
 
     def paintEvent(self, event):
-        super().paintEvent(event)
+        if self._multi_row:
+            self._position_row_buttons()
+            painter = QStylePainter(self)
+            for index in range(self.count()):
+                rect = self.tabRect(index)
+                if not rect.isValid():
+                    continue
+                option = QStyleOptionTab()
+                self.initStyleOption(option, index)
+                option.rect = rect
+                if index == self.hovered_tab:
+                    option.state |= QStyle.State_MouseOver
+                else:
+                    option.state &= ~QStyle.State_MouseOver
+                painter.drawControl(QStyle.CE_TabBarTab, option)
+            painter.end()
+        else:
+            super().paintEvent(event)
         self._paint_tab_separators()
         try:
             mw = getattr(self, 'main_window', None)
@@ -537,15 +689,18 @@ class CustomTabBar(QTabBar):
                 insert_idx = int(self._drop_indicator_index)
                 insert_idx = max(0, min(insert_idx, self.count()))
                 x = 6
+                indicator_rect = None
                 if self.count() > 0:
                     if insert_idx >= self.count():
                         last_rect = self.tabRect(self.count() - 1)
                         if last_rect.isValid():
                             x = int(last_rect.right()) + 1
+                            indicator_rect = last_rect
                     else:
                         target_rect = self.tabRect(insert_idx)
                         if target_rect.isValid():
                             x = int(target_rect.left())
+                            indicator_rect = target_rect
                 indicator = _theme.qcolor('focus-border')
                 if not indicator.isValid():
                     indicator = QColor("#D32F2F")
@@ -553,16 +708,17 @@ class CustomTabBar(QTabBar):
                 line_pen = QPen(indicator)
                 line_pen.setWidth(4)
                 painter.setPen(line_pen)
-                y1 = 8
-                y2 = max(y1 + 10, self.height() - 3)
+                y1 = (indicator_rect.top() + 8) if self._multi_row and indicator_rect else 8
+                y2 = (indicator_rect.bottom() - 3) if self._multi_row and indicator_rect else self.height() - 3
+                y2 = max(y1 + 10, y2)
                 painter.drawLine(x, y1, x, y2)
 
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(indicator)
                 # 倒三角箭头，明确指示插入点
                 painter.drawPolygon(
-                    QPoint(x - 8, 1),
-                    QPoint(x + 8, 1),
+                    QPoint(x - 8, y1 - 7),
+                    QPoint(x + 8, y1 - 7),
                     QPoint(x, y1)
                 )
             painter.end()
@@ -652,6 +808,8 @@ class CustomTabBar(QTabBar):
                 if chip.sizeHint().width() != old_width or chip.has_group_name != old_has_name:
                     self.setTabButton(index, QTabBar.LeftSide, chip)
                     chip.setVisible(self.isTabVisible(index))
+        if self._multi_row:
+            self._schedule_row_layout()
 
     def _on_group_chip_clicked(self, chip):
         index = self.tabAt(chip.mapToParent(QPoint(1, 1)))
@@ -719,7 +877,13 @@ class CustomTabBar(QTabBar):
                                 self._drag_button = Qt.RightButton
         except Exception:
             self._press_content = None
-        super().mousePressEvent(event)
+        if self._multi_row:
+            index = self.tabAt(event.pos())
+            if event.button() == Qt.LeftButton and index >= 0 and self.isTabEnabled(index):
+                self.setCurrentIndex(index)
+            event.accept()
+        else:
+            super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         # 悬停追踪：更新鼠标下的标签索引（供关闭按钮显示等）
@@ -753,7 +917,10 @@ class CustomTabBar(QTabBar):
                 if self.main_window is not None and hasattr(self.main_window, '_update_drag_insert_indicators'):
                     self.main_window._update_drag_insert_indicators(dest_tw, dest_index)
                 self._update_drag_preview(event.globalPos(), dest_tw)
-        super().mouseMoveEvent(event)
+        if self._multi_row:
+            self.update()
+        else:
+            super().mouseMoveEvent(event)
 
     def _update_drag_preview(self, gpos, dest_tw=None):
         """拖拽中显示跟随光标的浮动预览（标签标题气泡），并按目标组区分提示样式。"""
@@ -813,7 +980,10 @@ class CustomTabBar(QTabBar):
         self._hide_drag_preview()
         if self.main_window is not None and hasattr(self.main_window, '_clear_drag_insert_indicators'):
             self.main_window._clear_drag_insert_indicators()
-        super().mouseReleaseEvent(event)
+        if self._multi_row:
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
 
         if not was_dragging or press_content is None:
             # 普通点击（未触发拖拽）：清理拖拽标志即可
@@ -917,6 +1087,13 @@ class CustomTabBar(QTabBar):
     
     def event(self, event):
         # 拦截所有事件，确保双击事件能被处理
+        if self._multi_row and event.type() == QEvent.ToolTip:
+            index = self.tabAt(event.pos())
+            if index >= 0 and self.tabToolTip(index):
+                QToolTip.showText(event.globalPos(), self.tabToolTip(index), self, self.tabRect(index))
+            else:
+                QToolTip.hideText()
+            return True
         if event.type() == QEvent.MouseButtonDblClick:
             debug_print(f"[DEBUG] TabBar event: MouseButtonDblClick")
             self.mouseDoubleClickEvent(event)
@@ -967,7 +1144,7 @@ class CustomTabBar(QTabBar):
         
         # 如果点击在空白区域，或点击在最后一个标签右侧的空白处
         is_blank = clicked_tab == -1
-        if not is_blank and self.count() > 0:
+        if not self._multi_row and not is_blank and self.count() > 0:
             # 检查是否点击在最后一个标签页的右侧
             last_tab_rect = self.tabRect(self.count() - 1)
             debug_print(f"[DEBUG] Last tab right edge: {last_tab_rect.right()}")
@@ -1048,6 +1225,8 @@ class CustomTabBar(QTabBar):
         self.setTabButton(index, QTabBar.RightSide, close_btn)
         self._sync_close_icons()
         self._schedule_labels()
+        if self._multi_row:
+            self._schedule_row_layout()
 
     def tabRemoved(self, index):
         self._group_target_visibility = {}
@@ -1056,6 +1235,8 @@ class CustomTabBar(QTabBar):
         self._sync_close_icons()
         self.refresh_group_decorations()
         self._schedule_labels()
+        if self._multi_row:
+            self._schedule_row_layout()
 
     def _schedule_labels(self):
         owner = getattr(self, 'main_window', None)
