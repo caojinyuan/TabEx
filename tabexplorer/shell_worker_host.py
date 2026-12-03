@@ -5,7 +5,8 @@ import os
 import sys
 import uuid
 
-from PyQt5.QtCore import QObject, QProcess, QTimer, pyqtSignal
+from PyQt5 import sip
+from PyQt5.QtCore import QCoreApplication, QObject, QProcess, QTimer, pyqtSignal
 from PyQt5.QtNetwork import QLocalServer
 
 from .debuglog import debug_print
@@ -16,14 +17,33 @@ from .shell_worker_job import ShellWorkerJob
 
 _RETAINED_PROCESSES = set()
 _MAX_MESSAGE = 65536
+_KEEP_RUNNING_CPU_PERCENT = 60.0
+_quit_hook_installed = False
+
+
+def release_retained_processes():
+    """End and free killed workers still waiting for their exit signal; a leftover QProcess crashes at exit."""
+    for process in list(_RETAINED_PROCESSES):
+        _RETAINED_PROCESSES.discard(process)
+        if sip.isdeleted(process):
+            continue
+        if process.state() != QProcess.NotRunning:
+            process.kill()
+            process.waitForFinished(1000)
+        sip.delete(process)
 
 
 def _retain_process(process):
+    global _quit_hook_installed
     process.setParent(None)
     if process.state() == QProcess.NotRunning:
         process.deleteLater()
         return
     _RETAINED_PROCESSES.add(process)
+    application = QCoreApplication.instance()
+    if application is not None and not _quit_hook_installed:
+        application.aboutToQuit.connect(release_retained_processes)
+        _quit_hook_installed = True
 
     def release(*_args):
         if process.state() == QProcess.NotRunning:
@@ -36,7 +56,7 @@ def _retain_process(process):
 
 
 class ShellViewWorker(QObject):
-    """Experimental worker controller; it is not connected to application tabs."""
+    """Controller for one isolated Shell view process, used by the opt-in background warm-up."""
 
     message_received = pyqtSignal(dict)
     selection_received = pyqtSignal(int, list)
@@ -258,7 +278,10 @@ class ShellViewWorker(QObject):
             raise ValueError('Unexpected event or worker state')
 
     def _check_idle(self):
-        if not _system_idle():
+        # Starting needs a quiet system; a running worker only yields to real activity, not to the small
+        # CPU rise that its own start-up causes.
+        if not _system_idle(_KEEP_RUNNING_CPU_PERCENT):
+            debug_print('[ShellWorker] Cancelled: user input or high CPU load')
             self.stop()
             self.cancelled.emit()
 

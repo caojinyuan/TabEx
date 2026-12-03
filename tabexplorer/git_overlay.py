@@ -96,12 +96,12 @@ def _cpu_percent():
     return _CPU_LAST_PERCENT
 
 
-def _system_idle():
+def _system_idle(max_cpu=_MAX_CPU_PERCENT):
     try:
         if not _input_idle():
             return False
         cpu = _cpu_percent()
-        return cpu is not None and cpu <= _MAX_CPU_PERCENT
+        return cpu is not None and cpu <= max_cpu
     except OSError as error:
         debug_print(f"[GitOverlay] Cannot determine system idle state: {error}")
         return False

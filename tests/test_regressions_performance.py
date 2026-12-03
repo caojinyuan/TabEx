@@ -1233,5 +1233,192 @@ class OptimizationTests(unittest.TestCase):
             hook['user32'].UnhookWinEvent(hook['handle'])
 
 
+class BackgroundWarmupTests(unittest.TestCase):
+    """后台预热：默认关闭、设置开关、空闲门控、候选目录选择、取消后重试和上限。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_warmup(self, enabled=True, panes=(), current=0):
+        from PyQt5.QtCore import QObject
+        from tabexplorer.shell_warmup import ShellWarmup
+
+        class Window(QObject):
+            def __init__(self, config, groups):
+                super().__init__()
+                self.config = config
+                self._groups = groups
+
+            def _all_groups(self):
+                return self._groups
+
+            def isVisible(self):
+                return True
+
+        tabs = types.SimpleNamespace(currentIndex=lambda: current)
+        stack = types.SimpleNamespace(count=lambda: len(panes), widget=lambda index: panes[index])
+        window = Window({'background_warmup': enabled}, [(tabs, stack)])
+        warmup = ShellWarmup(window)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(warmup.stop)
+        return warmup
+
+    @staticmethod
+    def pane(path, shell=False):
+        return types.SimpleNamespace(_deferred_nav=(path, shell))
+
+    def test_setting_is_off_by_default_and_persisted_by_dialog(self):
+        from tabexplorer.settings import SettingsDialog
+        off = SettingsDialog({})
+        on = SettingsDialog({'background_warmup': True})
+        self.addCleanup(off.deleteLater)
+        self.addCleanup(on.deleteLater)
+        self.assertFalse(off.background_warmup_cb.isChecked())
+        self.assertTrue(on.background_warmup_cb.isChecked())
+
+    def test_apply_follows_setting(self):
+        warmup = self.make_warmup(enabled=False)
+        warmup.apply()
+        self.assertFalse(warmup.running)
+        warmup._window.config['background_warmup'] = True
+        warmup.apply()
+        self.assertTrue(warmup.running)
+        warmup._window.config['background_warmup'] = False
+        warmup.apply()
+        self.assertFalse(warmup.running)
+
+    def test_candidates_are_local_unopened_tabs_nearest_first(self):
+        panes = [self.pane(r'C:\far'), self.pane(r'C:\near'), self.pane(r'C:\active'),
+                 self.pane('shell:Downloads', True), self.pane(r'\\server\share'),
+                 types.SimpleNamespace(_deferred_nav=None), self.pane(r'C:\near')]
+        warmup = self.make_warmup(panes=panes, current=2)
+        with patch('tabexplorer.shell_warmup.is_slow_path', side_effect=lambda path: path.startswith('\\\\')):
+            self.assertEqual(warmup.candidates(), [r'C:\active', r'C:\near', r'C:\far'])
+            warmup._attempted.add(warmup._key(r'C:\near'))
+            self.assertEqual(warmup.candidates(), [r'C:\active', r'C:\far'])
+
+    def test_waits_for_idle_and_handles_one_folder_at_a_time(self):
+        warmup = self.make_warmup(panes=[self.pane(r'C:\one'), self.pane(r'C:\two')])
+        workers = []
+
+        def make_worker(parent):
+            worker = Mock()
+            worker.start.return_value = True
+            workers.append(worker)
+            return worker
+
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup.ShellViewWorker', side_effect=make_worker):
+            with patch('tabexplorer.shell_warmup._system_idle', return_value=False):
+                warmup._tick()
+            self.assertEqual(workers, [])
+            with patch('tabexplorer.shell_warmup._system_idle', return_value=True):
+                warmup._tick()
+                warmup._tick()
+            self.assertEqual(len(workers), 1)
+            self.assertEqual(workers[0].start.call_args.args[3], r'C:\one')
+            warmup._on_message({'event': 'navigated', 'url': 'file:///C:/one'})
+            workers[0].stop.assert_called_once_with()
+            with patch('tabexplorer.shell_warmup._system_idle', return_value=True):
+                warmup._tick()
+            self.assertEqual(len(workers), 2)
+            self.assertEqual(workers[1].start.call_args.args[3], r'C:\two')
+
+    def test_cancelled_folder_backs_off_and_is_abandoned_after_repeated_interruptions(self):
+        from tabexplorer.shell_warmup import WARMUP_BACKOFF_SECONDS, WARMUP_MAX_CANCELS
+        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
+        workers = []
+
+        def make_worker(parent):
+            worker = Mock()
+            worker.start.return_value = True
+            workers.append(worker)
+            return worker
+
+        clock = [1000.0]
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.time.monotonic', side_effect=lambda: clock[0]), \
+                patch('tabexplorer.shell_warmup.ShellViewWorker', side_effect=make_worker):
+            for round_number in range(1, WARMUP_MAX_CANCELS + 1):
+                warmup._tick()
+                self.assertEqual(len(workers), round_number)
+                warmup._on_cancelled()
+                if round_number < WARMUP_MAX_CANCELS:
+                    self.assertEqual(warmup.candidates(), [r'C:\one'])
+                    warmup._tick()
+                    self.assertEqual(len(workers), round_number)
+                    clock[0] += WARMUP_BACKOFF_SECONDS * 2 ** (round_number - 1) + 1
+            self.assertEqual(warmup.candidates(), [])
+            warmup._tick()
+            self.assertEqual(len(workers), WARMUP_MAX_CANCELS)
+
+    def test_failed_folder_is_not_retried(self):
+        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.ShellViewWorker') as worker:
+            worker.return_value.start.return_value = True
+            warmup._tick()
+            warmup._finish()
+            self.assertEqual(warmup.candidates(), [])
+
+    def test_running_worker_yields_only_to_real_activity(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker, _KEEP_RUNNING_CPU_PERCENT
+        worker = ShellViewWorker()
+        cancelled = Mock()
+        worker.cancelled.connect(cancelled)
+        with patch('tabexplorer.shell_worker_host._system_idle', return_value=True) as idle:
+            worker._check_idle()
+            idle.assert_called_once_with(_KEEP_RUNNING_CPU_PERCENT)
+        cancelled.assert_not_called()
+        with patch('tabexplorer.shell_worker_host._system_idle', return_value=False):
+            worker._check_idle()
+        cancelled.assert_called_once_with()
+        self.assertGreater(_KEEP_RUNNING_CPU_PERCENT, 35.0)
+
+    def test_retained_worker_processes_are_released_before_exit(self):
+        import sys as system
+        from PyQt5.QtCore import QProcess
+        import tabexplorer.shell_worker_host as host
+
+        process = QProcess()
+        process.start(system.executable, ['-c', 'import time; time.sleep(60)'])
+        self.assertTrue(process.waitForStarted(10000))
+        pid = process.processId()
+        host._retain_process(process)
+        self.assertIn(process, host._RETAINED_PROCESSES)
+        host.release_retained_processes()
+        self.assertEqual(host._RETAINED_PROCESSES, set())
+        import ctypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        kernel.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if handle:
+            try:
+                self.assertEqual(kernel.WaitForSingleObject(handle, 5000), 0)  # WAIT_OBJECT_0: exited
+            finally:
+                kernel.CloseHandle(handle)
+
+    def test_stops_after_folder_limit_and_when_disabled(self):
+        from tabexplorer.shell_warmup import WARMUP_MAX_FOLDERS
+        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
+        warmup._attempted = {str(index) for index in range(WARMUP_MAX_FOLDERS)}
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.ShellViewWorker') as worker:
+            warmup._tick()
+            worker.assert_not_called()
+            warmup._attempted.clear()
+            warmup._tick()
+            warmup.stop()
+            worker.return_value.stop.assert_called_once_with()
+            self.assertEqual(warmup.candidates(), [r'C:\one'])
+
+
 if __name__ == '__main__':
     unittest.main()

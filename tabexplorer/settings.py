@@ -235,6 +235,14 @@ class SettingsDialog(QDialog):
             tr("在标签页上显示分组颜色，关闭后仅保留分组逻辑不显示颜色")
         )
         tabs_layout.addWidget(self.show_tab_group_markers_cb)
+        self.background_warmup_cb = QCheckBox(tr("空闲时后台预热未打开标签的目录（实验）"), self)
+        self.background_warmup_cb.setChecked(bool(config.get("background_warmup", False)))
+        self.background_warmup_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
+        self.background_warmup_cb.setToolTip(
+            tr("仅在你没有操作且系统空闲时，用一个限速的独立进程依次浏览尚未打开的标签目录（本地磁盘，每次一个，最多 12 个），"
+               "让系统缓存提前就绪；不会占用标签自己的视图，一操作就停止。默认关闭，效果因机器而异。")
+        )
+        tabs_layout.addWidget(self.background_warmup_cb)
         tabs_group.setLayout(tabs_layout)
         compact_groupbox(tabs_group)
         for i in range(tabs_layout.count()):
@@ -868,6 +876,7 @@ class SettingsDialog(QDialog):
             self.parent().config["show_bottom_statusbar"] = self.bottom_statusbar_cb.isChecked()
             self.parent().config["show_resource_usage_in_statusbar"] = self.resource_usage_cb.isChecked()
             self.parent().config["show_tab_group_markers"] = self.show_tab_group_markers_cb.isChecked()
+            self.parent().config["background_warmup"] = self.background_warmup_cb.isChecked()
             self.parent().config["enable_cache_tabs"] = self.cache_tabs_cb.isChecked()
             self.parent().config["enable_tortoisegit_buttons"] = self.tortoisegit_buttons_cb.isChecked()
             self.parent().config["preferred_terminal_tool"] = normalize_terminal_tool_name(self.preferred_terminal_combo.currentData())

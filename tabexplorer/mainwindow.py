@@ -67,6 +67,7 @@ from .bookmarks import BookmarkDialog, BookmarkManager, BookmarkManagerDialog, _
 from .shellview import (
     _explorer_location_to_path, _ieb_keyboard_filter, _path_is_slow_for_shell, _shell_file_operation_window_open,
 )
+from .shell_warmup import ShellWarmup
 from .netstatus import is_network_path
 from .explorer_tab import FileExplorerTab
 from .tabbar import (
@@ -4241,6 +4242,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             self.config["enable_mouse_gestures"] = dlg.mouse_gestures_cb.isChecked()
             self.config["file_op_max_workers"] = dlg.file_op_workers_spin.value()
             self.config["show_tab_group_markers"] = dlg.show_tab_group_markers_cb.isChecked()
+            self.config["background_warmup"] = dlg.background_warmup_cb.isChecked()
+            self._shell_warmup.apply()
 
             # 更新全局调试开关
             set_debug_mode(self.config["debug_mode"])
@@ -4898,6 +4901,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._update_check_timer.timeout.connect(self._maybe_auto_check_updates)
         self._update_check_timer.start(60 * 60 * 1000)
         QTimer.singleShot(UPDATE_CHECK_DELAY_MS, self._maybe_auto_check_updates)
+        self._shell_warmup = ShellWarmup(self)
+        self._shell_warmup.apply()
 
         # 状态栏右侧 CPU/内存占用显示（默认关闭，可在设置中开启）
         self._resource_usage_timer = QTimer(self)
@@ -6165,6 +6170,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def _stop_background_services(self):
         """停止单实例服务器、Explorer 监听和快捷键钩子，并等待对应线程退出。"""
         self.server_running = False
+        warmup = getattr(self, '_shell_warmup', None)
+        if warmup is not None:
+            warmup.stop()
         if getattr(self, 'server_socket', None) is not None:
             try:
                 self.server_socket.close()

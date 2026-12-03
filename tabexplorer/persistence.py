@@ -105,6 +105,7 @@ class ConfigStore(JsonFileStore):
             "title_shortcuts": [],  # 标题栏快捷方式（.lnk/.exe/.bat/.cmd/.ps1 路径）
             "enable_mouse_gestures": True,  # 默认启用鼠标手势（右键画线导航）
             "show_tab_group_markers": True,  # 默认显示标签分组颜色
+            "background_warmup": False,  # 默认关闭；开启后空闲时在限速独立进程中预热未打开标签的目录
             "tab_hibernate_minutes": 30,  # 后台标签闲置多久后释放 Shell 视图：0=关闭
             "screenshot_history_retention_days": 3,  # 截图历史保留天数：0=不自动删除
             "hotkey_bindings": {},  # 自定义按键 {命令: "Ctrl+T"}；未列出的命令使用默认按键

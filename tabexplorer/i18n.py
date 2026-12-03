@@ -968,6 +968,8 @@ _LANG_EN = {
     "固定标签不参与分组": "Pinned tabs do not participate in grouping",
     "显示标签分组标记（颜色）": "Show tab group markers (color)",
     "在标签页上显示分组颜色，关闭后仅保留分组逻辑不显示颜色": "Show group colors on tabs; when off, grouping logic remains but colors are hidden",
+    "空闲时后台预热未打开标签的目录（实验）": "Warm up folders of unopened tabs in the background when idle (experimental)",
+    "仅在你没有操作且系统空闲时，用一个限速的独立进程依次浏览尚未打开的标签目录（本地磁盘，每次一个，最多 12 个），让系统缓存提前就绪；不会占用标签自己的视图，一操作就停止。默认关闭，效果因机器而异。": "Only while you are idle and the system is quiet, a rate-limited separate process browses the folders of tabs that are not open yet (local disks, one at a time, at most 12) so system caches are ready earlier. It never uses a tab's own view and stops as soon as you act. Off by default; the benefit varies by machine.",
     "分组已插入": "Group Inserted",
     "当前标签及其左侧已创建分组（{}）": "Group created for current tab and tabs on its left ({})",
     "当前标签及其左侧已取消分组（{}）": "Group removed for current tab and tabs on its left ({})",
