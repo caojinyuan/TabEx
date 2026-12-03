@@ -102,6 +102,38 @@ def _remove_tab_and_page(tab_widget, index):
         page.deleteLater()
 
 
+def _request_live_tab_selection(window, tab, on_success):
+    context = (
+        getattr(tab, 'current_path', None),
+        getattr(tab, '_snapshot_generation', 0),
+        getattr(tab, '_navigation_request_id', None),
+        getattr(tab, '_shell_navigation_generation', 0),
+        getattr(tab, '_last_active_at', None),
+    )
+
+    def selected(paths):
+        current = (
+            getattr(tab, 'current_path', None),
+            getattr(tab, '_snapshot_generation', 0),
+            getattr(tab, '_navigation_request_id', None),
+            getattr(tab, '_shell_navigation_generation', 0),
+            getattr(tab, '_last_active_at', None),
+        )
+        if (window.get_active_pane() is not tab or getattr(tab, '_is_cleaning_up', False)
+                or current != context):
+            show_toast(window, tr("提示"), tr("标签或目录已更改，已取消操作"), level="warning")
+            return
+        on_success(paths)
+
+    def failed(message):
+        show_toast(window, tr("提示"), tr("无法读取选中项：{}").format(message), level="warning")
+
+    if hasattr(tab, 'request_selected_paths'):
+        tab.request_selected_paths(selected, failed)
+    else:
+        selected(tab._get_selected_paths())
+
+
 class MainWindow(QMainWindow, TitlebarMixin):
     def _is_control_panel_path_for_monitor(self, path):
         """判断路径是否为控制面板或其子目录（供Explorer Monitor用）"""
@@ -2941,17 +2973,23 @@ class MainWindow(QMainWindow, TitlebarMixin):
             show_toast(self, tr("提示"), tr("当前标签不支持快速复制"), level="warning")
             return
 
-        paths = current_tab._get_selected_paths()
-        paths = [p for p in (paths or []) if p and os.path.exists(p)]
-        if not paths:
-            show_toast(self, tr("提示"), tr("请先选择要复制的文件或文件夹"), level="warning")
-            return
+        generation = getattr(self, '_quick_copy_generation', 0) + 1
+        self._quick_copy_generation = generation
 
-        self._quick_clipboard_paths = list(paths)
-        self._quick_clipboard_mode = 'copy'
-        key = _hotkey_text(self.config, 'quick_paste')
-        show_toast(self, tr("复制"), tr("已复制 {} 项，按 {} 粘贴到当前目录").format(len(paths), key) if key
-                   else tr("已复制 {} 项").format(len(paths)), level="info")
+        def selected(paths):
+            if generation != self._quick_copy_generation:
+                return
+            paths = [p for p in (paths or []) if p and os.path.exists(p)]
+            if not paths:
+                show_toast(self, tr("提示"), tr("请先选择要复制的文件或文件夹"), level="warning")
+                return
+            self._quick_clipboard_paths = list(paths)
+            self._quick_clipboard_mode = 'copy'
+            key = _hotkey_text(self.config, 'quick_paste')
+            show_toast(self, tr("复制"), tr("已复制 {} 项，按 {} 粘贴到当前目录").format(len(paths), key) if key
+                       else tr("已复制 {} 项").format(len(paths)), level="info")
+
+        _request_live_tab_selection(self, current_tab, selected)
 
     def quick_paste_to_current_directory(self):
         """Alt+V：将 TabEx 内部剪贴板的内容后台复制到当前目录。"""
@@ -3004,24 +3042,30 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def swap_selected_filenames(self):
         from PyQt5.QtWidgets import QMessageBox
         tab = self.get_active_pane()
-        paths = tab._get_selected_paths() if tab and hasattr(tab, '_get_selected_paths') else []
-        try:
-            plan = _plan_swap_filenames(paths)
-            if not plan:
-                show_toast(self, tr("提示"), tr("无变化"), level="info")
-                return
-            message = '\n\n'.join(f"{source}\n→ {target}" for source, target in plan.items())
+
+        def selected(paths):
             try:
-                confirmed = QMessageBox.question(
-                    self, tr("互换文件名"), tr("确认互换以下文件名，保留各自的扩展名？") + '\n\n' + message,
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
-            finally:
-                self._guard_shortcuts_after_modal()
-            if confirmed:
-                _swap_filenames(list(plan))
-                show_toast(self, tr("互换文件名"), tr("文件名已互换"), level="info")
-        except (OSError, ValueError) as error:
-            show_toast(self, tr("重命名失败"), str(error), level="error")
+                plan = _plan_swap_filenames(paths)
+                if not plan:
+                    show_toast(self, tr("提示"), tr("无变化"), level="info")
+                    return
+                message = '\n\n'.join(f"{source}\n→ {target}" for source, target in plan.items())
+                try:
+                    confirmed = QMessageBox.question(
+                        self, tr("互换文件名"), tr("确认互换以下文件名，保留各自的扩展名？") + '\n\n' + message,
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+                finally:
+                    self._guard_shortcuts_after_modal()
+                if confirmed:
+                    _swap_filenames(list(plan))
+                    show_toast(self, tr("互换文件名"), tr("文件名已互换"), level="info")
+            except (OSError, ValueError) as error:
+                show_toast(self, tr("重命名失败"), str(error), level="error")
+
+        if tab and hasattr(tab, '_get_selected_paths'):
+            _request_live_tab_selection(self, tab, selected)
+        else:
+            selected([])
 
     def copy_selection_to_other_pane(self):
         self._transfer_selection_to_other_pane('copy')
@@ -3039,33 +3083,51 @@ class MainWindow(QMainWindow, TitlebarMixin):
         target = self.get_current_tab_widget() if source is split else split
         if source is None or target is None or not hasattr(source, '_get_selected_paths'):
             return
-        paths = [p for p in (source._get_selected_paths() or []) if p and os.path.exists(p)]
-        if not paths:
-            show_toast(self, tr("提示"), tr("请先选择要复制的文件或文件夹"), level="warning")
-            return
-        dst_dir = getattr(target, 'current_path', '') or ''
-        if not dst_dir or dst_dir.startswith(('shell:', '::')):
-            show_toast(self, tr("提示"), tr("另一侧不是文件夹，无法复制或移动"), level="warning")
-            return
-        if os.path.normcase(os.path.normpath(dst_dir)) == os.path.normcase(
-                os.path.normpath(getattr(source, 'current_path', '') or '')):
-            show_toast(self, tr("提示"), tr("两侧是同一个目录"), level="warning")
-            return
-        conflict_actions = {}
-        if not target._is_slow_path(dst_dir):
-            conflicts = _find_copy_conflicts(paths, dst_dir)
-            if conflicts:
-                dialog = CopyConflictDialog(conflicts, dst_dir, self)
-                accepted = dialog.exec_() == QDialog.Accepted
-                conflict_actions = dialog.actions()
-                dialog.deleteLater()
-                self._guard_shortcuts_after_modal()
-                if not accepted:
-                    return
-                if all(conflict_actions.get(p) == 'skip' for p in paths):
-                    show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
-                    return
-        source._run_file_batch_op(op_type, paths, dst_dir, conflict_actions=conflict_actions)
+        target_context = (getattr(target, 'current_path', ''),
+                          getattr(target, '_snapshot_generation', 0),
+                          getattr(target, '_navigation_request_id', None),
+                          getattr(target, '_shell_navigation_generation', 0),
+                          getattr(target, '_last_active_at', None))
+
+        def selected(paths):
+            current_target = self.get_current_tab_widget() if source is split else self._get_split_pane()
+            if (self._get_split_pane() is not split or current_target is not target
+                    or (getattr(target, 'current_path', ''),
+                        getattr(target, '_snapshot_generation', 0),
+                        getattr(target, '_navigation_request_id', None),
+                        getattr(target, '_shell_navigation_generation', 0),
+                        getattr(target, '_last_active_at', None)) != target_context):
+                show_toast(self, tr("提示"), tr("标签或目录已更改，已取消操作"), level="warning")
+                return
+            paths = [p for p in (paths or []) if p and os.path.exists(p)]
+            if not paths:
+                show_toast(self, tr("提示"), tr("请先选择要复制的文件或文件夹"), level="warning")
+                return
+            dst_dir = target_context[0] or ''
+            if not dst_dir or dst_dir.startswith(('shell:', '::')):
+                show_toast(self, tr("提示"), tr("另一侧不是文件夹，无法复制或移动"), level="warning")
+                return
+            if os.path.normcase(os.path.normpath(dst_dir)) == os.path.normcase(
+                    os.path.normpath(getattr(source, 'current_path', '') or '')):
+                show_toast(self, tr("提示"), tr("两侧是同一个目录"), level="warning")
+                return
+            conflict_actions = {}
+            if not target._is_slow_path(dst_dir):
+                conflicts = _find_copy_conflicts(paths, dst_dir)
+                if conflicts:
+                    dialog = CopyConflictDialog(conflicts, dst_dir, self)
+                    accepted = dialog.exec_() == QDialog.Accepted
+                    conflict_actions = dialog.actions()
+                    dialog.deleteLater()
+                    self._guard_shortcuts_after_modal()
+                    if not accepted:
+                        return
+                    if all(conflict_actions.get(p) == 'skip' for p in paths):
+                        show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
+                        return
+            source._run_file_batch_op(op_type, paths, dst_dir, conflict_actions=conflict_actions)
+
+        _request_live_tab_selection(self, source, selected)
 
     def undo_last_file_operation(self):
         """撤销最近一次重命名或移动：确认文件仍在新位置、原位置空闲后，预览并移回原位。"""
@@ -3315,19 +3377,27 @@ class MainWindow(QMainWindow, TitlebarMixin):
         if not file_view_has_focus():
             return
         tab = self.get_active_pane()
-        paths = tab._get_selected_paths() if tab is not None and hasattr(tab, '_get_selected_paths') else []
-        path = next((item for item in (paths or []) if item), None)
-        if not path:
+        if tab is None or not hasattr(tab, '_get_selected_paths'):
             return
-        command = [sys.executable]
-        if not getattr(sys, 'frozen', False):
-            command.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'TabEx.py'))
-        command.extend(['--preview', path, self.config.get('language', 'zh'), self.config.get('theme', 'system')])
-        try:
-            subprocess.Popen(command, close_fds=True)
-        except OSError as error:
-            debug_print(f"[Preview] launch failed: {error}")
-            show_toast(self, tr("错误"), tr("无法启动预览：{}").format(error), level="error")
+
+        def selected(paths):
+            if (not file_view_has_focus()
+                    or time.monotonic() - getattr(self, '_last_typing_key_at', 0) < TYPING_GUARD_SECONDS):
+                return
+            path = next((item for item in (paths or []) if item), None)
+            if not path:
+                return
+            command = [sys.executable]
+            if not getattr(sys, 'frozen', False):
+                command.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'TabEx.py'))
+            command.extend(['--preview', path, self.config.get('language', 'zh'), self.config.get('theme', 'system')])
+            try:
+                subprocess.Popen(command, close_fds=True)
+            except OSError as error:
+                debug_print(f"[Preview] launch failed: {error}")
+                show_toast(self, tr("错误"), tr("无法启动预览：{}").format(error), level="error")
+
+        _request_live_tab_selection(self, tab, selected)
 
     def _check_shortcuts(self):
         """轮询兜底：仅在键盘钩子安装失败时运行。"""
@@ -3488,23 +3558,26 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tab = self.get_active_pane()
         if tab is None:
             return
-        paths = tab._get_selected_paths()
-        if not paths:
-            show_toast(self, tr("提示"), tr("未选择"), level="warning")
-            return
-        dialog = BatchRenameDialog(paths, self)
-        try:
-            accepted = dialog.exec_() == QDialog.Accepted
-            plan = dialog.plan() if accepted else {}
-        except ValueError as error:
-            show_toast(self, tr("重命名失败"), str(error), level="error")
-            return
-        finally:
-            dialog.deleteLater()
-            self._guard_shortcuts_after_modal()
-        if plan:
-            self.get_file_task_panel().start_task('rename', list(plan), rename_plan=plan)
-            self.show_file_tasks()
+
+        def selected(paths):
+            if not paths:
+                show_toast(self, tr("提示"), tr("未选择"), level="warning")
+                return
+            dialog = BatchRenameDialog(paths, self)
+            try:
+                accepted = dialog.exec_() == QDialog.Accepted
+                plan = dialog.plan() if accepted else {}
+            except ValueError as error:
+                show_toast(self, tr("重命名失败"), str(error), level="error")
+                return
+            finally:
+                dialog.deleteLater()
+                self._guard_shortcuts_after_modal()
+            if plan:
+                self.get_file_task_panel().start_task('rename', list(plan), rename_plan=plan)
+                self.show_file_tasks()
+
+        _request_live_tab_selection(self, tab, selected)
 
     def show_directory_compare(self):
         left = getattr(self.get_current_tab_widget(), 'current_path', '')
@@ -4108,31 +4181,40 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
     def add_selection_to_basket(self):
         pane = self.get_active_pane()
-        paths = pane._get_selected_paths() if hasattr(pane, '_get_selected_paths') else []
-        if not paths:
+        if pane is None or not hasattr(pane, '_get_selected_paths'):
             show_toast(self, tr("文件收集篮"), tr("请先选择文件或文件夹"), level='warning')
             return
-        self.add_paths_to_basket(paths)
+
+        def selected(paths):
+            if not paths:
+                show_toast(self, tr("文件收集篮"), tr("请先选择文件或文件夹"), level='warning')
+                return
+            self.add_paths_to_basket(paths)
+
+        _request_live_tab_selection(self, pane, selected)
 
     def permanently_delete_selected(self):
         from PyQt5.QtWidgets import QMessageBox
         tab = self.get_active_pane()
         if tab is None:
             return
-        paths = tab._get_selected_paths()
-        if not paths:
-            return
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle(tr("永久删除"))
-        box.setText(tr("选中的文件将永久删除，不进入回收站，无法撤销。是否继续？"))
-        box.setDetailedText('\n'.join(paths))
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        confirmed = box.exec_() == QMessageBox.Yes
-        box.deleteLater()
-        if confirmed:
-            tab._run_file_batch_op('permanent_delete', paths)
+
+        def selected(paths):
+            if not paths:
+                return
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle(tr("永久删除"))
+            box.setText(tr("选中的文件将永久删除，不进入回收站，无法撤销。是否继续？"))
+            box.setDetailedText('\n'.join(paths))
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.setDefaultButton(QMessageBox.No)
+            confirmed = box.exec_() == QMessageBox.Yes
+            box.deleteLater()
+            if confirmed:
+                tab._run_file_batch_op('permanent_delete', paths)
+
+        _request_live_tab_selection(self, tab, selected)
 
     def show_settings_menu(self):
         """显示设置对话框"""

@@ -8,7 +8,10 @@ if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()
     import sys
-    if len(sys.argv) > 1 and sys.argv[1] == '--preview':
+    if len(sys.argv) > 1 and sys.argv[1] == '--shell-worker':
+        from tabexplorer.shell_worker_process import main
+        sys.exit(main())
+    elif len(sys.argv) > 1 and sys.argv[1] == '--preview':
         from tabexplorer.preview import main
     else:
         from tabexplorer.app import main

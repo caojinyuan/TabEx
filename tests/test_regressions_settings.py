@@ -136,7 +136,10 @@ class HotkeyAndUpdateTests(unittest.TestCase):
             second.write_text('second', encoding='utf-8')
             owner = Mock()
             owner.config = {}
+            owner.get_active_pane.return_value._is_cleaning_up = False
             owner.get_active_pane.return_value._get_selected_paths.return_value = [str(first), str(second)]
+            owner.get_active_pane.return_value.request_selected_paths.side_effect = (
+                lambda success, error: success([str(first), str(second)]))
             owner.swap_selected_filenames.side_effect = lambda: self.module.MainWindow.swap_selected_filenames(owner)
             with patch.object(QMessageBox, 'question', return_value=QMessageBox.No) as question, \
                     patch_all('show_toast'):

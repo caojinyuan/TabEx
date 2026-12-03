@@ -2819,6 +2819,40 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return []
         return [entry.get('path') for entry in entries if entry and entry.get('path')]
 
+    def request_selected_paths(self, on_success, on_error):
+        worker = getattr(getattr(self, 'explorer', None), '_isolated_worker', None)
+        if worker is None:
+            on_success(self._get_selected_paths())
+            return
+
+        request = None
+
+        def disconnect():
+            for signal, callback in ((worker.selection_received, received),
+                                     (worker.selection_failed, failed)):
+                try:
+                    signal.disconnect(callback)
+                except (TypeError, RuntimeError) as error:
+                    debug_print(f"[ShellWorker] Selection callback disconnect failed: {error}")
+
+        def received(identifier, paths):
+            if identifier == request:
+                disconnect()
+                on_success(paths)
+
+        def failed(identifier, message):
+            if identifier == request:
+                disconnect()
+                on_error(message)
+
+        try:
+            worker.selection_received.connect(received)
+            worker.selection_failed.connect(failed)
+            request = worker.request_selection()
+        except (RuntimeError, TypeError, OSError) as error:
+            disconnect()
+            on_error(str(error))
+
     def _get_single_selected_path(self):
         # 先用廉价的计数（单次 COM Count）短路：仅在恪好选中 1 项时才逐项枚举，
         # 避免大目录 Ctrl+A 后右键时对成千上万项做 COM Item()+isfile 的无谓枚举。

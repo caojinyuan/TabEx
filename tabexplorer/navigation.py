@@ -319,6 +319,7 @@ class NavigationMixin:
                         self._restore_guard_until = 0  # 防止无限循环
                         self.explorer._navigate(current)
                     return
+                self._shell_navigation_generation = getattr(self, '_shell_navigation_generation', 0) + 1
                 # 无条件更新路径栏（即使路径未变也刷新显示）
                 if hasattr(self, 'path_bar'):
                     self.path_bar.set_path(local_path)

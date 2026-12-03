@@ -34,6 +34,421 @@ class PerformanceContractTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.module = app
 
+    def test_shell_worker_job_limits_and_cleans_up_its_worker(self):
+        import ctypes
+        import subprocess
+        from tabexplorer.shell_worker_job import ShellWorkerJob, _CpuRate
+
+        script = (
+            "import sys, time; "
+            "from tabexplorer.shell_worker_job import join_shell_worker_job; "
+            "join_shell_worker_job(sys.argv[1]); "
+            "open(sys.argv[2], 'w').close(); "
+            "time.sleep(60)"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            ready = os.path.join(directory, 'ready')
+            job = ShellWorkerJob(100)
+            worker = None
+            try:
+                rate = _CpuRate()
+                self.assertTrue(job._kernel.QueryInformationJobObject(
+                    job._handle, 15, ctypes.byref(rate), ctypes.sizeof(rate), None))
+                self.assertEqual((rate.flags & 5, rate.rate), (5, 100))
+                worker = subprocess.Popen([sys.executable, '-c', script, job.name, ready],
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                deadline = time.monotonic() + 15
+                while not os.path.exists(ready) and worker.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if not os.path.exists(ready):
+                    if worker.poll() is None:
+                        self.fail('Shell worker did not join the job within 15 seconds')
+                    self.fail(f'Shell worker failed to join the job: {worker.stderr.read().decode()}')
+                job.set_cpu_rate(500)
+                self.assertTrue(job._kernel.QueryInformationJobObject(
+                    job._handle, 15, ctypes.byref(rate), ctypes.sizeof(rate), None))
+                self.assertEqual((rate.flags & 5, rate.rate), (5, 500))
+                job.close()
+                worker.wait(timeout=5)
+            finally:
+                job.close()
+                if worker is not None:
+                    if worker.poll() is None:
+                        worker.kill()
+                    worker.communicate(timeout=5)
+
+    def test_shell_worker_job_rejects_invalid_cpu_rates(self):
+        from tabexplorer.shell_worker_job import ShellWorkerJob, join_shell_worker_job
+
+        with ShellWorkerJob() as job:
+            for value in (0, 10001, True, 1.5):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    job.set_cpu_rate(value)
+        with self.assertRaises(RuntimeError):
+            job.set_cpu_rate(100)
+        with self.assertRaises(ValueError):
+            join_shell_worker_job('other-job')
+
+    def test_shell_worker_job_does_not_reconfigure_an_existing_job(self):
+        import ctypes
+        import uuid
+        from tabexplorer.shell_worker_job import ShellWorkerJob, _CpuRate
+
+        job_id = uuid.uuid4()
+        with patch('tabexplorer.shell_worker_job.uuid.uuid4') as random_id:
+            random_id.return_value = job_id
+            with ShellWorkerJob(100) as original:
+                with self.assertRaisesRegex(RuntimeError, 'already in use'):
+                    ShellWorkerJob(500)
+                rate = _CpuRate()
+                self.assertTrue(original._kernel.QueryInformationJobObject(
+                    original._handle, 15, ctypes.byref(rate), ctypes.sizeof(rate), None))
+                self.assertEqual((rate.flags & 5, rate.rate), (5, 100))
+
+    def test_shell_worker_only_starts_when_system_is_idle(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        with patch('tabexplorer.shell_worker_host._system_idle', return_value=False), \
+             patch('tabexplorer.shell_worker_host.ShellWorkerJob') as job:
+            self.assertFalse(worker.start(1, 100, 100, r'C:\example'))
+            job.assert_not_called()
+        self.assertEqual(worker._phase, 'new')
+
+    def test_shell_worker_cancels_pending_work_when_input_resumes(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'navigating'
+        worker._job = Mock()
+        job = worker._job
+        cancelled = Mock()
+        worker.cancelled.connect(cancelled)
+        with patch('tabexplorer.shell_worker_host._system_idle', return_value=False):
+            worker._check_idle()
+        job.close.assert_called_once()
+        cancelled.assert_called_once()
+        self.assertEqual(worker._phase, 'stopped')
+
+    def test_shell_worker_still_kills_process_if_job_close_fails(self):
+        from PyQt5.QtCore import QProcess
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'navigating'
+        worker._job = Mock()
+        worker._job.close.side_effect = OSError('close failed')
+        worker._process = Mock()
+        worker._process.state.return_value = QProcess.Running
+        process = worker._process
+        failed = Mock()
+        worker.failed.connect(failed)
+        with patch('tabexplorer.shell_worker_host._retain_process') as retain:
+            worker.stop()
+        process.kill.assert_called_once()
+        retain.assert_called_once_with(process)
+        self.assertIn('close failed', failed.call_args.args[0])
+
+    def test_shell_worker_rejects_stale_navigation_result(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'navigating'
+        worker._target = (1, 100, 100, r'C:\expected')
+        with self.assertRaisesRegex(ValueError, 'different path'):
+            worker._handle({'event': 'navigated', 'request': 1, 'url': 'file:///C:/other'})
+        self.assertEqual(worker._phase, 'navigating')
+        events = []
+        worker.message_received.connect(events.append)
+        worker._handle({'event': 'navigated', 'request': 1, 'url': 'file:///C:/expected'})
+        self.assertEqual(worker._phase, 'ready')
+        self.assertEqual(len(events), 1)
+
+    def test_shell_worker_selection_is_requested_fresh_and_correlated(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._current_url = 'file:///C:/work'
+        results = []
+        worker.selection_received.connect(lambda request, paths: results.append((request, paths)))
+        with patch.object(worker, '_send') as send:
+            request = worker.request_selection()
+            send.assert_called_once_with(action='get_selection', request=request)
+            with self.assertRaises(RuntimeError):
+                worker.request_selection()
+        worker._handle({'event': 'selected_paths', 'request': request - 1,
+                        'url': 'file:///C:/work', 'paths': [r'C:\work\old']})
+        self.assertEqual(results, [])
+        worker._handle({'event': 'selected_paths', 'request': request,
+                        'url': 'file:///C:/work', 'paths': [r'C:\work\new']})
+        self.assertEqual(results, [(request, [r'C:\work\new'])])
+        worker.stop()
+
+    def test_shell_worker_discards_selection_after_navigation(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._current_url = 'file:///C:/old'
+        results, failures = [], []
+        worker.selection_received.connect(lambda *args: results.append(args))
+        worker.selection_failed.connect(lambda *args: failures.append(args))
+        with patch.object(worker, '_send'):
+            request = worker.request_selection()
+        worker._handle({'event': 'navigated', 'request': None, 'url': 'file:///C:/new'})
+        worker._handle({'event': 'selected_paths', 'request': request,
+                        'url': 'file:///C:/old', 'paths': [r'C:\old\file']})
+        self.assertEqual(results, [])
+        self.assertEqual(failures[0][0], request)
+        self.assertIn('navigated', failures[0][1])
+        worker.stop()
+
+    def test_shell_worker_rejects_selection_from_wrong_directory(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._current_url = 'file:///C:/work'
+        with patch.object(worker, '_send'):
+            request = worker.request_selection()
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            worker._handle({'event': 'selected_paths', 'request': request,
+                            'url': 'file:///C:/other', 'paths': [r'C:\other\file']})
+        worker.stop()
+
+    def test_shell_worker_selects_item_without_using_cached_selection(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._current_url = 'file:///C:/work'
+        received, failed = [], []
+        worker.selection_received.connect(lambda *args: received.append(args))
+        worker.selection_failed.connect(lambda *args: failed.append(args))
+        with patch.object(worker, '_send') as send:
+            request = worker.select_item('file.txt')
+            send.assert_called_once_with(action='select', name='file.txt', request=request)
+        worker._handle({'event': 'selection', 'request': request, 'selected': True,
+                        'url': 'file:///C:/work', 'paths': [r'C:\work\file.txt']})
+        self.assertEqual(received, [(request, [r'C:\work\file.txt'])])
+        with patch.object(worker, '_send'):
+            request = worker.select_item('missing.txt')
+        worker._handle({'event': 'selection', 'request': request, 'selected': False,
+                        'url': 'file:///C:/work', 'paths': []})
+        self.assertEqual(failed[0][0], request)
+        with self.assertRaises(ValueError):
+            worker.select_item(r'..\unsafe.txt')
+        worker.stop()
+
+    def test_shell_worker_promotes_before_foreground_actions(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._job = Mock()
+        job = worker._job
+        with patch.object(worker, '_send') as send:
+            worker.promote()
+        job.set_cpu_rate.assert_called_once_with(500)
+        send.assert_called_once_with(action='foreground')
+        self.assertEqual(worker._phase, 'promoting')
+        with self.assertRaises(RuntimeError):
+            worker.request_selection()
+        worker._handle({'event': 'foreground'})
+        self.assertTrue(worker._foreground)
+        self.assertEqual(worker._phase, 'ready')
+        worker.stop()
+
+    def test_shell_worker_promotes_during_background_navigation(self):
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'navigating'
+        worker._target = (1, 100, 100, r'C:\work')
+        worker._job = Mock()
+        job = worker._job
+        messages = []
+        worker.message_received.connect(messages.append)
+        with patch.object(worker, '_send') as send:
+            worker.promote()
+            worker.promote()
+            job.set_cpu_rate.assert_called_once_with(500)
+            send.assert_not_called()
+            worker._handle({'event': 'navigated', 'request': 1, 'url': 'file:///C:/work'})
+            send.assert_called_once_with(action='foreground')
+            self.assertEqual(messages, [])
+            worker._handle({'event': 'foreground'})
+        self.assertEqual([message['event'] for message in messages], ['navigated', 'foreground'])
+        self.assertEqual(worker._phase, 'ready')
+        worker.stop()
+
+    def test_tab_requests_fresh_selection_from_its_isolated_worker(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        from tabexplorer.shell_worker_host import ShellViewWorker
+
+        worker = ShellViewWorker()
+        worker._phase = 'ready'
+        worker._current_url = 'file:///C:/work'
+        tab = types.SimpleNamespace(explorer=types.SimpleNamespace(_isolated_worker=worker),
+                                    _get_selected_paths=Mock())
+        success, error = Mock(), Mock()
+        with patch.object(worker, '_send'):
+            FileExplorerTab.request_selected_paths(tab, success, error)
+        worker._handle({'event': 'selected_paths', 'request': 2,
+                        'url': 'file:///C:/work', 'paths': [r'C:\work\file.txt']})
+        success.assert_called_once_with([r'C:\work\file.txt'])
+        error.assert_not_called()
+        tab._get_selected_paths.assert_not_called()
+        worker.stop()
+
+    def test_quick_copy_ignores_stale_async_selection(self):
+        from tabexplorer.mainwindow import MainWindow
+
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'item.txt'
+            file.write_text('fixture', encoding='utf-8')
+            callbacks = []
+            tab = types.SimpleNamespace(
+                current_path=directory, _navigation_request_id=1,
+                _get_selected_paths=Mock(),
+                request_selected_paths=lambda success, error: callbacks.append((success, error)))
+            host = types.SimpleNamespace(config={}, get_active_pane=lambda: tab)
+            with patch('tabexplorer.mainwindow.show_toast') as toast:
+                MainWindow.quick_copy_selected_items_for_background_paste(host)
+                tab._navigation_request_id = 2
+                callbacks.pop()[0]([str(file)])
+                self.assertFalse(hasattr(host, '_quick_clipboard_paths'))
+                self.assertIn('取消操作', toast.call_args.args[2])
+
+                MainWindow.quick_copy_selected_items_for_background_paste(host)
+                tab._shell_navigation_generation = 1
+                callbacks.pop()[0]([str(file)])
+                self.assertFalse(hasattr(host, '_quick_clipboard_paths'))
+
+                MainWindow.quick_copy_selected_items_for_background_paste(host)
+                tab._last_active_at = 1
+                callbacks.pop()[0]([str(file)])
+                self.assertFalse(hasattr(host, '_quick_clipboard_paths'))
+
+                MainWindow.quick_copy_selected_items_for_background_paste(host)
+                MainWindow.quick_copy_selected_items_for_background_paste(host)
+                callbacks.pop(0)[0]([str(file)])
+                self.assertFalse(hasattr(host, '_quick_clipboard_paths'))
+                callbacks.pop(0)[0]([str(file)])
+                self.assertEqual(host._quick_clipboard_paths, [str(file)])
+                self.assertEqual(host._quick_clipboard_mode, 'copy')
+
+    def test_tab_selection_request_preserves_local_behavior(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+
+        tab = types.SimpleNamespace(explorer=None, _get_selected_paths=Mock(return_value=[r'C:\file']))
+        success, error = Mock(), Mock()
+        FileExplorerTab.request_selected_paths(tab, success, error)
+        success.assert_called_once_with([r'C:\file'])
+        error.assert_not_called()
+
+    def test_permanent_delete_requires_current_selection_and_confirmation(self):
+        from tabexplorer.mainwindow import MainWindow
+
+        callbacks = []
+        tab = types.SimpleNamespace(
+            current_path=r'C:\work', _navigation_request_id=1,
+            request_selected_paths=lambda success, error: callbacks.append((success, error)),
+            _run_file_batch_op=Mock())
+        host = types.SimpleNamespace(get_active_pane=lambda: tab)
+        with patch('tabexplorer.mainwindow.show_toast'), patch('PyQt5.QtWidgets.QMessageBox') as dialog:
+            dialog.Warning, dialog.Yes, dialog.No = 2, 1, 0
+            box = dialog.return_value
+            box.exec_.return_value = 1
+            MainWindow.permanently_delete_selected(host)
+            tab._shell_navigation_generation = 1
+            callbacks.pop()[0]([r'C:\work\old.txt'])
+            dialog.assert_not_called()
+            tab._run_file_batch_op.assert_not_called()
+
+            MainWindow.permanently_delete_selected(host)
+            callbacks.pop()[0]([r'C:\work\new.txt'])
+            box.setDetailedText.assert_called_once_with(r'C:\work\new.txt')
+            tab._run_file_batch_op.assert_called_once_with('permanent_delete', [r'C:\work\new.txt'])
+
+    def test_split_move_rejects_stale_destination(self):
+        from tabexplorer.mainwindow import MainWindow
+
+        with tempfile.TemporaryDirectory() as root:
+            file = Path(root) / 'selected.txt'
+            file.write_text('test', encoding='utf-8')
+            callbacks = []
+            source = types.SimpleNamespace(
+                current_path=root, _get_selected_paths=Mock(), _run_file_batch_op=Mock(),
+                request_selected_paths=lambda success, error: callbacks.append((success, error)))
+            target = types.SimpleNamespace(current_path=str(Path(root) / 'destination'),
+                                           _is_slow_path=lambda path: True)
+            host = types.SimpleNamespace(get_active_pane=lambda: source,
+                                         get_current_tab_widget=lambda: source,
+                                         _get_split_pane=lambda: target)
+            with patch('tabexplorer.mainwindow.show_toast'):
+                MainWindow._transfer_selection_to_other_pane(host, 'move')
+                target._shell_navigation_generation = 1
+                callbacks.pop()[0]([str(file)])
+                source._run_file_batch_op.assert_not_called()
+
+                MainWindow._transfer_selection_to_other_pane(host, 'move')
+                callbacks.pop()[0]([str(file)])
+                source._run_file_batch_op.assert_called_once_with(
+                    'move', [str(file)], target.current_path, conflict_actions={})
+
+    def test_native_navigation_invalidates_selection_context(self):
+        from tabexplorer.navigation import NavigationMixin
+
+        tab = types.SimpleNamespace(
+            current_path=r'C:\work', main_window=None, _navigating_programmatically=True,
+            _normalize_local_path=lambda path: path,
+            _is_mycomputer_shell_target=lambda path: False,
+            _should_accept_nav_completion=Mock(return_value=True),
+            _clear_async_nav_lock=Mock(), _on_navigation_succeeded=Mock(),
+            _force_details_view_for_local_path=Mock(), _install_listview_dblclick_hook=Mock(),
+            update_tab_title=Mock(), _schedule_status_update=Mock(), _clear_shell_item_activation=Mock())
+        with patch('tabexplorer.navigation.QTimer.singleShot'):
+            NavigationMixin._on_shell_navigate_complete(tab, None, 'file:///C:/other')
+            NavigationMixin._on_shell_navigate_complete(tab, None, 'file:///C:/work')
+            self.assertEqual(tab.current_path, r'C:\work')
+            self.assertEqual(tab._shell_navigation_generation, 2)
+            tab._should_accept_nav_completion.return_value = False
+            NavigationMixin._on_shell_navigate_complete(tab, None, 'file:///C:/rejected')
+            self.assertEqual(tab._shell_navigation_generation, 2)
+
+    def test_async_preview_requires_file_view_focus_when_selection_arrives(self):
+        from tabexplorer.mainwindow import MainWindow
+
+        callbacks = []
+        tab = types.SimpleNamespace(
+            current_path=r'C:\work', _get_selected_paths=Mock(),
+            request_selected_paths=lambda success, error: callbacks.append((success, error)))
+        host = types.SimpleNamespace(get_active_pane=lambda: tab, config={}, _last_typing_key_at=0)
+        with patch('tabexplorer.mainwindow.file_view_has_focus', side_effect=[True, False, True, True]), \
+                patch('tabexplorer.mainwindow.subprocess.Popen') as launch:
+            MainWindow._preview_selection(host)
+            callbacks.pop()[0]([r'C:\work\file.txt'])
+            launch.assert_not_called()
+            MainWindow._preview_selection(host)
+            callbacks.pop()[0]([r'C:\work\file.txt'])
+            self.assertIn(r'C:\work\file.txt', launch.call_args.args[0])
+
+    def test_shell_worker_fails_when_ipc_server_does_not_exist(self):
+        import subprocess
+        import uuid
+        from tabexplorer.shell_worker_job import ShellWorkerJob
+
+        entry = str(Path(__file__).resolve().parent.parent / 'TabEx.py')
+        server = 'TabExShellWorker-' + uuid.uuid4().hex
+        with ShellWorkerJob() as job:
+            result = subprocess.run(
+                [sys.executable, entry, '--shell-worker', job.name, server, str(os.getpid())],
+                capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'Shell worker IPC error', result.stderr)
+
     def test_shell_accelerator_preserves_message_and_releases_view(self):
         import ctypes
         import ctypes.wintypes

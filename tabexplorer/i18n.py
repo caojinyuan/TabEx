@@ -1383,6 +1383,8 @@ _LANG_EN = {
     # ── Main window actions ───────────────────────────────────────────────
     "当前标签不支持快速复制": "Quick copy is not supported in this tab",
     "请先选择要复制的文件或文件夹": "Select the files or folders to copy first",
+    "标签或目录已更改，已取消操作": "The tab or directory changed; the operation was cancelled",
+    "无法读取选中项：{}": "Could not read the selection: {}",
     "当前标签不支持快速粘贴": "Quick paste is not supported in this tab",
     "当前目录无效，无法粘贴": "Current folder is invalid; cannot paste",
     "请先选择要删除的文件或文件夹": "Select the files or folders to delete first",
