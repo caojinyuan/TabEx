@@ -192,6 +192,8 @@
 
 只有单元测试、EXE 主窗口检查和 **EXE 子进程实际中英文 OCR 识别**全部通过后，才替换 `TabExplorer.exe`。验收结果（含 `ocr` 字段）写入 `artifacts/release-runtime.json`；失败保留旧 EXE。发布的 EXE 已携带运行库和模型，用户不需要安装 Python。
 
+单文件 EXE 每次启动都要先把约 160 MB 解压到临时目录，开机后首次启动会占用明显 CPU，杀毒软件也会扫描这些文件。需要更轻的启动时运行 `python tools\build_release.py --onedir`，生成并验收 `TabExplorer-onedir\` 文件夹（运行其中的 `TabExplorer.exe`，不再解压）。程序数据仍放在 EXE 所在目录，换用文件夹版时请把原来的 `config` 目录复制进去。在一台 12 个逻辑核心的机器上用同一份 30 标签配置实测，启动 30 秒内总 CPU 约 13.8 秒（单文件）对 3.9 秒（文件夹）；数值随机器和杀毒软件变化。
+
 ### 第一次打开后
 
 1. 在地址栏输入文件夹路径并回车，或通过书签进入目录。

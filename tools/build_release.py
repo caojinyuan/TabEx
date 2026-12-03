@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,9 +44,29 @@ def collect_msvc_runtime(directory=None):
     return binaries
 
 
-def build(root=ROOT, install=True, output=None, run=None, verify=None):
+def promote_directory(candidate, output):
+    """Replace an output directory, restoring the previous one if the swap fails."""
+    backup = None
+    if output.exists():
+        backup = output.with_name(output.name + '.previous')
+        if backup.exists():
+            shutil.rmtree(backup)
+        os.replace(output, backup)
+    try:
+        os.replace(candidate, output)
+    except BaseException:
+        if backup is not None:
+            os.replace(backup, output)
+        raise
+    if backup is not None:
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def build(root=ROOT, install=True, output=None, run=None, verify=None, onedir=False):
+    """Build a release. onedir produces a folder, avoiding the per-launch unpacking of a onefile EXE."""
     root = Path(root).resolve()
-    output = Path(output).resolve() if output else root / 'TabExplorer.exe'
+    default_output = root / ('TabExplorer-onedir' if onedir else 'TabExplorer.exe')
+    output = Path(output).resolve() if output else default_output
     run = run or subprocess.run
     verify = verify or validate
     python = [sys.executable, '-X', 'utf8']
@@ -62,7 +83,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None):
     with tempfile.TemporaryDirectory(prefix='.tabex-build-', dir=root) as temporary:
         stage = Path(temporary)
         command = python + [
-            '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--windowed',
+            '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir' if onedir else '--onefile', '--windowed',
             '--name', 'TabExplorer', '--distpath', str(stage / 'dist'),
             '--workpath', str(stage / 'work'), '--specpath', str(stage),
             '--add-data', str(root / 'icons') + ';icons',
@@ -80,15 +101,19 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None):
         if icon.exists():
             command.extend(['--icon', str(icon)])
         run(command + [str(root / 'TabEx.py')], cwd=root, check=True)
-        candidate = stage / 'dist' / 'TabExplorer.exe'
-        if not candidate.is_file():
-            raise FileNotFoundError(candidate)
+        candidate = stage / 'dist' / 'TabExplorer'
+        executable = candidate / 'TabExplorer.exe' if onedir else candidate.with_suffix('.exe')
+        if not executable.is_file():
+            raise FileNotFoundError(executable)
         report = root / 'artifacts' / 'release-runtime.json'
-        result = verify([str(candidate)], report, seconds=10, tabs=10)
+        result = verify([str(executable)], report, seconds=10, tabs=10)
         if not result.get('ok') or not result.get('frozen') or not result.get('ocr', {}).get('ok'):
             raise RuntimeError('Packaged runtime/OCR validation did not pass')
         output.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(candidate, output)
+        if onedir:
+            promote_directory(candidate, output)
+        else:
+            os.replace(executable, output)
     return output
 
 
@@ -96,8 +121,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--skip-install', action='store_true')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--onedir', action='store_true', help='build a folder that starts without unpacking')
     options = parser.parse_args()
-    output = build(install=not options.skip_install, output=options.output)
+    output = build(install=not options.skip_install, output=options.output, onedir=options.onedir)
     print(f'Validated release: {output}')
 
 
