@@ -2,7 +2,7 @@
 
 面向 **Windows x64** 的多标签页文件浏览器，类似 Clover。保留原生 Windows 文件视图，并提供标签管理、左右分屏、搜索和常用工具。
 
-**当前版本：v4.29**。默认打包为 `TabExplorer.exe` + `_internal` 文件夹（并生成 `TabExplorer.zip` 用于分享），启动时不再解压，首次启动 CPU 明显降低；构建结束给出明确的成功/失败提示；新增默认关闭的实验功能“后台预热”；Git 覆盖图标改为空闲时低优先级预加载；依赖选中项的文件操作在切换标签或目录后会取消。详见[更新记录](docs/DESIGN.md#changes)。
+**当前版本：v4.30**。修复 ZIP 压缩包内子文件夹的导航和返回上级问题。详见[更新记录](docs/DESIGN.md#changes)。
 
 [下载发布版](https://github.com/caojinyuan/TabEx/releases/latest) · [功能动图](#demos) · [快速开始](#quickstart) · [使用说明](#usage) · [快捷键](#shortcuts) · [设计文档](docs/DESIGN.md)
 
@@ -224,6 +224,8 @@ QuickLook 集成已移除；以前下载的 QuickLook 文件及其用户数据�
 <a id="usage"></a>
 
 ## 使用说明
+
+ZIP 压缩包可通过 Windows 原生文件视图浏览，支持进入包内子文件夹及返回上级；无需先解压。
 
 ### 标签、书签与工作区
 

@@ -12,12 +12,14 @@ setUp：每个用例执行前准备环境；setUpClass：同一组用例共用�
 系统回收站、完整 Explorer 交互及长时间性能压测；截图生成不等于自动验证视觉正确性。
 """
 
+import ctypes
 import os
 from pathlib import Path
 import tempfile
 import time
 import types
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 from PyQt5.QtWidgets import QApplication, QVBoxLayout
 
@@ -367,6 +369,68 @@ class PathParsingTests(unittest.TestCase):
         host = types.SimpleNamespace(current_path=current, navigate_to=Mock(), path_bar=Mock(), main_window=None)
         host._is_slow_path = types.MethodType(tab._is_slow_path, host)
         return host, types.MethodType(tab.on_path_bar_changed, host)
+
+    def test_zip_folder_navigation_and_parent(self):
+        from tabexplorer.navigation import NavigationMixin
+        with tempfile.TemporaryDirectory() as directory:
+            archive = os.path.join(directory, 'files.zip')
+            with zipfile.ZipFile(archive, 'w') as stream:
+                stream.writestr('folder/nested/file.txt', 'data')
+            folder = os.path.join(archive, 'folder')
+            nested = os.path.join(folder, 'nested')
+            host, change = self.path_bar_host(directory)
+            change(folder)
+            host.navigate_to.assert_called_once_with(folder)
+
+            tab = types.SimpleNamespace(
+                current_path=nested, navigate_to=Mock())
+            self.module.FileExplorerTab.go_up(tab, force=True)
+            tab.navigate_to.assert_called_once_with(folder, skip_async_check=True)
+
+            nav = types.SimpleNamespace(
+                _normalize_local_path=lambda path: path,
+                _is_control_panel_path=lambda path: False,
+                _is_slow_path=lambda path: False,
+                _perform_navigation=Mock(), _hide_loading_indicator=Mock(),
+                _show_network_error=Mock())
+            NavigationMixin.navigate_to(nav, folder, skip_async_check=True)
+            nav._perform_navigation.assert_called_once_with(folder, True)
+            nav._show_network_error.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Shell required')
+    def test_zip_folder_shell_completion_resolves_parsing_name(self):
+        from tabexplorer import shellview
+        if not shellview._COMTYPES_AVAILABLE:
+            self.skipTest('comtypes required')
+        with tempfile.TemporaryDirectory() as directory:
+            archive = os.path.join(directory, 'files.zip')
+            with zipfile.ZipFile(archive, 'w') as stream:
+                stream.writestr('100%20/nested/file.txt', 'data')
+            folder = os.path.join(archive, '100%20', 'nested')
+            shell = ctypes.windll.shell32
+            parse = shell.SHParseDisplayName
+            parse.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p,
+                              ctypes.POINTER(ctypes.c_void_p), ctypes.c_ulong, ctypes.c_void_p]
+            parse.restype = ctypes.c_long
+            pidl = ctypes.c_void_p()
+            self.assertEqual(parse(folder, None, ctypes.byref(pidl), 0, None), 0)
+            completed = Mock()
+            try:
+                get_path = shell.SHGetPathFromIDListW
+                get_path.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+                get_path.restype = ctypes.c_int
+                self.assertFalse(get_path(pidl, ctypes.create_unicode_buffer(32768)))
+                shellview._NavEventSink(completed).OnNavigationComplete(pidl)
+                completed.assert_called_once_with(folder)
+            finally:
+                ctypes.windll.ole32.CoTaskMemFree(pidl)
+            widget = shellview.IExplorerBrowserWidget()
+            try:
+                with patch.object(widget._git_overlay, 'schedule'):
+                    widget._on_nav_complete(folder)
+                self.assertEqual(widget._url_to_path(widget.property('LocationURL')), folder)
+            finally:
+                widget.deleteLater()
 
     def test_path_bar_navigation_does_not_probe_network_paths(self):
         """地址栏：file: 链接转为本地/UNC 路径；UNC 不做存在性探测直接交给导航；与当前路径相同不重复导航；

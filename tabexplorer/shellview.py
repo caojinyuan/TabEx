@@ -3,6 +3,7 @@
 import ctypes.wintypes
 import os
 import time
+from urllib.parse import quote
 
 from PyQt5.QtCore import (
     pyqtSignal, QAbstractNativeEventFilter, QDir, QEvent, QObject, QPoint, QRect, Qt, QThread, QTimer,
@@ -14,7 +15,7 @@ from . import theme as _theme
 from .i18n import tr
 from .debuglog import dbg_exc, debug_print
 from .git_overlay import GitOverlayCoordinator
-from .paths import is_slow_path
+from .paths import is_slow_path, is_zip_shell_path
 from .shell_operations import browse_ieb_pidl, refresh_ieb_shell_view, translate_ieb_accelerator
 from .system import _retain_thread_until_finished
 from .hotkeys import _hotkey_reserved_combos
@@ -230,8 +231,25 @@ if _COMTYPES_AVAILABLE:
                         if path:
                             debug_print(f"[IEB NavSink] resolved path: {path}")
                             self._on_complete(path)
+                    else:
+                        get_name = ctypes.windll.shell32.SHGetNameFromIDList
+                        get_name.restype = ctypes.c_long
+                        get_name.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+                        name = ctypes.c_void_p()
+                        hr = get_name(pidlFolder, 0x80028000, ctypes.byref(name))
+                        if name.value:
+                            try:
+                                if hr == 0:
+                                    path = ctypes.wstring_at(name.value)
+                                    if is_zip_shell_path(path):
+                                        debug_print(f"[IEB NavSink] resolved ZIP path: {path}")
+                                        self._on_complete(path)
+                            finally:
+                                ctypes.windll.ole32.CoTaskMemFree(name)
+                        elif hr:
+                            debug_print(f"[IEB NavSink] SHGetNameFromIDList failed hr=0x{hr & 0xFFFFFFFF:08x}")
             except Exception:
-                pass
+                dbg_exc("IExplorerBrowser.OnNavigationComplete")
             return 0  # S_OK
 
         def OnNavigationFailed(self, pidlFolder):
@@ -775,7 +793,7 @@ class IExplorerBrowserWidget(QWidget):
         self._nav_generation += 1
         self._has_view = True
         norm = os.path.normpath(path)
-        url  = 'file:///' + norm.replace('\\', '/')
+        url  = 'file:///' + quote(norm.replace('\\', '/'), safe='/:')
         self._location_url = url
         self.NavigateComplete2.emit(None, url)
         self._git_overlay.schedule(norm)

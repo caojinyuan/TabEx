@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
 
 from . import theme as _theme
 from .menus import exec_menu
-from .paths import get_app_base_dir
+from .paths import get_app_base_dir, is_zip_shell_path
 from .i18n import tr
 from .constants import (
     APP_INTERNAL_CHANGE_FILENAMES, COM_POLL_HARD_DEADLINE_MS,
@@ -2121,7 +2121,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return
         
         parent_path = os.path.dirname(path)
-        if parent_path and os.path.exists(parent_path):
+        if parent_path and (is_zip_shell_path(parent_path) or os.path.exists(parent_path)):
             debug_print(f"[go_up] Navigate to parent: {parent_path}")
             # 返回上一级时跳过异步检查，直接导航，提升响应速度
             self.navigate_to(parent_path, skip_async_check=True)

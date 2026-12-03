@@ -4,6 +4,11 @@ import os
 import sys
 
 
+def is_zip_shell_path(path):
+    """Whether a path names an item inside a Windows Shell ZIP folder."""
+    return isinstance(path, str) and '.zip\\' in path.replace('/', '\\').lower()
+
+
 def get_app_base_dir():
     """Return a stable base directory for persistent app data."""
     if getattr(sys, 'frozen', False):

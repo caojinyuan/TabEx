@@ -12,7 +12,7 @@ from .netstatus import (
     ERROR_CANCELLED, ERROR_CONNECTION_UNAVAIL, is_network_path, NAV_TIMEOUT,
     RECONNECTED_CODES, ReconnectWorker, win32_error,
 )
-from .paths import is_slow_path, translate_common_path
+from .paths import is_slow_path, is_zip_shell_path, translate_common_path
 from .shellview import _file_url_to_path
 from .system import launch_detached, launch_shell_tool, _retain_thread_until_finished
 from .widgets import show_toast
@@ -489,7 +489,7 @@ class NavigationMixin:
             return
 
         # UNC 路径不做中英文目录互转：互转会同步探测路径是否存在，服务器不可达时长时间卡住界面
-        if self._is_slow_path(path):
+        if self._is_slow_path(path) or is_zip_shell_path(path):
             self.navigate_to(path)
             return
 
@@ -604,6 +604,8 @@ class NavigationMixin:
             # 网络路径上会同步阻塞 UI 线程，导致整个程序卡死。提前判定并跳过所有同步
             # 文件系统探测，直接进入导航流程（PIDL 解析已在后台线程异步执行）。
             debug_print(f"[navigate_to] Slow/network path, skipping sync fs checks: {path}")
+            self._perform_navigation(path, add_to_history)
+        elif is_zip_shell_path(path):
             self._perform_navigation(path, add_to_history)
         elif os.path.exists(path):
             # 如果skip_async_check=True或禁用异步，直接导航
