@@ -5378,6 +5378,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tab_margin_top = int(4 * self.dpi_scale)
         tab_padding_h = int(10 * self.dpi_scale)
         tab_radius = int(6 * self.dpi_scale)
+        tab_active_outline_width = max(2, int(round(3 * self.dpi_scale)))
         tab_height = tab_bar_height - tab_margin_top
 
         tab_css = f"""
@@ -5401,6 +5402,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
             QTabBar::tab:selected {{
                 background: @tab-active-bg;
                 color: @tab-active-fg;
+                height: {tab_height - 2 * tab_active_outline_width}px;
+                border: {tab_active_outline_width}px solid @tab-active-outline;
+                border-radius: {tab_radius}px;
             }}
             QTabBar[activePane="false"]::tab:selected {{
                 color: @tab-unfocused-active-fg;

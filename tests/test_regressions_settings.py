@@ -817,8 +817,8 @@ class ThemeTests(unittest.TestCase):
         """
         from PyQt5.QtGui import QColor
         self.module.set_theme('monokai_black')
-        tokens = {'editor-bg': '#000000', 'chrome-border': '#242524', 'tab-active-bg': '#ffffff',
-                  'tab-active-fg': '#000000',
+        tokens = {'editor-bg': '#000000', 'chrome-border': '#242524', 'tab-active-bg': '#000000',
+                  'tab-active-fg': '#f8f8f2',
                   'tab-active-border-top': '#f92672', 'tab-separator': '#fd971f', 'window-border': '#fd971f',
                   'crumb-active-fg': '#a6e22e', 'crumb-separator-fg': '#f92672',
                   'statusbar-emphasis-fg': '#66d9ef', 'picker-group-fg': '#66d9ef', 'list-highlight-fg': '#fd971f',
@@ -929,16 +929,16 @@ class ThemeTests(unittest.TestCase):
         self.module.set_theme('light')
         self.assertNotIsInstance(self.app.style(), self.module._ControlBorderStyle)
 
-    def test_dark_themes_draw_active_tab_white(self):
-        """深色主题的当前标签是白底、主题底色作文字，在深色标签栏里一眼可辨；浅色主题的当前标签仍与内容同色。"""
+    def test_dark_themes_keep_active_tab_dark_with_red_outline(self):
+        """深色主题的当前标签沿用主题底色与前景文字，并通过红框区分；浅色主题仍与内容同色。"""
         for theme_id in self.module.THEME_MODES[1:]:
             with self.subTest(theme=theme_id):
                 self.module.set_theme(theme_id)
+                self.assertEqual(self.module.color('tab-active-outline'), '#f04438')
                 if self.module.is_dark():
-                    self.assertEqual(self.module.color('tab-active-bg'), '#ffffff')
-                    self.assertEqual(self.module.color('tab-active-fg'), self.module.color('editor-bg'))
-                    self.assertEqual(self.module.color('tab-active-icon-fg'), self.module.color('editor-bg'))
-                    self.assertNotEqual(self.module.color('tab-hover-bg'), '#ffffff')
+                    self.assertEqual(self.module.color('tab-active-bg'), self.module.color('editor-bg'))
+                    self.assertEqual(self.module.color('tab-active-fg'), self.module.color('fg'))
+                    self.assertEqual(self.module.color('tab-active-icon-fg'), self.module.color('fg'))
                 else:
                     self.assertEqual(self.module.color('tab-active-bg'), self.module.color('editor-bg'))
                     self.assertEqual(self.module.color('tab-active-icon-fg'), '')

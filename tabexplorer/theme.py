@@ -127,14 +127,14 @@ def _complete_colors(dark, prominent, colors):
     put('cc-fg', tokens['titlebar-fg'])
     put('cc-border', _alpha(tokens['titlebar-fg'], 0x33))
     put('tab-bar-bg', tokens['chrome-bg'])
-    # 深色主题的当前标签用白底、主题底色作文字，在深色标签栏里一眼可辨；关闭按钮图标同色
-    put('tab-active-bg', '#FFFFFF' if dark else tokens['editor-bg'])
-    put('tab-active-fg', tokens['editor-bg'] if dark else tokens['fg'])
+    put('tab-active-bg', tokens['editor-bg'])
+    put('tab-active-fg', tokens['fg'])
     put('tab-active-icon-fg', tokens['tab-active-fg'] if dark else None)
     put('tab-inactive-bg', tokens['tab-bar-bg'])
     put('tab-inactive-fg', tokens['fg-muted'])
     put('tab-hover-bg', tokens['editor-bg'] if dark else tokens['tab-active-bg'])
     put('tab-border', tokens['chrome-border'])
+    put('tab-active-outline', '#F04438')
     put('tab-separator', tokens['tab-border'] if _contrast(tokens['tab-border'], tokens['tab-inactive-bg']) >= 1.9
         else _separator(tokens['tab-inactive-bg'], tokens['fg']))
     put('tab-active-border-top', tokens['focus-border'])
@@ -338,7 +338,7 @@ _THEMES = {theme.id: theme for theme in (
     }, remap=_dark_remap('#272822'), tint_view=True),
     # 纯黑底配 Monokai 原色，色彩按代码里的角色使用：粉色是结构标记（活动标签顶线、路径分隔符），
     # 绿色是当前名称（当前文件夹），青色是焦点、链接与分组，橙色是匹配高亮，深蓝是选区；
-    # 当前标签与其他深色主题一样是白底黑字；
+    # 当前标签沿用黑色主题底色，以红色圆角边框突出显示；
     # 黑底上窗口边框（Windows 11）和标签之间的分隔线用橙色，浅色或深色背景前都看得清；
     # 输入框、按钮、勾选框和样式表里的浅灰边框统一为 Monokai 注释色，看得见又不抢眼。
     # 大面积文字保持中性白/灰，彩色只落在小元素和细线上。原生视图保持系统深色底，不叠色。
