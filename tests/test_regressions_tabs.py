@@ -616,7 +616,11 @@ class NetworkBannerTests(unittest.TestCase):
                     self.assertTrue(host.net_banner.isVisible())
                     if background:
                         host.hide()
-                    with patch.object(host.explorer, '_ensure_browser', return_value=True), \
+                    def initialize():
+                        host.explorer._init_ok = True
+                        return True
+
+                    with patch.object(host.explorer, '_ensure_browser', side_effect=initialize), \
                             patch.object(host.explorer, '_navigate_sync') as navigate, \
                             patch_all('_path_is_slow_for_shell', return_value=False):
                         host.navigate_to(path, is_shell=is_shell, skip_async_check=True)
@@ -625,6 +629,8 @@ class NetworkBannerTests(unittest.TestCase):
                             self.assertEqual(host.explorer._pending_path, path)
                             host.show()
                             self.settle()
+                        host.explorer._pending_nav_timer.stop()
+                        host.explorer._initialize_pending_browser()
                         navigate.assert_called_once_with(path)
                         self.assertIsNone(host.explorer._pending_path)
                         self.assertFalse(host.explorer.isHidden())
@@ -693,7 +699,7 @@ class NetworkBannerTests(unittest.TestCase):
         widget._do_refresh(refresh)
         refresh._navigate_url.assert_called_once_with('file:///C:/x')
         sync = types.SimpleNamespace(_nav_generation=5, _browser=Mock(), navigationFailed=Mock())
-        with tempfile.TemporaryDirectory() as directory, patch_all('_TORTOISE_OVERLAY_PATCHED', False):
+        with tempfile.TemporaryDirectory() as directory:
             missing = os.path.join(directory, 'missing')
             widget._navigate_sync(sync, missing)
         self.assertEqual(sync._nav_generation, 6)

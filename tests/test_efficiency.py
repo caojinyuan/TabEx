@@ -523,6 +523,34 @@ class MenuLifecycleTests(QtTests):
         other.set_refresh_active.assert_not_called()
         self.assertEqual(window._minimize_paused_tabs, [])
 
+class ShellSelectionBoundaryTests(QtTests):
+    def test_select_updates_focus_and_guards_only_after_shell_success(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        from tabexplorer.shellview import IExplorerBrowserWidget
+
+        explorer = IExplorerBrowserWidget()
+        explorer._browser = object()
+        self.addCleanup(explorer.deleteLater)
+        self.addCleanup(setattr, explorer, '_browser', None)
+        tab = types.SimpleNamespace(
+            explorer=explorer, activateWindow=Mock(), raise_=Mock(),
+            _arm_selection_guard=Mock(), start_path_sync_timer=Mock(),
+            _suppress_auto_refresh=True,
+        )
+        with patch('tabexplorer.explorer_tab.select_ieb_item_by_name', return_value=False), \
+                patch.object(explorer, 'setFocus') as focus:
+            self.assertFalse(FileExplorerTab._select_ieb_item_by_name(tab, 'item.txt'))
+            focus.assert_not_called()
+            tab._arm_selection_guard.assert_not_called()
+            self.assertTrue(tab._suppress_auto_refresh)
+        with patch('tabexplorer.explorer_tab.select_ieb_item_by_name', return_value=True), \
+                patch.object(explorer, 'setFocus') as focus:
+            self.assertTrue(FileExplorerTab._select_ieb_item_by_name(tab, 'item.txt'))
+            focus.assert_called_once_with(Qt.OtherFocusReason)
+            tab._arm_selection_guard.assert_called_once_with()
+            tab.start_path_sync_timer.assert_called_once_with(duration_ms=8000)
+            self.assertFalse(tab._suppress_auto_refresh)
+
 class ChunkedContentScanTests(unittest.TestCase):
     def test_chunks_keep_boundary_matches_and_utf16_alignment(self):
         import re as _re

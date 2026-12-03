@@ -31,9 +31,6 @@ def main():
     import time
     started_at = time.time()
 
-    # TortoiseOverlays IsMemberOf vtable patch is applied at module load time
-    # (see early init block near _patch_tortoise_overlays). No registry changes needed.
-
     validation = len(sys.argv) > 1 and sys.argv[1] == '--self-test'
     if validation and (not os.environ.get('TABEX_DATA_DIR')
                        or not os.path.isfile(get_app_data_path('.tabex-validation'))):
@@ -123,8 +120,6 @@ def main():
         from .runtime_validation import RuntimeValidation
         window._runtime_validation = RuntimeValidation(window, started_at)
     
-
-    # No HKCU cleanup needed – overlay fix is vtable-only (process-local).
 
     exit_code = app.exec_()
     coordinator.close()

@@ -34,6 +34,46 @@ class PerformanceContractTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.module = app
 
+    def test_shell_accelerator_preserves_message_and_releases_view(self):
+        import ctypes
+        import ctypes.wintypes
+        from tabexplorer.shell_operations import translate_ieb_accelerator
+
+        calls = []
+        result = [0]
+        translate_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)
+        release_type = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+
+        @translate_type
+        def translate(_this, pointer):
+            message = ctypes.cast(pointer, ctypes.POINTER(ctypes.wintypes.MSG)).contents
+            calls.append((message.hWnd, message.message, message.wParam,
+                          message.lParam, message.time, message.pt.x, message.pt.y))
+            return result[0]
+
+        @release_type
+        def release(_this):
+            calls.append('released')
+            return 0
+
+        vtable = (ctypes.c_void_p * 6)()
+        vtable[2] = ctypes.cast(release, ctypes.c_void_p).value
+        vtable[5] = ctypes.cast(translate, ctypes.c_void_p).value
+
+        class FakeView(ctypes.Structure):
+            _fields_ = [('vtable', ctypes.POINTER(ctypes.c_void_p))]
+
+        view = FakeView(ctypes.cast(vtable, ctypes.POINTER(ctypes.c_void_p)))
+        browser = types.SimpleNamespace(GetCurrentView=lambda _iid: ctypes.addressof(view))
+        message = types.SimpleNamespace(hwnd=123, message=0x100, wParam=67,
+                                        lParam=42, time=17, pt_x=31, pt_y=47)
+        self.assertTrue(translate_ieb_accelerator(browser, message))
+        self.assertEqual(calls, [(123, 0x100, 67, 42, 17, 31, 47), 'released'])
+        calls.clear()
+        result[0] = 1
+        self.assertFalse(translate_ieb_accelerator(browser, message))
+        self.assertEqual(calls[-1], 'released')
+
     def test_progress_notifications_are_throttled(self):
         """密集文件进度通知被节流，跨过时间间隔后允许下一次通知。
 
@@ -263,13 +303,277 @@ class PerformanceContractTests(unittest.TestCase):
         场景：模拟四个正在运行的定时器，将标签设置为不活跃。
         预期：四个定时器均被停止，不执行目录扫描。
         """
-        timer_names = ('dir_poll_timer', '_keepalive_sync_timer', '_path_sync_timer', '_path_sync_stop_timer')
+        timer_names = ('refresh_timer', 'dir_poll_timer', '_keepalive_sync_timer',
+                       '_path_sync_timer', '_path_sync_stop_timer')
         timers = {name: Mock(isActive=Mock(return_value=True)) for name in timer_names}
         tab = types.SimpleNamespace(current_path=r'C:\test', **timers)
         self.module.FileExplorerTab.set_refresh_active(tab, False)
         self.assertFalse(tab._refresh_active)
         for timer in timers.values():
             timer.stop.assert_called_once_with()
+
+    def test_inactive_tab_keeps_pending_refresh_without_calling_shell(self):
+        tab = types.SimpleNamespace(_refresh_active=False, _refresh_pending=True,
+                                    explorer=Mock())
+        self.module.FileExplorerTab.delayed_refresh(tab)
+        self.assertTrue(tab._refresh_pending)
+        tab.explorer.dynamicCall.assert_not_called()
+
+    def test_navigation_and_show_do_not_force_overlay_refresh(self):
+        from PyQt5.QtGui import QShowEvent
+        from PyQt5.QtTest import QTest
+        from tabexplorer import shellview
+        widget = shellview.IExplorerBrowserWidget()
+        widget._browser = object()
+        try:
+            with patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(widget, '_refresh_shell_view', return_value=True) as refresh, \
+                    patch.object(widget._git_overlay, 'schedule') as overlay, \
+                    patch.object(widget, '_sync_tree_colors'), \
+                    patch.object(widget, '_sync_browser_rect_if_stale'), \
+                    patch.object(widget, 'update_gray_tint'):
+                completed = Mock()
+                widget.NavigateComplete2.connect(completed)
+                widget._on_nav_complete(r'C:\work')
+                widget.showEvent(QShowEvent())
+                QTest.qWait(750)
+                completed.assert_called_once()
+                refresh.assert_not_called()
+                self.assertGreaterEqual(overlay.call_count, 1)
+                widget.dynamicCall('Refresh()')
+                refresh.assert_called_once_with()
+        finally:
+            widget._browser = None
+            widget.deleteLater()
+
+    def test_git_overlay_waits_for_idle_and_never_uses_full_refresh(self):
+        from tabexplorer import git_overlay, shellview
+        widget = shellview.IExplorerBrowserWidget()
+        widget._browser = object()
+        widget._location_url = 'file:///C:/work'
+        widget._nav_generation = 2
+        overlay = widget._git_overlay
+        path = widget._url_to_path(widget._location_url)
+        try:
+            with patch.object(git_overlay, '_PRELOADED', set()), \
+                    patch.object(git_overlay, '_installed', return_value=True), \
+                    patch.object(git_overlay, 'is_slow_path', return_value=False), \
+                    patch.object(git_overlay, '_system_idle', return_value=False) as idle, \
+                    patch.object(git_overlay, '_pool') as pool, \
+                    patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(widget, '_refresh_shell_view') as refresh, \
+                    patch.object(overlay, '_redraw', return_value=True) as redraw:
+                overlay.schedule(path)
+                overlay.timer.stop()
+                overlay._run_when_idle()
+                pool.assert_not_called()
+                redraw.assert_not_called()
+                idle.return_value = True
+                pool.return_value.tryStart.return_value = True
+                overlay._run_when_idle()
+                self.assertTrue(overlay.inflight)
+                pool.return_value.tryStart.assert_called_once()
+                overlay._done(path, 2, True, False)
+                overlay.timer.stop()
+                idle.return_value = False
+                overlay._run_when_idle()
+                redraw.assert_not_called()
+                idle.return_value = True
+                overlay._run_when_idle()
+                redraw.assert_called_once_with()
+                refresh.assert_not_called()
+                self.assertEqual(overlay.path, '')
+        finally:
+            overlay.cancel()
+            widget._browser = None
+            widget.deleteLater()
+
+    def test_git_overlay_cancels_stale_preload_and_retries_when_input_returns(self):
+        from tabexplorer import git_overlay, shellview
+        widget = shellview.IExplorerBrowserWidget()
+        widget._browser = object()
+        widget._location_url = 'file:///C:/work'
+        widget._nav_generation = 2
+        overlay = widget._git_overlay
+        path = widget._url_to_path(widget._location_url)
+        try:
+            with patch.object(git_overlay, '_PRELOADED', set()), \
+                    patch.object(git_overlay, '_installed', return_value=True), \
+                    patch.object(git_overlay, 'is_slow_path', return_value=False), \
+                    patch.object(git_overlay, '_system_idle', return_value=True), \
+                    patch.object(git_overlay, '_pool') as pool, \
+                    patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(overlay, '_redraw') as redraw:
+                pool.return_value.tryStart.return_value = True
+                overlay.schedule(path)
+                overlay.timer.stop()
+                overlay._run_when_idle()
+                overlay._done(path, 2, None, False)
+                self.assertTrue(overlay.timer.isActive())
+                self.assertFalse(overlay.ready)
+                overlay.timer.stop()
+                overlay._run_when_idle()
+                token = overlay.cancelled
+                overlay.cancel()
+                self.assertTrue(token.is_set())
+                overlay._done(path, 2, True, False)
+                redraw.assert_not_called()
+                self.assertFalse(git_overlay._PRELOADED)
+        finally:
+            overlay.cancel()
+            widget._browser = None
+            widget.deleteLater()
+
+    def test_git_overlay_worker_restores_background_priority(self):
+        from tabexplorer import git_overlay
+        import pythoncom
+        kernel = Mock()
+        kernel.GetCurrentThread.return_value = 1
+        kernel.SetThreadPriority.return_value = True
+        signals = Mock()
+        worker = git_overlay._Preload(r'C:\work', 3, threading.Event(), signals)
+        with patch.object(git_overlay, '_input_idle', return_value=True), \
+                patch.object(git_overlay.ctypes, 'WinDLL', return_value=kernel), \
+                patch.object(git_overlay, '_preload', return_value=True), \
+                patch.object(pythoncom, 'CoInitialize'), patch.object(pythoncom, 'CoUninitialize'):
+            worker.run()
+        self.assertEqual([call.args[1] for call in kernel.SetThreadPriority.call_args_list],
+                         [0x00010000, 0x00020000])
+        signals.done.emit.assert_called_once_with(r'C:\work', 3, True, False)
+
+    def test_git_overlay_real_thread_completes_and_requests_redraw(self):
+        from tabexplorer import git_overlay, shellview
+        widget = shellview.IExplorerBrowserWidget()
+        widget._browser = object()
+        widget._location_url = 'file:///C:/work'
+        widget._nav_generation = 2
+        overlay = widget._git_overlay
+        path = widget._url_to_path(widget._location_url)
+        try:
+            with patch.object(git_overlay, '_POOL', None), \
+                    patch.object(git_overlay, '_PRELOADED', set()), \
+                    patch.object(git_overlay, '_installed', return_value=True), \
+                    patch.object(git_overlay, 'is_slow_path', return_value=False), \
+                    patch.object(git_overlay, '_system_idle', return_value=True), \
+                    patch.object(git_overlay, '_input_idle', return_value=True), \
+                    patch.object(git_overlay, '_preload', return_value=True) as preload, \
+                    patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(overlay, '_redraw', return_value=True) as redraw:
+                overlay.schedule(path)
+                overlay.timer.stop()
+                overlay._run_when_idle()
+                self.assertTrue(git_overlay._POOL.waitForDone(5000))
+                self.app.processEvents()
+                preload.assert_called_once()
+                self.assertTrue(overlay.ready)
+                overlay.timer.stop()
+                overlay._run_when_idle()
+                redraw.assert_called_once_with()
+        finally:
+            overlay.cancel()
+            widget._browser = None
+            widget.deleteLater()
+
+    def test_git_overlay_requires_idle_input_and_low_cpu(self):
+        from tabexplorer import git_overlay
+        with patch.object(git_overlay, '_input_idle', return_value=False) as input_idle, \
+                patch.object(git_overlay, '_cpu_percent', side_effect=[None, 36, 35]) as cpu:
+            self.assertFalse(git_overlay._system_idle())
+            cpu.assert_not_called()
+            input_idle.return_value = True
+            self.assertFalse(git_overlay._system_idle())
+            self.assertFalse(git_overlay._system_idle())
+            self.assertTrue(git_overlay._system_idle())
+
+    def test_git_overlay_input_tick_wrap_and_future_timestamp_are_safe(self):
+        from tabexplorer import git_overlay
+        user, kernel = Mock(), Mock()
+        user.GetLastInputInfo.return_value = True
+        last_tick = [100]
+
+        def last_input(pointer):
+            pointer._obj.dwTime = last_tick[0]
+            return True
+
+        user.GetLastInputInfo.side_effect = last_input
+        with patch.object(git_overlay.ctypes, 'WinDLL', side_effect=[user, kernel] * 3):
+            kernel.GetTickCount.return_value = 10
+            self.assertFalse(git_overlay._input_idle())
+            last_tick[0] = 0xFFFFF000
+            kernel.GetTickCount.return_value = 2000
+            self.assertTrue(git_overlay._input_idle())
+            last_tick[0] = 100
+            kernel.GetTickCount.return_value = 1000
+            self.assertFalse(git_overlay._input_idle())
+
+    def test_git_overlay_stops_scanning_when_input_resumes(self):
+        from contextlib import nullcontext
+        from tabexplorer import git_overlay
+        shell, user = Mock(), Mock()
+        shell.SHGetFileInfoW.return_value = 1
+        entries = [types.SimpleNamespace(name='a.txt', path=r'C:\work\a.txt')]
+        with patch.object(git_overlay.ctypes, 'WinDLL', side_effect=[shell, user]), \
+                patch.object(git_overlay, '_input_idle', side_effect=[True, False]), \
+                patch.object(git_overlay.os, 'scandir', return_value=nullcontext(iter(entries))):
+            self.assertIsNone(git_overlay._preload(r'C:\work', threading.Event()))
+        shell.SHGetFileInfoW.assert_called_once()
+
+    def test_git_overlay_redraw_targets_shell_view_without_synchronous_update(self):
+        from tabexplorer import git_overlay, shellview
+        widget = shellview.IExplorerBrowserWidget()
+        user = Mock()
+        user.RedrawWindow.return_value = True
+
+        def find(_parent, callback, _arg):
+            callback(42, 0)
+            return 0
+
+        def name(_hwnd, buffer, _size):
+            buffer.value = 'SHELLDLL_DefView'
+            return len(buffer.value)
+
+        user.EnumChildWindows.side_effect = find
+        user.GetClassNameW.side_effect = name
+        try:
+            with patch.object(git_overlay.ctypes, 'WinDLL', return_value=user):
+                self.assertTrue(widget._git_overlay._redraw())
+            user.RedrawWindow.assert_called_once_with(42, None, None, 0x0081)
+        finally:
+            widget.deleteLater()
+
+    def test_first_native_navigation_waits_for_tab_to_stay_visible(self):
+        from PyQt5.QtGui import QShowEvent
+        from PyQt5.QtTest import QTest
+        from tabexplorer import shellview
+        widget = shellview.IExplorerBrowserWidget()
+        try:
+            def initialize():
+                widget._init_ok = True
+                return True
+
+            with patch.object(shellview, '_COMTYPES_AVAILABLE', True), \
+                    patch.object(shellview, '_path_is_slow_for_shell', return_value=False), \
+                    patch.object(widget, 'isVisible', return_value=True) as visible, \
+                    patch.object(widget, '_ensure_browser', side_effect=initialize) as ensure, \
+                    patch.object(widget, '_navigate_sync') as navigate, \
+                    patch.object(widget, '_sync_browser_rect_if_stale'), \
+                    patch.object(widget, 'update_gray_tint'):
+                widget._navigate(r'C:\first')
+                widget._navigate(r'C:\second')
+                ensure.assert_not_called()
+                self.assertEqual(widget._pending_path, r'C:\second')
+                self.assertTrue(widget._pending_nav_timer.isActive())
+                visible.return_value = False
+                QTest.qWait(300)
+                ensure.assert_not_called()
+                visible.return_value = True
+                widget.showEvent(QShowEvent())
+                QTest.qWait(300)
+                ensure.assert_called()
+                navigate.assert_called_once_with(r'C:\second')
+                self.assertIsNone(widget._pending_path)
+        finally:
+            widget.deleteLater()
 
     def test_stale_snapshot_never_refreshes_new_directory(self):
         """快速切换目录后，旧目录的后台结果不会刷新新目录。

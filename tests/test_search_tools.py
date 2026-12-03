@@ -56,8 +56,8 @@ class SnapshotTests(unittest.TestCase):
                 patch.object(explorer.os, 'scandir', side_effect=AssertionError('UI scandir')), \
                 patch.object(explorer.os, 'stat', side_effect=AssertionError('UI stat')):
             explorer.FileExplorerTab._update_dir_polling(host, host.current_path)
-            pool.return_value.start.assert_called_once()
-            runnable = pool.return_value.start.call_args.args[0]
+            pool.return_value.tryStart.assert_called_once()
+            runnable = pool.return_value.tryStart.call_args.args[0]
             self.assertEqual(runnable._generation, host._snapshot_generation)
         with patch.object(explorer, '_compute_dir_snapshot', return_value=(1, 2, 3, 4)) as compute:
             runnable.run()
@@ -74,14 +74,35 @@ class SnapshotTests(unittest.TestCase):
             for path in (r'C:\A', r'C:\B', r'C:\A'):
                 host.current_path = path
                 explorer.FileExplorerTab._update_dir_polling(host, path)
-            self.assertEqual(pool.return_value.start.call_count, 1)
+            self.assertEqual(pool.return_value.tryStart.call_count, 1)
             explorer.FileExplorerTab._on_dir_snapshot_ready(host, r'C:\A', (99,), 1)
             self.assertIsNone(host._last_dir_snapshot)
-            self.assertEqual(pool.return_value.start.call_count, 2)
-            self.assertEqual(pool.return_value.start.call_args.args[0]._generation, 3)
+            self.assertEqual(pool.return_value.tryStart.call_count, 2)
+            self.assertEqual(pool.return_value.tryStart.call_args.args[0]._generation, 3)
             explorer.FileExplorerTab._on_dir_snapshot_ready(host, r'C:\A', (3,), 3)
             self.assertEqual(host._last_dir_snapshot, (3,))
             host._request_refresh.assert_not_called()
+
+    def test_busy_pool_does_not_queue_snapshot(self):
+        host = self.host()
+        with patch.object(explorer, '_snapshot_thread_pool') as pool:
+            pool.return_value.tryStart.return_value = False
+            host._request_dir_snapshot(host.current_path)
+            self.assertFalse(host._snapshot_inflight)
+            pool.return_value.tryStart.assert_called_once()
+            pool.return_value.start.assert_not_called()
+            pool.return_value.tryStart.return_value = True
+            host._request_dir_snapshot(host.current_path)
+            self.assertTrue(host._snapshot_inflight)
+
+    def test_stale_snapshot_does_not_scan_an_inactive_tab(self):
+        host = self.host()
+        host._refresh_active = False
+        host._snapshot_pending = True
+        host._snapshot_generation = 2
+        host._request_dir_snapshot = Mock()
+        explorer.FileExplorerTab._on_dir_snapshot_ready(host, r'C:\old', (1,), 1)
+        host._request_dir_snapshot.assert_not_called()
 
     def test_slow_shell_and_cleanup_paths_do_not_schedule(self):
         for path in ('', 'shell:MyComputerFolder', r'\\server\share'):

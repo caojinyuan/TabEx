@@ -2,10 +2,10 @@
 
 import ctypes.wintypes
 import os
+import time
 
 from PyQt5.QtCore import (
-    pyqtSignal, QAbstractNativeEventFilter, QDir, QEvent, QObject, QPoint, QRect, QRunnable, Qt, QThread,
-    QThreadPool, QTimer,
+    pyqtSignal, QAbstractNativeEventFilter, QDir, QEvent, QObject, QPoint, QRect, Qt, QThread, QTimer,
 )
 from PyQt5.QtGui import QColor, QPainter
 from PyQt5.QtWidgets import QSizePolicy, QWidget
@@ -13,8 +13,10 @@ from PyQt5.QtWidgets import QSizePolicy, QWidget
 from . import theme as _theme
 from .i18n import tr
 from .debuglog import dbg_exc, debug_print
+from .git_overlay import GitOverlayCoordinator
 from .paths import is_slow_path
-from .system import HAS_PYWIN, _retain_thread_until_finished
+from .shell_operations import browse_ieb_pidl, refresh_ieb_shell_view, translate_ieb_accelerator
+from .system import _retain_thread_until_finished
 from .hotkeys import _hotkey_reserved_combos
 
 
@@ -72,8 +74,7 @@ class _PidlResolver(QThread):
 # ─────────────────────────────────────────────────────────────────────────────
 # IExplorerBrowser-based file view
 # Hosts the real Windows Explorer shell component (IExplorerBrowser COM) which
-# supports TortoiseGit overlay icons – unlike Shell.Explorer (IE/WebBrowser
-# ActiveX) which does not load shell icon-overlay extensions.
+# uses the native Shell view rather than the legacy WebBrowser ActiveX control.
 # ─────────────────────────────────────────────────────────────────────────────
 _COMTYPES_AVAILABLE = False
 try:
@@ -248,107 +249,6 @@ if _COMTYPES_AVAILABLE:
             return 0  # S_OK
 
 
-# ── TortoiseGit overlay fix ───────────────────────────────────────────────────
-# TortoiseOverlays.dll (registered in HKLM ShellIconOverlayIdentifiers) provides
-# GetOverlayInfo correctly (icon paths) but its IsMemberOf returns S_FALSE in
-# non-Explorer processes (process name check).
-#
-# Fix: Patch TortoiseOverlays' IsMemberOf vtable[3] in our process to delegate
-# to TortoiseGitStub's IsMemberOf (which works in any process).
-# TortoiseOverlays type stored at this+0x08 (0=Normal..8=Unversioned).
-# TortoiseGitStub type stored at this+0x28 (1=Normal..9=Unversioned).
-# ─────────────────────────────────────────────────────────────────────────────
-
-# TortoiseOverlays CLSIDs (from HKLM, shared vtable in TortoiseOverlays64.dll)
-_TORTOISE_OVERLAYS_CLSIDS = [
-    '{C5994560-53D9-4125-87C9-F193FC689CB2}',  # Normal (type=0)
-    '{C5994561-53D9-4125-87C9-F193FC689CB2}',  # Modified (type=1)
-    '{C5994562-53D9-4125-87C9-F193FC689CB2}',  # Conflict (type=2)
-    '{C5994563-53D9-4125-87C9-F193FC689CB2}',  # Locked (type=3)
-    '{C5994564-53D9-4125-87C9-F193FC689CB2}',  # ReadOnly (type=4)
-    '{C5994565-53D9-4125-87C9-F193FC689CB2}',  # Deleted (type=5)
-    '{C5994566-53D9-4125-87C9-F193FC689CB2}',  # Added (type=6)
-    '{C5994567-53D9-4125-87C9-F193FC689CB2}',  # Ignored (type=7)
-    '{C5994568-53D9-4125-87C9-F193FC689CB2}',  # Unversioned (type=8)
-]
-
-# TortoiseGitStub CLSIDs (IsMemberOf works in any process)
-_TORTOISE_OVERLAY_PATCHED = False
-
-
-def _patch_tortoise_overlays():
-    """Pre-load TortoiseGit overlay icons into the process system image list.
-
-    In non-explorer.exe processes, TortoiseOverlays' IsMemberOf returns S_FALSE,
-    but the shell's per-user overlay CACHE (populated by explorer.exe) still
-    provides correct overlay indices via IShellIconOverlay::GetOverlayIndex.
-
-    The issue is that the overlay ICONS are not loaded into our process's
-    system image list until something triggers them. We call SHGetFileInfo
-    with SHGFI_OVERLAYINDEX which forces the shell to lazily load the
-    overlay handler's icon (via GetOverlayInfo, which works in any process).
-
-    Once loaded, the shell view (DefView/ItemsView) can render overlays.
-    """
-    global _TORTOISE_OVERLAY_PATCHED
-    if _TORTOISE_OVERLAY_PATCHED:
-        return
-
-    try:
-        import ctypes
-        import ctypes.wintypes
-        import winreg
-
-        # Check TortoiseOverlays is installed
-        try:
-            winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                           rf'SOFTWARE\Classes\CLSID\{_TORTOISE_OVERLAYS_CLSIDS[0]}',
-                           0, winreg.KEY_READ).Close()
-        except OSError:
-            return  # TortoiseOverlays not installed
-
-        _TORTOISE_OVERLAY_PATCHED = True
-        print("[TortoiseGit] Overlay icon pre-load enabled "
-              "(will trigger on first navigation)")
-
-    except Exception as e:
-        print(f"[TortoiseGit] Overlay init error: {e}")
-
-
-# Cache of directories already preloaded (overlay icons persist in system image list)
-_OVERLAY_PRELOADED_DIRS = set()
-_OVERLAY_PRELOADED_DIRS_MAX = 2000
-
-
-class _SHFILEINFOW(ctypes.Structure):
-    _fields_ = [
-        ('hIcon', ctypes.wintypes.HICON),
-        ('iIcon', ctypes.c_int),
-        ('dwAttributes', ctypes.wintypes.DWORD),
-        ('szDisplayName', ctypes.c_wchar * 260),
-        ('szTypeName', ctypes.c_wchar * 80),
-    ]
-
-
-_SHFILEINFO_API = None
-
-
-def _shfileinfo_api():
-    """结构与函数原型只定义一次：在函数内定义 ctypes 结构并调用 POINTER() 会在全局指针
-    类型缓存中永久留下新类；独立的 WinDLL 也避免在后台线程改写共享 windll 的 argtypes。"""
-    global _SHFILEINFO_API
-    if _SHFILEINFO_API is None:
-        shell32 = ctypes.WinDLL('shell32')
-        get_info = shell32.SHGetFileInfoW
-        get_info.argtypes = [ctypes.c_wchar_p, ctypes.wintypes.DWORD,
-                             ctypes.POINTER(_SHFILEINFOW), ctypes.c_uint, ctypes.c_uint]
-        get_info.restype = ctypes.c_void_p
-        destroy_icon = ctypes.WinDLL('user32').DestroyIcon
-        destroy_icon.argtypes = [ctypes.wintypes.HICON]
-        _SHFILEINFO_API = (_SHFILEINFOW, get_info, destroy_icon)
-    return _SHFILEINFO_API
-
-
 def _file_url_to_path(url):
     """file: URL 转 Windows 路径，兼容 file:///C:/x、file://server/share、file:\\\\server\\share 等写法。"""
     from urllib.parse import unquote
@@ -396,8 +296,7 @@ def _explorer_location_to_path(location, location_name=None):
 
 
 def _path_is_slow_for_shell(path):
-    """模块级慢盘判断：UNC / OneDrive / 映射网络盘上同步 Shell 调用可能阻塞 UI 线程。
-    供 _preload_overlay_icons 早退使用（与 FileExplorerTab._is_slow_path 逻辑一致）。"""
+    """UNC / OneDrive / 映射网络盘上同步 Shell 调用可能阻塞 UI 线程。"""
     return is_slow_path(path)
 
 
@@ -426,123 +325,6 @@ def _shell_file_operation_window_open():
     return bool(found)
 
 
-def _preload_overlay_icons(directory_path):
-    """Force-load overlay icons into the system image list by calling
-    SHGetFileInfo(SHGFI_OVERLAYINDEX) on files in the given directory.
-
-    This triggers the shell to lazily load overlay icons from handlers
-    whose GetOverlayInfo works (TortoiseOverlays provides correct icons).
-    The overlay INDEX comes from the cross-process shell cache (populated
-    by explorer.exe), so TortoiseOverlays' IsMemberOf doesn't need to work.
-    """
-    # 慢盘（网络/OneDrive）上 SHGetFileInfo+scandir 是同步阻塞调用，导航前预加载会卡 UI；
-    # 跳过即可，overlay 仍由导航完成后 600ms 的 IShellView::Refresh() 兜底渲染。
-    if _path_is_slow_for_shell(directory_path):
-        return
-    try:
-        import ctypes
-        api = _shfileinfo_api()
-        _SHFILEINFOW, _SHGetFileInfoW, _DestroyIcon = api
-
-        # SHGFI_ICON=0x100, SHGFI_SMALLICON=0x1, SHGFI_OVERLAYINDEX=0x40
-        FLAGS = 0x100 | 0x1 | 0x40
-
-        loaded_overlays = set()
-
-        # Query the directory itself first
-        sfi = _SHFILEINFOW()
-        _SHGetFileInfoW(directory_path, 0, ctypes.byref(sfi),
-                        ctypes.sizeof(sfi), FLAGS)
-        if sfi.hIcon:
-            _DestroyIcon(sfi.hIcon)
-        ovl = (sfi.iIcon >> 24) & 0xFF
-        if ovl:
-            loaded_overlays.add(ovl)
-
-        # Query a few files to trigger overlay icon loading.
-        # Once a TortoiseGit overlay (index > 4) is found, we can stop -
-        # the overlay slot is process-global and applies to all files.
-        MAX_FILES = 3
-        count = 0
-        found_git_overlay = any(o > 4 for o in loaded_overlays)
-        try:
-            for entry in os.scandir(directory_path):
-                if found_git_overlay or count >= MAX_FILES:
-                    break
-                # Skip .exe/.msi/.dll - SHGetFileInfo can be very slow for these
-                if entry.name.lower().endswith(('.exe', '.msi', '.dll')):
-                    continue
-                sfi2 = _SHFILEINFOW()
-                _SHGetFileInfoW(entry.path, 0, ctypes.byref(sfi2),
-                                ctypes.sizeof(sfi2), FLAGS)
-                if sfi2.hIcon:
-                    _DestroyIcon(sfi2.hIcon)
-                ovl2 = (sfi2.iIcon >> 24) & 0xFF
-                if ovl2:
-                    loaded_overlays.add(ovl2)
-                    if ovl2 > 4:
-                        found_git_overlay = True
-                count += 1
-        except OSError:
-            pass
-
-        if loaded_overlays:
-            debug_print(f"[TortoiseGit] Pre-loaded overlay icons: "
-                        f"{sorted(loaded_overlays)} ({count} files scanned)")
-            # Mark directory as preloaded (overlay icons are process-global)
-            if len(_OVERLAY_PRELOADED_DIRS) >= _OVERLAY_PRELOADED_DIRS_MAX:
-                _OVERLAY_PRELOADED_DIRS.clear()  # 仅是跳过重复预加载的缓存，清空后最多多预加载一次
-            _OVERLAY_PRELOADED_DIRS.add(directory_path)
-
-    except Exception:
-        pass
-
-
-class _OverlayPreloadSignals(QObject):
-    """后台 overlay 图标预加载完成信号：done(path)。"""
-    done = pyqtSignal(str)
-
-
-class _OverlayPreloadRunnable(QRunnable):
-    """在 QThreadPool 后台线程执行 _preload_overlay_icons（含 SHGetFileInfo 扫描），
-    避免在 UI 线程做同步 Shell 调用造成切标签卡顿。完成后经信号回 UI 线程调用
-    IShellView::Refresh()（COM 必须在 UI/STA 线程）。工作线程自行 CoInitialize。"""
-    def __init__(self, path, signals):
-        super().__init__()
-        self._path = path
-        self._signals = signals
-
-    def run(self):
-        try:
-            import pythoncom
-            pythoncom.CoInitialize()
-        except Exception:
-            pass
-        try:
-            _preload_overlay_icons(self._path)
-        except Exception as e:
-            debug_print(f"[TortoiseGit] async overlay preload error: {e}")
-        finally:
-            try:
-                import pythoncom
-                pythoncom.CoUninitialize()
-            except Exception:
-                pass
-            try:
-                self._signals.done.emit(self._path)
-            except RuntimeError:
-                pass  # 信号对象已随标签销毁
-
-
-# ── Early overlay initialization ─────────────────────────────────────────────
-# Must run BEFORE IExplorerBrowser creates its shell view (which triggers SIOM).
-if _COMTYPES_AVAILABLE and HAS_PYWIN:
-    try:
-        _patch_tortoise_overlays()
-    except Exception as _e:
-        print(f"[TortoiseGit] Early init error: {_e}")
-
-
 # ── IExplorerBrowser 键盘消息过滤器 ──────────────────────────────────────────
 # Qt 的事件循环会把所有 WM_KEYDOWN/WM_KEYUP/WM_CHAR 消息转换成 QKeyEvent。
 # 但 IExplorerBrowser 的子窗口（SHELLDLL_DefView / SysListView32）是纯 Win32 控件，
@@ -565,8 +347,6 @@ class _IEBKeyboardFilter(QAbstractNativeEventFilter):
         self._ieb_widgets = {}   # HWND → IExplorerBrowserWidget 实例映射
         self._debug_first_key = True  # 首次键盘消息诊断
         self._debug_first_call = True  # 首次调用诊断
-        # IShellView COM IID
-        self._IID_IShellView = None  # 延迟初始化（需要 comtypes）
 
     def set_main_window(self, mw):
         self._main_window = mw
@@ -672,47 +452,8 @@ class _IEBKeyboardFilter(QAbstractNativeEventFilter):
             # 这是 Shell 控件处理 Ctrl+C/V/X, Delete, F2 等的正确 COM 方式
             widget = self._find_owner_widget(target_hwnd)
             if widget and getattr(widget, '_browser', None):
-                try:
-                    if self._IID_IShellView is None:
-                        from comtypes import GUID as _GUID
-                        self._IID_IShellView = _GUID("{000214E3-0000-0000-C000-000000000046}")
-
-                    # comtypes 的 ['out'] 参数自动返回，不需要手动传
-                    ppv_result = widget._browser.GetCurrentView(
-                        ctypes.byref(self._IID_IShellView))
-                    # ppv_result 是 c_void_p 或整数
-                    iface_ptr = int(ppv_result) if ppv_result else 0
-                    if iface_ptr:
-                        try:
-                            # COM 对象布局: 对象地址 → vtable 指针 → 函数指针数组
-                            # IShellView vtable: [QI(0), AddRef(1), Release(2),
-                            #   GetWindow(3), ContextSensitiveHelp(4), TranslateAccelerator(5)]
-                            _vp_size = ctypes.sizeof(ctypes.c_void_p)
-                            vtable_ptr = ctypes.c_void_p.from_address(iface_ptr).value
-                            fn_addr = ctypes.c_void_p.from_address(vtable_ptr + 5 * _vp_size).value
-                            # TranslateAccelerator(IShellView* this, MSG* pmsg) → HRESULT
-                            _TA = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)
-                            translate_accel = _TA(fn_addr)
-                            # 构造 wintypes.MSG（保证内存布局与 Windows 一致）
-                            native_msg = ctypes.wintypes.MSG()
-                            native_msg.hWnd = target_hwnd
-                            native_msg.message = msg.message
-                            native_msg.wParam = msg.wParam
-                            native_msg.lParam = msg.lParam
-                            native_msg.time = msg.time
-                            native_msg.pt.x = msg.pt_x
-                            native_msg.pt.y = msg.pt_y
-                            ta_hr = translate_accel(iface_ptr, ctypes.byref(native_msg))
-                            if ta_hr == 0:  # S_OK — Shell 已处理
-                                return True, 0
-                        finally:
-                            # Release IShellView
-                            release_addr = ctypes.c_void_p.from_address(
-                                vtable_ptr + 2 * _vp_size).value
-                            _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                            _REL(release_addr)(iface_ptr)
-                except Exception as e:
-                    debug_print(f"[IEB KeyFilter] TranslateAccelerator failed: {e}")
+                if translate_ieb_accelerator(widget._browser, msg):
+                    return True, 0
 
             # 回退：直接 Dispatch（处理 TranslateAccelerator 不支持的按键）
             ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
@@ -761,8 +502,7 @@ class _GrayTint(QWidget):
 class IExplorerBrowserWidget(QWidget):
     """
     Qt widget that hosts IExplorerBrowser – the real Windows Explorer shell
-    component. Supports TortoiseGit overlay icons, unlike the legacy
-    Shell.Explorer (IE/WebBrowser ActiveX) control.
+    component. Overlay icons depend on Windows Shell and installed extensions.
 
     Provides a drop-in subset of the QAxWidget API used by FileExplorerTab:
       dynamicCall('Navigate[2](...)', url)  – navigate to a URL or path
@@ -799,9 +539,10 @@ class IExplorerBrowserWidget(QWidget):
         self._nav_generation = 0
         self._nav_resolver   = None
         self._resolving_generation = None
-        # 后台 overlay 图标预加载：懒创建信号对象 + in-flight 去重标志
-        self._overlay_signals = None
-        self._overlay_preload_inflight = False
+        self._pending_nav_timer = QTimer(self)
+        self._pending_nav_timer.setSingleShot(True)
+        self._pending_nav_timer.timeout.connect(self._initialize_pending_browser)
+        self._git_overlay = GitOverlayCoordinator(self)
         # Force native HWND creation; IExplorerBrowser::Initialize needs a real HWND
         self.setAttribute(Qt.WA_NativeWindow, True)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -855,10 +596,16 @@ class IExplorerBrowserWidget(QWidget):
     def _navigate(self, path):
         if not _COMTYPES_AVAILABLE:
             return
+        if hasattr(self, '_git_overlay'):
+            self._git_overlay.cancel()
         self._nav_generation += 1
         self._resolving_generation = None
         if not self.isVisible():
             self._pending_path = path
+            return
+        if not self._init_ok:
+            self._pending_path = path
+            self._pending_nav_timer.start(200)
             return
         if not self._ensure_browser():
             self._pending_path = path
@@ -877,11 +624,6 @@ class IExplorerBrowserWidget(QWidget):
         self._nav_generation += 1
         self._resolving_generation = None
         try:
-            # Pre-load overlay icons BEFORE navigation so DefView has them
-            # when it first renders (skip if already cached for this dir)
-            if _TORTOISE_OVERLAY_PATCHED and path not in _OVERLAY_PRELOADED_DIRS:
-                _preload_overlay_icons(path)
-
             _spdn = ctypes.windll.shell32.SHParseDisplayName
             _spdn.restype  = ctypes.c_long   # HRESULT
             _spdn.argtypes = [
@@ -893,10 +635,12 @@ class IExplorerBrowserWidget(QWidget):
             ]
             pidl  = ctypes.c_void_p(0)
             sfgao = ctypes.c_ulong(0)
+            started = time.monotonic()
             hr    = _spdn(path, None, ctypes.byref(pidl), 0, ctypes.byref(sfgao))
+            debug_print(f"[Performance] SHParseDisplayName took {(time.monotonic() - started) * 1000:.0f}ms")
             if hr == 0 and pidl.value:
                 try:
-                    self._browser.BrowseToIDList(pidl, 0)  # 0 = SBSP_ABSOLUTE
+                    browse_ieb_pidl(self._browser, pidl)
                 finally:
                     ctypes.windll.ole32.CoTaskMemFree(pidl)
             else:
@@ -937,7 +681,7 @@ class IExplorerBrowserWidget(QWidget):
             if pidl_val and self._browser is not None:
                 pidl = ctypes.c_void_p(pidl_val)
                 try:
-                    self._browser.BrowseToIDList(pidl, 0)  # 0 = SBSP_ABSOLUTE
+                    browse_ieb_pidl(self._browser, pidl)
                 finally:
                     ctypes.windll.ole32.CoTaskMemFree(pidl)
                 # 浏览已发起；内容加载完成由 NavigateComplete2 通知宿主标签隐藏 loading
@@ -986,8 +730,6 @@ class IExplorerBrowserWidget(QWidget):
             hwnd = int(self.winId())
             if not hwnd:
                 return False
-            # TortoiseGit overlay icons are pre-loaded on navigation via
-            # _preload_overlay_icons(). No patching needed here.
             browser = comtypes.client.CreateObject(
                 _CLSID_ExplorerBrowser,
                 interface=_IExplorerBrowser,
@@ -1036,121 +778,16 @@ class IExplorerBrowserWidget(QWidget):
         url  = 'file:///' + norm.replace('\\', '/')
         self._location_url = url
         self.NavigateComplete2.emit(None, url)
+        self._git_overlay.schedule(norm)
         for delay in (150, 800, 2500):
             QTimer.singleShot(delay, self._sync_tree_colors)
-        # Force shell to re-evaluate icon overlays for this directory
-        # Skip if this navigation was triggered by our own Refresh()
-        if not getattr(self, '_overlay_refreshing', False):
-            self._notify_overlay_refresh(norm)
 
     def _on_nav_failed(self, path):
         """Shell 报告导航失败（如在已断开的共享中打开子文件夹）。"""
         self.navigationFailed.emit(os.path.normpath(path), 0)
 
-    def _notify_overlay_refresh(self, path):
-        """Refresh overlay rendering after navigation if needed."""
-        if not _TORTOISE_OVERLAY_PATCHED:
-            return
-        # Pre-nav preload already loaded icons; just refresh the view once
-        if not getattr(self, '_overlay_refresh_done', False):
-            self._overlay_refresh_done = True
-            QTimer.singleShot(600, self._do_first_overlay_refresh)
-
-    def _do_first_overlay_refresh(self):
-        """One-time refresh to ensure overlays render after first navigation."""
-        # Only refresh if this widget is currently visible on screen.
-        # Background tabs get refreshed in showEvent when they become active.
-        if not self.isVisible():
-            self._overlay_refresh_done = False  # allow showEvent to trigger it
-            return
-        if not getattr(self, '_overlay_refreshing', False):
-            self._overlay_refreshing = True
-            self._overlay_visible_refreshed = True
-            try:
-                self._refresh_shell_view()
-            finally:
-                QTimer.singleShot(500, self._clear_overlay_refreshing)
-
-    def _do_overlay_notify(self, path):
-        """后台预加载 overlay 图标，完成后回到 UI 线程刷新视图渲染图标。"""
-        if path in _OVERLAY_PRELOADED_DIRS:
-            # 已预加载过：无需再扫描，直接在 UI 线程刷新一次即可
-            self._overlay_refreshing = True
-            self._overlay_visible_refreshed = True
-            try:
-                self._refresh_shell_view()
-            finally:
-                QTimer.singleShot(500, self._clear_overlay_refreshing)
-            return
-        # 预加载（SHGetFileInfo 扫描）放到后台线程，避免在 UI 线程同步 Shell 调用卡顿；
-        # in-flight 去重，防止同一控件重复提交。
-        if getattr(self, '_overlay_preload_inflight', False):
-            return
-        try:
-            if not getattr(self, '_overlay_signals', None):
-                self._overlay_signals = _OverlayPreloadSignals(self)
-                self._overlay_signals.done.connect(self._on_overlay_preload_done)
-            self._overlay_preload_inflight = True
-            QThreadPool.globalInstance().start(_OverlayPreloadRunnable(path, self._overlay_signals))
-        except Exception as e:
-            self._overlay_preload_inflight = False
-            debug_print(f"[TortoiseGit] overlay notify error: {e}")
-
-    def _on_overlay_preload_done(self, _path):
-        """后台预加载完成（回到 UI 线程）：调用 IShellView::Refresh() 渲染 overlay。"""
-        self._overlay_preload_inflight = False
-        try:
-            self._overlay_refreshing = True
-            self._overlay_visible_refreshed = True
-            try:
-                self._refresh_shell_view()
-            finally:
-                QTimer.singleShot(500, self._clear_overlay_refreshing)
-        except Exception as e:
-            debug_print(f"[TortoiseGit] overlay refresh error: {e}")
-
-    def _clear_overlay_refreshing(self):
-        self._overlay_refreshing = False
-
     def _refresh_shell_view(self):
-        """Call IShellView::Refresh() to force the DefView to re-render items. Returns True on S_OK."""
-        if not self._browser:
-            return False
-        hr = None
-        try:
-            from comtypes import GUID as _GUID
-            iid_sv = _GUID("{000214E3-0000-0000-C000-000000000046}")
-            ppv_result = self._browser.GetCurrentView(ctypes.byref(iid_sv))
-            iface_ptr = int(ppv_result) if ppv_result else 0
-            if not iface_ptr:
-                return False
-            try:
-                # IShellView vtable layout (inherits IOleWindow):
-                # [QI(0), AddRef(1), Release(2), GetWindow(3),
-                #  ContextSensitiveHelp(4), TranslateAccelerator(5),
-                #  EnableModeless(6), UIActivate(7), Refresh(8), ...]
-                _vp_size = ctypes.sizeof(ctypes.c_void_p)
-                vtable_ptr = ctypes.c_void_p.from_address(iface_ptr).value
-                # Refresh is at vtable index 8
-                fn_addr = ctypes.c_void_p.from_address(
-                    vtable_ptr + 8 * _vp_size).value
-                # IShellView::Refresh(this) → HRESULT
-                _REFRESH = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
-                refresh_fn = _REFRESH(fn_addr)
-                hr = refresh_fn(iface_ptr)
-                debug_print(f"[TortoiseGit] IShellView::Refresh() → hr=0x{hr & 0xFFFFFFFF:08X}")
-            finally:
-                # Release the IShellView
-                _vp_size = ctypes.sizeof(ctypes.c_void_p)
-                vtable_ptr = ctypes.c_void_p.from_address(iface_ptr).value
-                release_addr = ctypes.c_void_p.from_address(
-                    vtable_ptr + 2 * _vp_size).value
-                _RELEASE = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                _RELEASE(release_addr)(iface_ptr)
-        except Exception as e:
-            debug_print(f"[TortoiseGit] _refresh_shell_view error: {e}")
-            return False
-        return hr == 0
+        return refresh_ieb_shell_view(self._browser)
 
     # ── 左侧目录树配色校正 ────────────────────────────────────────────────────
 
@@ -1239,6 +876,7 @@ class IExplorerBrowserWidget(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._git_overlay.cancel()
         self.update_gray_tint()
 
     # ── Qt event overrides ────────────────────────────────────────────────────
@@ -1249,21 +887,9 @@ class IExplorerBrowserWidget(QWidget):
         QTimer.singleShot(0, self._sync_browser_rect_if_stale)
         QTimer.singleShot(150, self._sync_browser_rect_if_stale)
         if self._pending_path:
-            QTimer.singleShot(0, self._initialize_pending_browser)
-        elif self._browser and _TORTOISE_OVERLAY_PATCHED:
-            # Tab became visible: ensure overlays are rendered
-            # Refresh is needed because IShellView::Refresh on hidden views is a no-op
-            url = getattr(self, '_location_url', '')
-            if url and url.startswith('file:'):
-                norm = self._url_to_path(url)
-                if norm:
-                    if norm not in _OVERLAY_PRELOADED_DIRS:
-                        # Not yet preloaded - do full preload + refresh
-                        QTimer.singleShot(300, lambda p=norm: self._do_overlay_notify(p))
-                    elif not getattr(self, '_overlay_visible_refreshed', False):
-                        # Already preloaded but never refreshed while visible
-                        self._overlay_visible_refreshed = True
-                        QTimer.singleShot(200, self._refresh_shell_view)
+            self._pending_nav_timer.start(200)
+        elif self._browser and self._location_url:
+            self._git_overlay.schedule(self._url_to_path(self._location_url))
 
     def _initialize_pending_browser(self):
         if not self.isVisible() or not self._pending_path:
@@ -1367,6 +993,8 @@ class IExplorerBrowserWidget(QWidget):
     # ── Cleanup ───────────────────────────────────────────────────────────────
 
     def cleanup(self):
+        self._pending_nav_timer.stop()
+        self._git_overlay.cancel()
         # 作废任何在途的后台 PIDL 解析，并断开信号，避免结果回调已销毁的 COM 浏览器
         self._nav_generation += 1
         resolver = getattr(self, '_nav_resolver', None)
@@ -1381,19 +1009,6 @@ class IExplorerBrowserWidget(QWidget):
             except Exception:
                 pass
             self._nav_resolver = None
-        # 断开后台 overlay 预加载信号，避免延迟到达的 QThreadPool 结果回调已销毁的控件
-        sig = getattr(self, '_overlay_signals', None)
-        if sig is not None:
-            try:
-                sig.done.disconnect()
-            except Exception:
-                pass
-            try:
-                sig.deleteLater()
-            except Exception:
-                pass
-            self._overlay_signals = None
-        self._overlay_preload_inflight = False
         if self._browser is None:
             return
         try:
@@ -1427,8 +1042,6 @@ class IExplorerBrowserWidget(QWidget):
             return False
         self.cleanup()
         self._pending_path = path
-        self._overlay_refresh_done = False
-        self._overlay_visible_refreshed = False
         return True
 
     def closeEvent(self, event):

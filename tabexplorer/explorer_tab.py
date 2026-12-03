@@ -32,6 +32,9 @@ from .search import _search_cache
 from .pathbar import SimplePathBar
 from .netstatus import NetworkErrorBanner
 from .shellview import _COMTYPES_AVAILABLE, IExplorerBrowserWidget
+from .shell_operations import (
+    get_ieb_selected_paths, get_ieb_selection_count, select_ieb_item_by_name, set_ieb_current_view_mode,
+)
 from .navigation import NavigationMixin
 
 if HAS_PYWIN:
@@ -216,6 +219,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
             if not (hasattr(self, '_path_sync_timer') and self._path_sync_timer and self._path_sync_timer.isActive()):
                 self._start_keepalive_sync()
         else:
+            if hasattr(self, 'refresh_timer') and self.refresh_timer and self.refresh_timer.isActive():
+                self.refresh_timer.stop()
             if hasattr(self, 'dir_poll_timer') and self.dir_poll_timer and self.dir_poll_timer.isActive():
                 self.dir_poll_timer.stop()
                 debug_print(f"[DirPoll] Suspended polling for background tab: {current_path}")
@@ -848,7 +853,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if _COMTYPES_AVAILABLE:
             try:
                 self.explorer = IExplorerBrowserWidget(self)
-                debug_print("[WindowsShellExplorer] Using IExplorerBrowser (TortoiseGit overlay supported)")
+                debug_print("[WindowsShellExplorer] Using IExplorerBrowser")
             except (OSError, RuntimeError) as error:
                 debug_print(f"[WindowsShellExplorer] IExplorerBrowserWidget failed: {error}")
         if not hasattr(self, 'explorer'):
@@ -1065,65 +1070,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
         return '{20d04fe0-3aea-1069-a2d8-08002b30309d}' in s
 
     def _set_ieb_current_view_mode(self, view_mode):
-        """通过 IFolderView::SetCurrentViewMode 设置 IExplorerBrowser 视图模式。
-
-        返回 True 表示已设置，'unchanged' 表示已是目标模式（未调用 Set），False 表示失败。"""
         try:
             if not isinstance(self.explorer, IExplorerBrowserWidget):
                 return False
-            if not getattr(self.explorer, '_browser', None):
-                return False
-
-            from comtypes import GUID as _GUID
-            iid_sv = _GUID("{000214E3-0000-0000-C000-000000000046}")
-            ppv_sv = self.explorer._browser.GetCurrentView(ctypes.byref(iid_sv))
-            sv_ptr = int(ppv_sv) if ppv_sv else 0
-            if not sv_ptr:
-                return False
-
-            _vp_size = ctypes.sizeof(ctypes.c_void_p)
-            try:
-                # QI(IShellView -> IFolderView)
-                iid_fv = _GUID("{CDE725B0-CCC9-4519-917E-325D72FAB4CE}")
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                qi_addr = ctypes.c_void_p.from_address(vtable_ptr).value
-                _QI = ctypes.WINFUNCTYPE(
-                    ctypes.c_long,
-                    ctypes.c_void_p,
-                    ctypes.POINTER(type(iid_fv)),
-                    ctypes.POINTER(ctypes.c_void_p),
-                )
-                qi_fn = _QI(qi_addr)
-
-                fv_ptr = ctypes.c_void_p(0)
-                hr_qi = qi_fn(sv_ptr, ctypes.byref(iid_fv), ctypes.byref(fv_ptr))
-                if hr_qi != 0 or not fv_ptr.value:
-                    return False
-
-                try:
-                    # IFolderView vtable: QI(0), AddRef(1), Release(2),
-                    # GetCurrentViewMode(3), SetCurrentViewMode(4)
-                    fv_vtbl = ctypes.c_void_p.from_address(fv_ptr.value).value
-                    get_mode_addr = ctypes.c_void_p.from_address(fv_vtbl + 3 * _vp_size).value
-                    _GET_VIEW_MODE = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                        ctypes.POINTER(ctypes.c_uint))
-                    current_mode = ctypes.c_uint(0)
-                    if (_GET_VIEW_MODE(get_mode_addr)(fv_ptr.value, ctypes.byref(current_mode)) == 0
-                            and current_mode.value == int(view_mode)):
-                        return 'unchanged'
-                    set_mode_addr = ctypes.c_void_p.from_address(fv_vtbl + 4 * _vp_size).value
-                    _SET_VIEW_MODE = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_uint)
-                    hr_set = _SET_VIEW_MODE(set_mode_addr)(fv_ptr.value, int(view_mode))
-                    return hr_set == 0
-                finally:
-                    rel_addr = ctypes.c_void_p.from_address(fv_vtbl + 2 * _vp_size).value
-                    _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                    _REL(rel_addr)(fv_ptr.value)
-            finally:
-                sv_vtbl = ctypes.c_void_p.from_address(sv_ptr).value
-                rel_addr = ctypes.c_void_p.from_address(sv_vtbl + 2 * _vp_size).value
-                _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                _REL(rel_addr)(sv_ptr)
+            return set_ieb_current_view_mode(getattr(self.explorer, '_browser', None), view_mode)
         except Exception as e:
             debug_print(f"[ViewMode] _set_ieb_current_view_mode error: {e}")
             return False
@@ -1458,299 +1408,38 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return None
 
     def _get_ieb_selection_count(self):
-        """通过 IFolderView COM 接口获取 IExplorerBrowser 的选中项数量。
-        先获取 IShellView（已验证可用），再 QueryInterface 获取 IFolderView。"""
         try:
-            from comtypes import GUID as _GUID
-            # 先获取 IShellView（已验证此路径可靠工作）
-            iid_sv = _GUID("{000214E3-0000-0000-C000-000000000046}")
-            ppv_sv = self.explorer._browser.GetCurrentView(ctypes.byref(iid_sv))
-            sv_ptr = int(ppv_sv) if ppv_sv else 0
-            if not sv_ptr:
-                return None
-            try:
-                _vp_size = ctypes.sizeof(ctypes.c_void_p)
-                # 通过 IShellView 的 QueryInterface 获取 IFolderView
-                iid_fv = _GUID("{CDE725B0-CCC9-4519-917E-325D72FAB4CE}")
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                qi_addr = ctypes.c_void_p.from_address(vtable_ptr).value  # QI at index 0
-                _QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                         ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
-                qi_fn = _QI(qi_addr)
-                fv_ptr = ctypes.c_void_p(0)
-                hr_qi = qi_fn(sv_ptr, ctypes.byref(iid_fv), ctypes.byref(fv_ptr))
-                if hr_qi != 0 or not fv_ptr.value:
-                    return None
-                try:
-                    # IFolderView vtable (inherits IUnknown directly):
-                    # QI(0), AddRef(1), Release(2), GetCurrentViewMode(3),
-                    # SetCurrentViewMode(4), GetFolder(5), Item(6), ItemCount(7)
-                    fv_vtable = ctypes.c_void_p.from_address(fv_ptr.value).value
-                    fn_addr = ctypes.c_void_p.from_address(fv_vtable + 7 * _vp_size).value
-                    _IC = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                             ctypes.c_uint, ctypes.POINTER(ctypes.c_int))
-                    item_count_fn = _IC(fn_addr)
-                    count = ctypes.c_int(0)
-                    hr = item_count_fn(fv_ptr.value, 0x1, ctypes.byref(count))  # SVGIO_SELECTION=1
-                    if hr == 0:
-                        return count.value
-                finally:
-                    # Release IFolderView
-                    fv_vtable = ctypes.c_void_p.from_address(fv_ptr.value).value
-                    rel_addr = ctypes.c_void_p.from_address(fv_vtable + 2 * _vp_size).value
-                    _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                    _REL(rel_addr)(fv_ptr.value)
-            finally:
-                # Release IShellView
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                rel_addr = ctypes.c_void_p.from_address(vtable_ptr + 2 * _vp_size).value
-                _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                _REL(rel_addr)(sv_ptr)
+            return get_ieb_selection_count(self.explorer._browser)
         except Exception as e:
             debug_print(f"[IEB] _get_ieb_selection_count failed: {e}")
-        return None
+            return None
 
     def _get_ieb_selected_paths(self):
-        """通过 IFolderView::Items(SVGIO_SELECTION) 获取 IExplorerBrowser 选中文件路径列表。"""
-        paths = []
         try:
-            from comtypes import GUID as _GUID
-            _vp_size = ctypes.sizeof(ctypes.c_void_p)
-            # 获取 IShellView
-            iid_sv = _GUID("{000214E3-0000-0000-C000-000000000046}")
-            ppv_sv = self.explorer._browser.GetCurrentView(ctypes.byref(iid_sv))
-            sv_ptr = int(ppv_sv) if ppv_sv else 0
-            if not sv_ptr:
-                return paths
-            try:
-                # QI for IFolderView
-                iid_fv = _GUID("{CDE725B0-CCC9-4519-917E-325D72FAB4CE}")
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                qi_addr = ctypes.c_void_p.from_address(vtable_ptr).value
-                _QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                         ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
-                qi_fn = _QI(qi_addr)
-                fv_ptr = ctypes.c_void_p(0)
-                hr_qi = qi_fn(sv_ptr, ctypes.byref(iid_fv), ctypes.byref(fv_ptr))
-                if hr_qi != 0 or not fv_ptr.value:
-                    return paths
-                try:
-                    fv_vtable = ctypes.c_void_p.from_address(fv_ptr.value).value
-                    # IFolderView::Items at vtable index 8
-                    # HRESULT Items(UINT uFlags, REFIID riid, void** ppv)
-                    iid_sia = _GUID("{B63EA76D-1F85-456F-A19C-48159EFA858B}")  # IShellItemArray
-                    fn_addr = ctypes.c_void_p.from_address(fv_vtable + 8 * _vp_size).value
-                    _ITEMS = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                ctypes.c_uint, ctypes.POINTER(_GUID),
-                                                ctypes.POINTER(ctypes.c_void_p))
-                    items_fn = _ITEMS(fn_addr)
-                    sia_ptr = ctypes.c_void_p(0)
-                    hr = items_fn(fv_ptr.value, 0x1, ctypes.byref(iid_sia), ctypes.byref(sia_ptr))
-                    if hr != 0 or not sia_ptr.value:
-                        return paths
-                    try:
-                        # IShellItemArray::GetCount at vtable index 7
-                        sia_vtable = ctypes.c_void_p.from_address(sia_ptr.value).value
-                        gc_addr = ctypes.c_void_p.from_address(sia_vtable + 7 * _vp_size).value
-                        _GC = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                  ctypes.POINTER(ctypes.c_uint))
-                        gc_fn = _GC(gc_addr)
-                        count = ctypes.c_uint(0)
-                        hr = gc_fn(sia_ptr.value, ctypes.byref(count))
-                        if hr != 0 or count.value == 0:
-                            return paths
-                        # IShellItemArray::GetItemAt at vtable index 8
-                        gia_addr = ctypes.c_void_p.from_address(sia_vtable + 8 * _vp_size).value
-                        _GIA = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                   ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
-                        gia_fn = _GIA(gia_addr)
-                        for i in range(count.value):
-                            si_ptr = ctypes.c_void_p(0)
-                            hr = gia_fn(sia_ptr.value, i, ctypes.byref(si_ptr))
-                            if hr != 0 or not si_ptr.value:
-                                continue
-                            try:
-                                # IShellItem::GetDisplayName at vtable index 5
-                                # SIGDN_FILESYSPATH = 0x80058000
-                                si_vtable = ctypes.c_void_p.from_address(si_ptr.value).value
-                                gdn_addr = ctypes.c_void_p.from_address(si_vtable + 5 * _vp_size).value
-                                _GDN = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                          ctypes.c_uint, ctypes.POINTER(ctypes.c_wchar_p))
-                                gdn_fn = _GDN(gdn_addr)
-                                name_ptr = ctypes.c_wchar_p()
-                                hr = gdn_fn(si_ptr.value, 0x80058000, ctypes.byref(name_ptr))
-                                if hr == 0 and name_ptr.value:
-                                    paths.append(name_ptr.value)
-                                    ctypes.windll.ole32.CoTaskMemFree(name_ptr)
-                            finally:
-                                # Release IShellItem
-                                si_vt = ctypes.c_void_p.from_address(si_ptr.value).value
-                                rel_addr = ctypes.c_void_p.from_address(si_vt + 2 * _vp_size).value
-                                _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                                _REL(rel_addr)(si_ptr.value)
-                    finally:
-                        # Release IShellItemArray
-                        sia_vt = ctypes.c_void_p.from_address(sia_ptr.value).value
-                        rel_addr = ctypes.c_void_p.from_address(sia_vt + 2 * _vp_size).value
-                        _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                        _REL(rel_addr)(sia_ptr.value)
-                finally:
-                    # Release IFolderView
-                    fv_vt = ctypes.c_void_p.from_address(fv_ptr.value).value
-                    rel_addr = ctypes.c_void_p.from_address(fv_vt + 2 * _vp_size).value
-                    _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                    _REL(rel_addr)(fv_ptr.value)
-            finally:
-                # Release IShellView
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                rel_addr = ctypes.c_void_p.from_address(vtable_ptr + 2 * _vp_size).value
-                _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                _REL(rel_addr)(sv_ptr)
+            return get_ieb_selected_paths(self.explorer._browser)
         except Exception as e:
             debug_print(f"[IEB] _get_ieb_selected_paths failed: {e}")
-        return paths
+            return []
 
     def _select_ieb_item_by_name(self, filename):
-        """通过 IFolderView 直接选中 IExplorerBrowser 当前视图中的项目。"""
+        """Select an item in the Shell view and update the tab's focus and guards."""
         try:
-            if not filename:
+            if not filename or not isinstance(self.explorer, IExplorerBrowserWidget):
                 return False
-            if not isinstance(self.explorer, IExplorerBrowserWidget) or not getattr(self.explorer, '_browser', None):
+            if not select_ieb_item_by_name(getattr(self.explorer, '_browser', None), filename):
                 return False
-
-            from comtypes import GUID as _GUID
-
-            _vp_size = ctypes.sizeof(ctypes.c_void_p)
-            iid_sv = _GUID("{000214E3-0000-0000-C000-000000000046}")
-            ppv_sv = self.explorer._browser.GetCurrentView(ctypes.byref(iid_sv))
-            sv_ptr = int(ppv_sv) if ppv_sv else 0
-            if not sv_ptr:
-                debug_print("[IEB Select] IShellView unavailable")
-                return False
-
-            def _release_interface(ptr_value):
-                if not ptr_value:
-                    return
-                vt = ctypes.c_void_p.from_address(ptr_value).value
-                rel_addr = ctypes.c_void_p.from_address(vt + 2 * _vp_size).value
-                _REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
-                _REL(rel_addr)(ptr_value)
-
-            def _get_display_name(si_ptr_value, sigdn):
-                si_vtable = ctypes.c_void_p.from_address(si_ptr_value).value
-                gdn_addr = ctypes.c_void_p.from_address(si_vtable + 5 * _vp_size).value
-                _GDN = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                          ctypes.c_uint, ctypes.POINTER(ctypes.c_wchar_p))
-                gdn_fn = _GDN(gdn_addr)
-                name_ptr = ctypes.c_wchar_p()
-                hr = gdn_fn(si_ptr_value, sigdn, ctypes.byref(name_ptr))
-                if hr == 0 and name_ptr.value:
-                    value = name_ptr.value
-                    ctypes.windll.ole32.CoTaskMemFree(name_ptr)
-                    return value
-                return None
-
-            try:
-                iid_fv = _GUID("{CDE725B0-CCC9-4519-917E-325D72FAB4CE}")
-                vtable_ptr = ctypes.c_void_p.from_address(sv_ptr).value
-                qi_addr = ctypes.c_void_p.from_address(vtable_ptr).value
-                _QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                         ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
-                qi_fn = _QI(qi_addr)
-                fv_ptr = ctypes.c_void_p(0)
-                hr_qi = qi_fn(sv_ptr, ctypes.byref(iid_fv), ctypes.byref(fv_ptr))
-                if hr_qi != 0 or not fv_ptr.value:
-                    debug_print(f"[IEB Select] QI IFolderView failed: hr=0x{hr_qi & 0xFFFFFFFF:08X}")
-                    return False
-
-                try:
-                    fv_vtable = ctypes.c_void_p.from_address(fv_ptr.value).value
-
-                    iid_sia = _GUID("{B63EA76D-1F85-456F-A19C-48159EFA858B}")
-                    items_addr = ctypes.c_void_p.from_address(fv_vtable + 8 * _vp_size).value
-                    _ITEMS = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                ctypes.c_uint, ctypes.POINTER(_GUID),
-                                                ctypes.POINTER(ctypes.c_void_p))
-                    items_fn = _ITEMS(items_addr)
-                    sia_ptr = ctypes.c_void_p(0)
-                    # SVGIO_ALLVIEW(0x2) | SVGIO_FLAG_VIEWORDER(0x80000000)：
-                    # 必须带 VIEWORDER，使枚举顺序与 IFolderView::SelectItem(iItem) 的
-                    # 视图索引一致；否则匹配到的索引会指向显示顺序中的另一个文件，
-                    # 表现为“定位到了但选中了错误的文件”。
-                    SVGIO_ALLVIEW_VIEWORDER = 0x2 | 0x80000000
-                    hr_items = items_fn(fv_ptr.value, SVGIO_ALLVIEW_VIEWORDER, ctypes.byref(iid_sia), ctypes.byref(sia_ptr))
-                    if hr_items != 0 or not sia_ptr.value:
-                        debug_print(f"[IEB Select] Items(SVGIO_ALLVIEW) failed: hr=0x{hr_items & 0xFFFFFFFF:08X}")
-                        return False
-
-                    try:
-                        sia_vtable = ctypes.c_void_p.from_address(sia_ptr.value).value
-                        gc_addr = ctypes.c_void_p.from_address(sia_vtable + 7 * _vp_size).value
-                        _GC = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                  ctypes.POINTER(ctypes.c_uint))
-                        gc_fn = _GC(gc_addr)
-                        count = ctypes.c_uint(0)
-                        hr_count = gc_fn(sia_ptr.value, ctypes.byref(count))
-                        if hr_count != 0 or count.value == 0:
-                            debug_print(f"[IEB Select] View items unavailable: hr=0x{hr_count & 0xFFFFFFFF:08X}, count={count.value}")
-                            return False
-
-                        gia_addr = ctypes.c_void_p.from_address(sia_vtable + 8 * _vp_size).value
-                        _GIA = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                   ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
-                        gia_fn = _GIA(gia_addr)
-
-                        target_index = -1
-                        filename_cf = filename.casefold()
-                        for i in range(count.value):
-                            si_ptr = ctypes.c_void_p(0)
-                            hr_item = gia_fn(sia_ptr.value, i, ctypes.byref(si_ptr))
-                            if hr_item != 0 or not si_ptr.value:
-                                continue
-                            try:
-                                item_name = _get_display_name(si_ptr.value, 0)
-                                if not item_name:
-                                    item_path = _get_display_name(si_ptr.value, 0x80058000)
-                                    item_name = os.path.basename(item_path) if item_path else None
-                                if item_name and item_name.casefold() == filename_cf:
-                                    target_index = i
-                                    break
-                            finally:
-                                _release_interface(si_ptr.value)
-
-                        if target_index < 0:
-                            debug_print(f"[IEB Select] Target not found in current view: {filename}")
-                            return False
-
-                        select_addr = ctypes.c_void_p.from_address(fv_vtable + 15 * _vp_size).value
-                        _SELECT = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
-                                                     ctypes.c_int, ctypes.c_uint)
-                        select_fn = _SELECT(select_addr)
-                        svsi_flags = 0x1 | 0x4 | 0x8 | 0x10
-                        hr_select = select_fn(fv_ptr.value, target_index, svsi_flags)
-                        if hr_select != 0:
-                            debug_print(f"[IEB Select] SelectItem failed: hr=0x{hr_select & 0xFFFFFFFF:08X}, index={target_index}")
-                            return False
-
-                        self.activateWindow()
-                        self.raise_()
-                        if hasattr(self, 'explorer') and self.explorer:
-                            self.explorer.setFocus(Qt.OtherFocusReason)
-
-                        debug_print(f"[IEB Select] Successfully selected item via IFolderView: {filename}")
-                        self._suppress_auto_refresh = False
-                        self._arm_selection_guard()
-                        self.start_path_sync_timer(duration_ms=8000)
-                        return True
-                    finally:
-                        _release_interface(sia_ptr.value)
-                finally:
-                    _release_interface(fv_ptr.value)
-            finally:
-                _release_interface(sv_ptr)
+            self.activateWindow()
+            self.raise_()
+            if hasattr(self, 'explorer') and self.explorer:
+                self.explorer.setFocus(Qt.OtherFocusReason)
+            debug_print(f"[IEB Select] Successfully selected item via IFolderView: {filename}")
+            self._suppress_auto_refresh = False
+            self._arm_selection_guard()
+            self.start_path_sync_timer(duration_ms=8000)
+            return True
         except Exception as e:
             debug_print(f"[IEB Select] Failed to select item '{filename}': {e}")
-        return False
+            return False
 
     # --- Windows native helpers for listview hit-testing ---
     def _find_syslistview_hwnd(self):
@@ -2883,6 +2572,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
     def delayed_refresh(self):
         """延迟刷新：避免频繁刷新。风暴期间跳过或进一步延后。"""
         import time
+        if not getattr(self, '_refresh_active', True):
+            debug_print("[AutoRefresh] Deferred while tab inactive")
+            return
         if getattr(self, '_suppress_auto_refresh', False):
             debug_print(f"[FileWatcher] Auto-refresh suppressed during navigation")
             return
@@ -2972,7 +2664,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
             runnable = _DirSnapshotRunnable(
                 path, self._snapshot_signals,
                 getattr(self, '_snapshot_generation', 0))
-            _snapshot_thread_pool().start(runnable)
+            if not _snapshot_thread_pool().tryStart(runnable):
+                self._snapshot_inflight = False
+                debug_print("[DirPoll] Snapshot pool busy; retry on next poll")
         except Exception as e:
             self._snapshot_inflight = False
             debug_print(f"[DirPoll] Failed to start snapshot worker: {e}")
@@ -2988,7 +2682,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if (snap_path != getattr(self, 'current_path', None)
                 or generation != getattr(self, '_snapshot_generation', 0)):
             path = getattr(self, 'current_path', '')
-            if pending and path and not path.startswith(('shell:', '::')) and not self._is_slow_path(path):
+            if (pending and getattr(self, '_refresh_active', True) and path
+                    and not path.startswith(('shell:', '::')) and not self._is_slow_path(path)):
                 self._request_dir_snapshot(path)
             return
         if current_snapshot is None:

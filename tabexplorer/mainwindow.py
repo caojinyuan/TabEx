@@ -2468,7 +2468,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
             # 同步 content_stack 的显示（拖拽期间也需要保持同步）
             if hasattr(self, 'content_stack') and index < self.content_stack.count():
                 self._tab_sync_retry_attempts = 0
+                started = time.monotonic()
                 self.content_stack.setCurrentIndex(index)
+                debug_print(f"[Performance] tab view switch took {(time.monotonic() - started) * 1000:.0f}ms")
                 debug_print(f"[TabSwitch] Set content_stack to index {index}")
             else:
                 attempts = int(getattr(self, '_tab_sync_retry_attempts', 0))
