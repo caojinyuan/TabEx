@@ -19,17 +19,27 @@ echo Close all TabEx windows and stop VS Code F5 sessions before building.
 echo Native validation briefly opens an isolated test window.
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\project_python.ps1" -Action Build
 if errorlevel 1 (
+    color 4F
     echo.
-    echo [ERROR] Build or validation failed. The previous release was not replaced.
-    echo Check artifacts\release-runtime.json when available.
+    echo ================================================================
+    echo  BUILD FAILED - the previous release was not replaced.
+    echo  Read the messages above; details: artifacts\release-runtime.json
+    echo ================================================================
     pause
+    color
     exit /b 1
 )
 
+color 2F
 echo.
-echo Validated output: TabExplorer\TabExplorer.exe  (folder, starts without unpacking)
-echo Distribution package: TabExplorer.zip  (extract it anywhere, run TabExplorer\TabExplorer.exe)
-echo Runtime report: artifacts\release-runtime.json
-echo Close the old application before starting this release.
+echo ================================================================
+echo  BUILD SUCCEEDED - tests, packaging and runtime validation passed.
+echo    TabExplorer.exe + _internal\  in this folder (starts without unpacking)
+echo    TabExplorer.zip               share this file; extract anywhere and run
+echo                                  TabExplorer\TabExplorer.exe
+echo    Runtime report: artifacts\release-runtime.json
+echo  Close the old application before starting this release.
+echo ================================================================
 pause
+color
 exit /b 0

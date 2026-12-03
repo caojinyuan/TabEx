@@ -190,14 +190,16 @@
 
 运行 [2_build_exe.bat](2_build_exe.bat)（或 `python tools\build_release.py`）。构建机需要安装 **Microsoft Visual C++ 2015–2022 Redistributable x64（14.42 或更新版本）**。打包会把新版 C++ 运行库同时放入程序目录和 Qt 目录，避免 Qt 自带旧库导致 ONNX Runtime DLL 初始化失败；缺失或版本过旧会明确中止。
 
-构建在项目根目录同时产出两样东西：
+构建在项目根目录（`2_build_exe.bat` 所在目录）直接放入：
 
-- `TabExplorer\`：文件夹，内含 `TabExplorer.exe` 和 `_internal\`，启动时**不再解压**，直接运行其中的 `TabExplorer.exe`。
-- `TabExplorer.zip`：同一个文件夹的压缩包，用于分享；对方解压一次，之后每次启动都和文件夹版一样轻。
+- `TabExplorer.exe` 和 `_internal\`：程序本体，启动时**不再解压**，双击 `TabExplorer.exe` 即可；两者必须放在一起。构建只替换这两项，不动目录里的 `config\`、`logs\`、源码等其他文件。
+- `TabExplorer.zip`：用于分享的压缩包，对方解压得到 `TabExplorer\` 文件夹（内含 `TabExplorer.exe` 和 `_internal\`），解压一次后每次启动都一样轻。
 
-只有单元测试、主窗口检查和**子进程实际中英文 OCR 识别**全部通过后，才替换 `TabExplorer\` 和 `TabExplorer.zip`。验收结果（含 `ocr` 字段）写入 `artifacts/release-runtime.json`；失败保留旧版本。替换时会保留旧文件夹里的 `config\` 和 `logs\`（程序把配置和日志放在 EXE 旁边），用户数据不会丢。发布版已携带运行库和模型，用户不需要安装 Python。
+构建结束时会输出醒目的结果：成功显示 `BUILD SUCCEEDED` 及产物位置，失败显示 `BUILD FAILED` 和失败的步骤（单元测试、打包、依赖安装或运行验收），并说明旧版本没有被替换；`2_build_exe.bat` 最后还会用绿色（成功）或红色（失败）窗口再提示一次。
 
-为什么不再默认生成单文件 EXE：单文件 EXE 每次启动都要先把约 340 MB 解压到临时目录（`%TEMP%\_MEIxxxxxx`，退出时删除），开机后首次启动会占用明显 CPU，杀毒软件也会扫描这些文件。在一台 12 个逻辑核心的机器上用同一份 30 标签配置实测，启动 30 秒内总 CPU 约 13.8 秒（单文件）对 3.9 秒（文件夹）；数值随机器和杀毒软件变化。启动完成后两者运行性能基本相同。需要单文件时运行 `python tools\build_release.py --onefile`，只生成 `TabExplorer.exe`（不含文件夹和 zip）。
+只有单元测试、主窗口检查和**子进程实际中英文 OCR 识别**全部通过后，才替换 `TabExplorer.exe`、`_internal\` 和 `TabExplorer.zip`。验收结果（含 `ocr` 字段）写入 `artifacts/release-runtime.json`；任何一步失败都保留旧版本，替换中途出错会还原。替换前请先退出正在运行的旧程序。发布版已携带运行库和模型，用户不需要安装 Python。
+
+为什么不再默认生成单文件 EXE：单文件 EXE 每次启动都要先把约 340 MB 解压到临时目录（`%TEMP%\_MEIxxxxxx`，退出时删除），开机后首次启动会占用明显 CPU，杀毒软件也会扫描这些文件。在一台 12 个逻辑核心的机器上用同一份 30 标签配置实测，启动 30 秒内总 CPU 约 13.8 秒（单文件）对 3.9 秒（文件夹）；数值随机器和杀毒软件变化。启动完成后两者运行性能基本相同。需要单文件时运行 `python tools\build_release.py --onefile`，只生成 `TabExplorer.exe`（不含 `_internal` 和 zip）。
 
 曾尝试让 EXE 内嵌压缩包、首次运行解压到固定目录并复用，但这种“内嵌包、写盘、再启动”的结构在测试机上被安全软件拦截并删除，已放弃；是否被拦取决于各机器的安全策略。
 

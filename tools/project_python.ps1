@@ -91,9 +91,9 @@ try {
                 Start-Process -FilePath (Join-Path $installation 'pythonw.exe') -WorkingDirectory $root -ArgumentList ('-OO "' + (Join-Path $root 'TabEx.py') + '"')
             }
             'Build' {
-                Write-Host 'Close all TabEx windows before building. Existing EXE is kept until validation passes.'
+                Write-Host 'Close all TabEx windows before building. The existing release is kept until validation passes.'
                 & $python -X utf8 (Join-Path $root 'tools\build_release.py')
-                if ($LASTEXITCODE -ne 0) { throw 'Build or runtime validation failed. The previous EXE was not replaced.' }
+                if ($LASTEXITCODE -ne 0) { throw 'Build or runtime validation failed. The previous release was not replaced.' }
             }
         }
     } finally {

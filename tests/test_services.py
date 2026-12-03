@@ -561,19 +561,24 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertEqual(bundled_binaries, [str(runtime) + ';.', str(runtime) + r';PyQt5\Qt5\bin'])
             self.assertEqual(executable.read_bytes(), b'new')
 
-    def test_default_build_produces_folder_and_zip_and_keeps_user_data(self):
-        """默认产出文件夹和 zip；验证通过才替换，保留用户 config/logs，替换失败则还原旧文件夹。"""
+    def test_default_build_places_exe_and_internal_in_output_and_makes_zip(self):
+        """默认把 EXE 和 _internal 直接放进输出目录并生成 zip；只替换这两项，不碰用户数据和其他文件。"""
         import zipfile
-        from tools.build_release import build, promote_directory
+        from tools.build_release import build, promote_files
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'tools').mkdir()
             for tool in ('es.exe', 'rg.exe'):
                 (root / 'tools' / tool).write_bytes(b'tool')
-            output = root / 'TabExplorer'
-            (output / 'config').mkdir(parents=True)
-            (output / 'config' / 'config.json').write_text('mine', encoding='utf-8')
-            (output / 'TabExplorer.exe').write_bytes(b'old')
+            output = root
+            (root / 'config').mkdir()
+            (root / 'config' / 'config.json').write_text('mine', encoding='utf-8')
+            (root / 'TabEx.py').write_text('source', encoding='utf-8')
+            (root / 'tabexplorer').mkdir()
+            (root / 'tabexplorer' / 'app.py').write_text('package', encoding='utf-8')
+            (root / 'TabExplorer.exe').write_bytes(b'old')
+            (root / '_internal').mkdir()
+            (root / '_internal' / 'old.dll').write_bytes(b'old library')
             commands = []
 
             def run(command, **keywords):
@@ -588,7 +593,7 @@ class BuildPipelineTests(unittest.TestCase):
 
             def verify(command, *arguments, **keywords):
                 checked.append(command)
-                self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'old')
+                self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'old')
                 self.assertFalse((root / 'TabExplorer.zip').exists())
                 return {'ok': True, 'frozen': True, 'ocr': {'ok': True}}
 
@@ -597,9 +602,13 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertIn('--onedir', commands[1])
             self.assertNotIn('--onefile', commands[1])
             self.assertTrue(checked[0][0].endswith(r'TabExplorer\TabExplorer.exe'))
-            self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'new')
-            self.assertEqual((output / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
-            self.assertFalse((root / 'TabExplorer.previous').exists())
+            self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'new')
+            self.assertEqual((root / '_internal' / 'library.dll').read_bytes(), b'library')
+            self.assertFalse((root / '_internal' / 'old.dll').exists())
+            self.assertEqual((root / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+            self.assertEqual((root / 'TabEx.py').read_text(encoding='utf-8'), 'source')
+            self.assertEqual((root / 'tabexplorer' / 'app.py').read_text(encoding='utf-8'), 'package')
+            self.assertEqual([path.name for path in root.glob('.tabex-build-*')], [])
             with zipfile.ZipFile(root / 'TabExplorer.zip') as package:
                 self.assertEqual(sorted(package.namelist()),
                                  ['TabExplorer/TabExplorer.exe', 'TabExplorer/_internal/',
@@ -607,20 +616,51 @@ class BuildPipelineTests(unittest.TestCase):
                 self.assertEqual(package.read('TabExplorer/TabExplorer.exe'), b'new')
 
             candidate = root / 'candidate'
-            candidate.mkdir()
+            (candidate / '_internal').mkdir(parents=True)
             (candidate / 'TabExplorer.exe').write_bytes(b'broken')
+            (candidate / '_internal' / 'broken.dll').write_bytes(b'broken')
             replace = os.replace
+            installs = []
 
             def failing_replace(source, destination):
-                if Path(source) == candidate:
-                    raise PermissionError('in use')
+                if Path(source).parent == candidate:
+                    installs.append(source)
+                    if len(installs) == 2:
+                        raise PermissionError('in use')
                 return replace(source, destination)
 
             with patch('os.replace', side_effect=failing_replace):
                 with self.assertRaises(PermissionError):
-                    promote_directory(candidate, output)
-            self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'new')
-            self.assertEqual((output / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+                    promote_files(candidate, root, root / 'backup')
+            self.assertEqual(len(installs), 2)
+            self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'new')
+            self.assertEqual((root / '_internal' / 'library.dll').read_bytes(), b'library')
+            self.assertFalse((root / '_internal' / 'broken.dll').exists())
+            self.assertEqual((root / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+
+    def test_build_reports_clear_success_and_failure(self):
+        """构建结束时输出醒目的成功/失败横幅；失败返回非零并说明旧版本未被替换。"""
+        import contextlib
+        import io
+        from tools import build_release
+        failure = subprocess.CalledProcessError(1, [sys.executable, '-m', 'unittest', 'discover'])
+        for error, expected in ((failure, 'unit tests failed'), (RuntimeError('OCR validation'), 'OCR validation')):
+            with self.subTest(error=error), patch.object(build_release, 'build', side_effect=error), \
+                    patch.object(sys, 'argv', ['build_release.py']):
+                buffer = io.StringIO()
+                with contextlib.redirect_stdout(buffer):
+                    self.assertEqual(build_release.main(), 1)
+                self.assertIn('BUILD FAILED', buffer.getvalue())
+                self.assertIn(expected, buffer.getvalue())
+                self.assertIn('previous release was not replaced', buffer.getvalue())
+        with patch.object(build_release, 'build', return_value=Path('out')), \
+                patch.object(sys, 'argv', ['build_release.py']):
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                self.assertEqual(build_release.main(), 0)
+            self.assertIn('BUILD SUCCEEDED', buffer.getvalue())
+            self.assertIn('TabExplorer.zip', buffer.getvalue())
+
     def test_missing_or_failed_packaged_ocr_never_promotes_executable(self):
         from tools.build_release import build
         for result in ({'ok': True, 'frozen': True},

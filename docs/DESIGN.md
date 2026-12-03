@@ -67,7 +67,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 ## 🆕 最近更新
 
 - **标签分组**：未命名分组在组首显示可点击的箭头，避免与相邻分组混淆。
-- **打包**：默认产出 `TabExplorer\` 文件夹和 `TabExplorer.zip`，启动时不再解压；`--onefile` 仍可生成单文件 EXE。
+- **打包**：默认把 `TabExplorer.exe` 和 `_internal\` 直接放进项目根目录并生成 `TabExplorer.zip`，启动时不再解压，结束时输出明确的成功/失败提示；`--onefile` 仍可生成单文件 EXE。
 
 ### v4.28 (2026-12-02)
 - **标签分组**：修复展开标签组后分组名称消失、无法继续点击的问题；回归测试覆盖反复折叠/展开及多个分组重命名。
@@ -653,18 +653,20 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 
 无需预装 Python，也无需提前删除旧输出。脚本自动准备项目本地 Python 3.13.13，再安装 [requirements-build.txt](../requirements/requirements-build.txt) 中的构建依赖，执行回归测试，在临时目录打包，并启动使用隔离数据的程序进行原生冒烟验证。全部通过才替换旧版本；程序占用目标文件导致替换失败时旧版本仍保留。替换前请退出旧程序。
 
-默认在项目根目录同时产出：
+默认直接在项目根目录（`2_build_exe.bat` 所在目录）放入：
 
-- `TabExplorer\`：文件夹（`TabExplorer.exe` + `_internal\`），启动时不再解压；替换时保留旧文件夹里的 `config\`、`logs\` 等用户数据。
-- `TabExplorer.zip`：同一文件夹的压缩包（内含顶层 `TabExplorer\` 目录），用于分享，对方解压一次即可。
+- `TabExplorer.exe` 和 `_internal\`：程序本体，启动时不再解压；构建只替换这两项，不动 `config\`、`logs\`、源码等其他文件。**不要把输出建成名为 `TabExplorer` 的子目录**：它在 Windows 上与源码包 `tabexplorer\` 同名（不区分大小写），会把源码包当旧输出替换掉，并把目录名改成大写而导致 Python 找不到包；这正是改为平铺的原因之一。
+- `TabExplorer.zip`：压缩包（内含顶层 `TabExplorer\` 目录），用于分享，对方解压一次即可。
+
+构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`（含失败步骤，并说明旧版本未被替换）；`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
 
 PyInstaller 单文件 EXE 每次启动都会把约 340 MB 解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，启动 CPU 明显更高（同一份 30 标签配置实测 30 秒内约 13.8 CPU 秒对 3.9 CPU 秒，随机器和杀毒软件而变），因此不再是默认产物；需要时用 `--onefile`（只生成 `TabExplorer.exe`）。曾尝试 EXE 内嵌压缩包、首次运行解压到固定目录并复用，该“内嵌包、写盘、再启动”结构在测试机上被安全软件拦截并删除，已放弃。
 
 独立输出验证版，不替换现有程序：
 ```powershell
-.\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts\TabExplorer
+.\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts
 ```
-生成 `artifacts\TabExplorer\` 和 `artifacts\TabExplorer.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabExplorer-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
+生成 `artifacts\TabExplorer.exe`、`artifacts\_internal\` 和 `artifacts\TabExplorer.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabExplorer-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
 
 ### 原生与性能验收
 ```powershell
