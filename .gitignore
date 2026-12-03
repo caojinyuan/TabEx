@@ -5,6 +5,9 @@ __pycache__/
 
 # build files
 TabExplorer.exe
+/TabExplorer/
+/TabExplorer.zip
+/TabExplorer.previous/
 artifacts/
 .tabex-build-*/
 

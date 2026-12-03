@@ -97,7 +97,7 @@
 <details>
 <summary>标签分组：F4 添加颜色分组，点击色块折叠或展开</summary>
 
-`F4` 将当前标签及左侧连续未分组标签组成一组；点击分组名称，以约 500ms 的平滑动画折叠或展开，折叠只收起标签，不关闭目录。
+`F4` 将当前标签及左侧连续未分组标签组成一组；未命名分组在组首显示箭头标记，与相邻分组区分。点击组首标记或名称，以约 500ms 的平滑动画折叠或展开，折叠只收起标签，不关闭目录。
 
 ![标签分组演示](docs/demos/groups.gif)
 
@@ -175,8 +175,8 @@
 
 ### 运行发布版（推荐）
 
-1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载 `TabExplorer.exe`。
-2. 放到便于长期使用、可写入配置和日志的目录，双击运行，无需安装 Python。
+1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载 `TabExplorer.zip`（旧版本发布的是单文件 `TabExplorer.exe`，仍可直接运行）。
+2. 解压到便于长期使用、可写入配置和日志的目录，双击其中的 `TabExplorer\TabExplorer.exe`，无需安装 Python。整个 `TabExplorer` 文件夹要放在一起，不能只拿走那个 EXE。
 
 ### 从源码运行
 
@@ -188,11 +188,18 @@
 
 ### 打包 EXE
 
-运行 [2_build_exe.bat](2_build_exe.bat)。构建机需要安装 **Microsoft Visual C++ 2015–2022 Redistributable x64（14.42 或更新版本）**。打包会把新版 C++ 运行库同时放入 EXE 根目录和 Qt 目录，避免 Qt 自带旧库导致 ONNX Runtime DLL 初始化失败；缺失或版本过旧会明确中止。
+运行 [2_build_exe.bat](2_build_exe.bat)（或 `python tools\build_release.py`）。构建机需要安装 **Microsoft Visual C++ 2015–2022 Redistributable x64（14.42 或更新版本）**。打包会把新版 C++ 运行库同时放入程序目录和 Qt 目录，避免 Qt 自带旧库导致 ONNX Runtime DLL 初始化失败；缺失或版本过旧会明确中止。
 
-只有单元测试、EXE 主窗口检查和 **EXE 子进程实际中英文 OCR 识别**全部通过后，才替换 `TabExplorer.exe`。验收结果（含 `ocr` 字段）写入 `artifacts/release-runtime.json`；失败保留旧 EXE。发布的 EXE 已携带运行库和模型，用户不需要安装 Python。
+构建在项目根目录同时产出两样东西：
 
-单文件 EXE 每次启动都要先把约 160 MB 解压到临时目录，开机后首次启动会占用明显 CPU，杀毒软件也会扫描这些文件。需要更轻的启动时运行 `python tools\build_release.py --onedir`，生成并验收 `TabExplorer-onedir\` 文件夹（运行其中的 `TabExplorer.exe`，不再解压）。程序数据仍放在 EXE 所在目录，换用文件夹版时请把原来的 `config` 目录复制进去。在一台 12 个逻辑核心的机器上用同一份 30 标签配置实测，启动 30 秒内总 CPU 约 13.8 秒（单文件）对 3.9 秒（文件夹）；数值随机器和杀毒软件变化。
+- `TabExplorer\`：文件夹，内含 `TabExplorer.exe` 和 `_internal\`，启动时**不再解压**，直接运行其中的 `TabExplorer.exe`。
+- `TabExplorer.zip`：同一个文件夹的压缩包，用于分享；对方解压一次，之后每次启动都和文件夹版一样轻。
+
+只有单元测试、主窗口检查和**子进程实际中英文 OCR 识别**全部通过后，才替换 `TabExplorer\` 和 `TabExplorer.zip`。验收结果（含 `ocr` 字段）写入 `artifacts/release-runtime.json`；失败保留旧版本。替换时会保留旧文件夹里的 `config\` 和 `logs\`（程序把配置和日志放在 EXE 旁边），用户数据不会丢。发布版已携带运行库和模型，用户不需要安装 Python。
+
+为什么不再默认生成单文件 EXE：单文件 EXE 每次启动都要先把约 340 MB 解压到临时目录（`%TEMP%\_MEIxxxxxx`，退出时删除），开机后首次启动会占用明显 CPU，杀毒软件也会扫描这些文件。在一台 12 个逻辑核心的机器上用同一份 30 标签配置实测，启动 30 秒内总 CPU 约 13.8 秒（单文件）对 3.9 秒（文件夹）；数值随机器和杀毒软件变化。启动完成后两者运行性能基本相同。需要单文件时运行 `python tools\build_release.py --onefile`，只生成 `TabExplorer.exe`（不含文件夹和 zip）。
+
+曾尝试让 EXE 内嵌压缩包、首次运行解压到固定目录并复用，但这种“内嵌包、写盘、再启动”的结构在测试机上被安全软件拦截并删除，已放弃；是否被拦取决于各机器的安全策略。
 
 ### 第一次打开后
 

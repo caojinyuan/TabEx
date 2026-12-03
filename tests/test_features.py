@@ -203,6 +203,41 @@ class TabFeatureTests(unittest.TestCase):
         self.assertFalse(any(tab.tab_group_collapsed for tab in tabs))
         self.assertEqual(app.tab_group_runs(tabs), [(0, 2, '#64B5F6')])
 
+    def test_f4_unnamed_group_has_own_clickable_marker_next_to_named_group(self):
+        palette = app.MainWindow._group_palette(None)
+        tabs = [self.make_tab(str(i), color=color, name='Existing')
+                for i, color in enumerate(palette[:8])]
+        tabs += [self.make_tab('previous', color=palette[2], name='Previous'),
+                 self.make_tab('new1'), self.make_tab('new2'), self.make_tab('remaining')]
+        host = self.host(tabs)
+        for name in ('get_active_group_tabwidget', 'insert_tab_group_marker',
+                     '_pick_next_tab_group_color', '_group_palette'):
+            setattr(host, name, getattr(app.MainWindow, name).__get__(host))
+        host._get_split_pane = lambda: None
+        host.save_pinned_tabs = Mock()
+        host.resize(1600, 100)
+        host.tab_widget.resize(1600, 80)
+        host.show()
+        self.addCleanup(host.close)
+        host.tab_widget.setCurrentIndex(10)
+        with patch_all('show_toast'):
+            self.assertTrue(host.insert_tab_group_marker())
+        self.app.processEvents()
+        self.assertEqual(tabs[8].bookmark_group_color, palette[2])
+        self.assertEqual([tab.bookmark_group_color for tab in tabs[9:]], [palette[8], palette[8], ''])
+        bar = host.tab_widget.tabBar()
+        chip = bar.tabButton(9, bar.LeftSide)
+        self.assertIsNotNone(chip)
+        self.assertTrue(chip.isVisible())
+        QTest.mouseClick(chip, Qt.LeftButton)
+        bar._group_animation.setCurrentTime(500)
+        self.assertTrue(tabs[9].tab_group_collapsed)
+        self.assertFalse(tabs[8].tab_group_collapsed)
+        QTest.mouseClick(chip, Qt.LeftButton)
+        bar._group_animation.setCurrentTime(500)
+        self.assertFalse(tabs[9].tab_group_collapsed)
+        self.assertTrue(chip.isVisible())
+
     def animated_host(self):
         tabs = [self.make_tab('A', color='#64B5F6', name='Work'),
                 self.make_tab('B', color='#64B5F6'), self.make_tab('C')]

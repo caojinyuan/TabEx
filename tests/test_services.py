@@ -511,7 +511,7 @@ class BuildPipelineTests(unittest.TestCase):
                     if failure == 'replace':
                         stack.enter_context(patch('os.replace', side_effect=PermissionError('in use')))
                     with self.assertRaises((RuntimeError, OSError, subprocess.CalledProcessError)):
-                        build(root, install=False, run=run, verify=verify)
+                        build(root, install=False, run=run, verify=verify, onefile=True)
                 self.assertEqual(executable.read_bytes(), b'old working executable')
                 self.assertEqual(list(root.glob('.tabex-build-*')), [])
 
@@ -541,7 +541,7 @@ class BuildPipelineTests(unittest.TestCase):
             runtime = root / 'msvcp140.dll'
             with patch('tools.build_release.collect_msvc_runtime',
                        return_value=[(runtime, '.'), (runtime, r'PyQt5\Qt5\bin')]):
-                self.assertEqual(build(root, install=False, run=run, verify=verify), executable)
+                self.assertEqual(build(root, install=False, run=run, verify=verify, onefile=True), executable)
             self.assertIn('unittest', commands[0])
             command = commands[1]
             self.assertEqual(command[command.index('--collect-data') + 1], 'rapidocr')
@@ -561,16 +561,18 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertEqual(bundled_binaries, [str(runtime) + ';.', str(runtime) + r';PyQt5\Qt5\bin'])
             self.assertEqual(executable.read_bytes(), b'new')
 
-    def test_onedir_build_promotes_validated_folder_and_restores_on_failure(self):
-        """文件夹版启动时不解压；验证通过才替换，替换失败则还原旧文件夹。"""
+    def test_default_build_produces_folder_and_zip_and_keeps_user_data(self):
+        """默认产出文件夹和 zip；验证通过才替换，保留用户 config/logs，替换失败则还原旧文件夹。"""
+        import zipfile
         from tools.build_release import build, promote_directory
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'tools').mkdir()
             for tool in ('es.exe', 'rg.exe'):
                 (root / 'tools' / tool).write_bytes(b'tool')
-            output = root / 'TabExplorer-onedir'
-            output.mkdir()
+            output = root / 'TabExplorer'
+            (output / 'config').mkdir(parents=True)
+            (output / 'config' / 'config.json').write_text('mine', encoding='utf-8')
             (output / 'TabExplorer.exe').write_bytes(b'old')
             commands = []
 
@@ -578,31 +580,47 @@ class BuildPipelineTests(unittest.TestCase):
                 commands.append(command)
                 if 'PyInstaller' in command:
                     destination = Path(command[command.index('--distpath') + 1]) / 'TabExplorer'
-                    destination.mkdir(parents=True)
+                    (destination / '_internal').mkdir(parents=True)
                     (destination / 'TabExplorer.exe').write_bytes(b'new')
+                    (destination / '_internal' / 'library.dll').write_bytes(b'library')
 
             checked = []
 
             def verify(command, *arguments, **keywords):
                 checked.append(command)
                 self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'old')
+                self.assertFalse((root / 'TabExplorer.zip').exists())
                 return {'ok': True, 'frozen': True, 'ocr': {'ok': True}}
 
             with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
-                self.assertEqual(build(root, install=False, run=run, verify=verify, onedir=True), output)
+                self.assertEqual(build(root, install=False, run=run, verify=verify), output)
             self.assertIn('--onedir', commands[1])
             self.assertNotIn('--onefile', commands[1])
             self.assertTrue(checked[0][0].endswith(r'TabExplorer\TabExplorer.exe'))
             self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'new')
-            self.assertFalse((root / 'TabExplorer-onedir.previous').exists())
+            self.assertEqual((output / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+            self.assertFalse((root / 'TabExplorer.previous').exists())
+            with zipfile.ZipFile(root / 'TabExplorer.zip') as package:
+                self.assertEqual(sorted(package.namelist()),
+                                 ['TabExplorer/TabExplorer.exe', 'TabExplorer/_internal/',
+                                  'TabExplorer/_internal/library.dll'])
+                self.assertEqual(package.read('TabExplorer/TabExplorer.exe'), b'new')
 
             candidate = root / 'candidate'
             candidate.mkdir()
             (candidate / 'TabExplorer.exe').write_bytes(b'broken')
-            with patch('os.replace', side_effect=[None, PermissionError('in use'), None]):
+            replace = os.replace
+
+            def failing_replace(source, destination):
+                if Path(source) == candidate:
+                    raise PermissionError('in use')
+                return replace(source, destination)
+
+            with patch('os.replace', side_effect=failing_replace):
                 with self.assertRaises(PermissionError):
                     promote_directory(candidate, output)
-
+            self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'new')
+            self.assertEqual((output / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
     def test_missing_or_failed_packaged_ocr_never_promotes_executable(self):
         from tools.build_release import build
         for result in ({'ok': True, 'frozen': True},
@@ -623,7 +641,7 @@ class BuildPipelineTests(unittest.TestCase):
 
                 with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
                     with self.assertRaisesRegex(RuntimeError, 'OCR validation'):
-                        build(root, install=False, run=run, verify=Mock(return_value=result))
+                        build(root, install=False, run=run, verify=Mock(return_value=result), onefile=True)
                 self.assertEqual(executable.read_bytes(), b'old')
 
 

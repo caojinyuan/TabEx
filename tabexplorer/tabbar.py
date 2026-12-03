@@ -621,11 +621,10 @@ class CustomTabBar(QTabBar):
                 panes[index].tab_group_name = name
                 panes[index].tab_group_collapsed = collapsed
                 visible[index] = not collapsed or index == start
-            if name or collapsed:
-                size = end - start + 1
-                text = (f"▸ {name} · {size}" if name else f"▸ {size}") if collapsed else name
-                tip = tr("点击展开分组") if collapsed else tr("点击折叠分组")
-                chips[start] = (text, color if show_colors else '#d0d0d0', tip, bool(name))
+            size = end - start + 1
+            text = (f"▸ {name} · {size}" if name else f"▸ {size}") if collapsed else (name or "▾")
+            tip = tr("点击展开分组") if collapsed else tr("点击折叠分组")
+            chips[start] = (text, color if show_colors else '#d0d0d0', tip, bool(name))
         for index, pane in enumerate(panes):
             if index not in grouped and pane is not None:
                 pane.tab_group_name = ''

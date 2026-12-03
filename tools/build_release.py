@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 if __package__:
     from .validate_runtime import validate
@@ -45,7 +46,10 @@ def collect_msvc_runtime(directory=None):
 
 
 def promote_directory(candidate, output):
-    """Replace an output directory, restoring the previous one if the swap fails."""
+    """Replace an output directory, restoring the previous one if the swap fails.
+
+    Anything the previous folder holds that the new build does not (the user's config/ and logs/,
+    which the program keeps next to its EXE) is carried over."""
     backup = None
     if output.exists():
         backup = output.with_name(output.name + '.previous')
@@ -54,19 +58,37 @@ def promote_directory(candidate, output):
         os.replace(output, backup)
     try:
         os.replace(candidate, output)
+        if backup is not None:
+            for item in backup.iterdir():
+                if not (output / item.name).exists():
+                    os.replace(item, output / item.name)
     except BaseException:
         if backup is not None:
+            shutil.rmtree(output, ignore_errors=True)
             os.replace(backup, output)
         raise
     if backup is not None:
         shutil.rmtree(backup, ignore_errors=True)
 
 
-def build(root=ROOT, install=True, output=None, run=None, verify=None, onedir=False):
-    """Build a release. onedir produces a folder, avoiding the per-launch unpacking of a onefile EXE."""
+def create_archive(directory, archive, name):
+    """Zip a folder so that extracting it recreates a folder called name (distribution package)."""
+    directory = Path(directory)
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as package:
+        for path in sorted(directory.rglob('*')):
+            package.write(path, (Path(name) / path.relative_to(directory)).as_posix())
+    return Path(archive)
+
+
+def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False):
+    """Build a release.
+
+    By default this produces a folder (TabExplorer.exe plus its files, which starts without any
+    unpacking) and a zip of that folder for sharing. onefile produces only a single EXE, which
+    unpacks about 340 MB into the temporary directory on every launch."""
     root = Path(root).resolve()
-    default_output = root / ('TabExplorer-onedir' if onedir else 'TabExplorer.exe')
-    output = Path(output).resolve() if output else default_output
+    output = Path(output).resolve() if output else root / ('TabExplorer.exe' if onefile else 'TabExplorer')
+    archive_output = output.with_name(output.name + '.zip')
     run = run or subprocess.run
     verify = verify or validate
     python = [sys.executable, '-X', 'utf8']
@@ -83,7 +105,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onedir=Fa
     with tempfile.TemporaryDirectory(prefix='.tabex-build-', dir=root) as temporary:
         stage = Path(temporary)
         command = python + [
-            '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir' if onedir else '--onefile', '--windowed',
+            '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile' if onefile else '--onedir', '--windowed',
             '--name', 'TabExplorer', '--distpath', str(stage / 'dist'),
             '--workpath', str(stage / 'work'), '--specpath', str(stage),
             '--add-data', str(root / 'icons') + ';icons',
@@ -102,29 +124,37 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onedir=Fa
             command.extend(['--icon', str(icon)])
         run(command + [str(root / 'TabEx.py')], cwd=root, check=True)
         candidate = stage / 'dist' / 'TabExplorer'
-        executable = candidate / 'TabExplorer.exe' if onedir else candidate.with_suffix('.exe')
+        executable = candidate.with_suffix('.exe') if onefile else candidate / 'TabExplorer.exe'
         if not executable.is_file():
             raise FileNotFoundError(executable)
+        candidate_archive = None
+        if not onefile:
+            # Zip before validation so the package holds exactly the files that were built.
+            candidate_archive = create_archive(candidate, stage / 'package.zip', output.name)
         report = root / 'artifacts' / 'release-runtime.json'
         result = verify([str(executable)], report, seconds=10, tabs=10)
         if not result.get('ok') or not result.get('frozen') or not result.get('ocr', {}).get('ok'):
             raise RuntimeError('Packaged runtime/OCR validation did not pass')
         output.parent.mkdir(parents=True, exist_ok=True)
-        if onedir:
-            promote_directory(candidate, output)
-        else:
+        if onefile:
             os.replace(executable, output)
+        else:
+            promote_directory(candidate, output)
+            os.replace(candidate_archive, archive_output)
     return output
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--skip-install', action='store_true')
-    parser.add_argument('--output', type=Path)
-    parser.add_argument('--onedir', action='store_true', help='build a folder that starts without unpacking')
+    parser.add_argument('--output', type=Path, help='output folder (or EXE with --onefile)')
+    parser.add_argument('--onefile', action='store_true',
+                        help='single EXE that unpacks to the temp directory on every launch (no folder, no zip)')
     options = parser.parse_args()
-    output = build(install=not options.skip_install, output=options.output, onedir=options.onedir)
+    output = build(install=not options.skip_install, output=options.output, onefile=options.onefile)
     print(f'Validated release: {output}')
+    if not options.onefile:
+        print(f'Distribution package: {output.with_name(output.name + ".zip")}')
 
 
 if __name__ == '__main__':
