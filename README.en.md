@@ -287,6 +287,18 @@ Clear printed text and UI text usually work well. Check small or blurry images, 
 
 - The AI assistant is optional. Review operations carefully, especially those that write files or execute commands. API keys are saved using encryption for the current Windows user and may need to be entered again on another computer or user account.
 
+### MCP (connect external AI apps)
+
+Enable the MCP server in **Settings → MCP** to let VIO and other MCP-capable AI apps access TabEx over Streamable HTTP. By default it listens only on `127.0.0.1:8765` and requires the Bearer token generated in Settings. The token is stored using DPAPI for the current Windows user.
+
+The server exposes read-only tools: get the active directory, list subfolders, search filenames, read text files (up to 50 KB per call), and get file properties. Paths are restricted to the active TabEx tab directory when each tool is called. No write, delete, or script-execution tools are exposed. Non-local binding triggers a warning because HTTP is unencrypted; use a trusted network and an HTTPS reverse proxy, and ensure the VIO service can reach this PC. Configure VIO with `http://<reachable-host>:<port>/mcp` and `Authorization: Bearer <Token>`.
+
+#### Use a VIO Agent from the TabEx chat panel
+
+First create or select a VIO Agent that is configured and authorized to use TabEx MCP, and ensure the VIO service can reach TabEx through an organization-approved network route. In TabEx **Settings → AI Assistant**, select the **VIO Agent (server-side MCP)** preset, enter a VIO API token (not your account password), click **Fetch Models**, choose an Agent returned by VIO, enable **VIO Agent mode**, and save. You can then chat in TabEx; responses come from the VIO Agent, while the Agent's system prompt and MCP calls are handled on the VIO side. This mode sends only `user` / `assistant` messages and does not execute TabEx's local AI action directives. Do not select retired direct models prefixed with `VIO:`.
+
+The VIO-to-TabEx MCP connection and TabEx-to-VIO Agent API connection are separate network paths. The default `127.0.0.1:8765` listener is local-only and cannot be reached directly by a remote VIO service. Use an organization-approved HTTPS reverse proxy or network solution; do not expose the unencrypted HTTP port directly to the public internet.
+
 ### File preview
 
 Select an item in the file list and press Space to open a separate, read-only, always-on-top preview window. The window title and icon show the selected file. It can be maximized or minimized; press `Esc` or Space again to close it. Press `Ctrl+F` to search text; spaces are allowed in the search box. A new search starts at the first match, and previous/next navigation wraps around. Preview does not open during the 0.8 seconds after typing a filename or while renaming.

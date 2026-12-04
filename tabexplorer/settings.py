@@ -93,6 +93,12 @@ class SettingsDialog(QDialog):
         ai_page = QWidget()
         ai_page_layout = QVBoxLayout(ai_page)
         ai_page_layout.setSpacing(6)
+        self.ai_page = ai_page
+
+        mcp_page = QWidget()
+        mcp_page_layout = QVBoxLayout(mcp_page)
+        mcp_page_layout.setSpacing(6)
+        self.mcp_page = mcp_page
 
         advanced_page = QWidget()
         advanced_layout = QVBoxLayout(advanced_page)
@@ -388,45 +394,49 @@ class SettingsDialog(QDialog):
         ai_layout.addWidget(self.ai_enabled_cb)
 
         # ── 免费服务商预设 ──────────────────────────────────────────────────────
-        # 格式: (显示名称, api_url, 默认model, 获取Key说明)
+        # 格式: (显示名称, api_url, 默认model, 获取Key说明, VIO Agent 模式)
         _AI_PRESETS = [
-            (tr("── 请选择预设服务商 ──"), "", "", ""),
+            (tr("── 请选择预设服务商 ──"), "", "", "", False),
             (tr("Groq（免费·极速·推荐）"),
              "https://api.groq.com/openai/v1",
              "llama-3.3-70b-versatile",
-             tr("免费注册获取Key: https://console.groq.com/keys")),
+             tr("免费注册获取Key: https://console.groq.com/keys"), False),
             (tr("SiliconFlow 硅基流动（免费额度·国内快）"),
              "https://api.siliconflow.cn/v1",
              "Qwen/Qwen2.5-7B-Instruct",
-             tr("免费注册获取Key: https://cloud.siliconflow.cn")),
+             tr("免费注册获取Key: https://cloud.siliconflow.cn"), False),
             (tr("DeepSeek（注册送额度·中文强）"),
              "https://api.deepseek.com/v1",
              "deepseek-chat",
-             tr("注册获取Key: https://platform.deepseek.com/api_keys")),
+             tr("注册获取Key: https://platform.deepseek.com/api_keys"), False),
             (tr("Google Gemini（免费版）"),
              "https://generativelanguage.googleapis.com/v1beta/openai",
              "gemini-2.0-flash",
-             tr("免费获取Key: https://aistudio.google.com/app/apikey")),
+             tr("免费获取Key: https://aistudio.google.com/app/apikey"), False),
             (tr("OpenRouter（含永久免费模型）"),
              "https://openrouter.ai/api/v1",
              "meta-llama/llama-3.3-70b-instruct:free",
-             tr("注册获取Key: https://openrouter.ai/keys")),
+             tr("注册获取Key: https://openrouter.ai/keys"), False),
             (tr("本地 LM Studio（无需Key）"),
              "http://localhost:1234/v1",
              "local-model",
-             tr("启动 LM Studio → Local Server 后使用")),
+             tr("启动 LM Studio → Local Server 后使用"), False),
             (tr("本地 Ollama（无需Key）"),
              "http://localhost:11434/v1",
              "qwen2.5:7b",
-             tr("安装 Ollama 并运行模型后使用")),
-            (tr("── 自定义（手动填写下方） ──"), "", "", ""),
+             tr("安装 Ollama 并运行模型后使用"), False),
+            (tr("VIO Agent（服务器端 MCP）"),
+             "https://vio.automotive-wan.com:446",
+             "Default",
+             tr("使用 VIO API Token（不是账号密码）；获取 Agent 列表并选择已配置 MCP 的 Agent。"), True),
+            (tr("── 自定义（手动填写下方） ──"), "", "", "", False),
         ]
 
         preset_row = QHBoxLayout()
         preset_row.addWidget(QLabel(tr("快速选择:")))
         self.ai_preset_combo = _CB2()
-        for name, url, model, tip in _AI_PRESETS:
-            self.ai_preset_combo.addItem(name, (url, model, tip))
+        for name, url, model, tip, vio_agent_mode in _AI_PRESETS:
+            self.ai_preset_combo.addItem(name, (url, model, tip, vio_agent_mode))
         self.ai_preset_combo.setToolTip(tr("选择预设后自动填充地址和模型名，然后只需粘贴对应的 API Key"))
         preset_row.addWidget(self.ai_preset_combo, 1)
         ai_layout.addLayout(preset_row)
@@ -443,10 +453,12 @@ class SettingsDialog(QDialog):
         ai_layout.addWidget(self.ai_key_tip_label)
 
         def _on_preset_changed(idx):
-            url, model, tip = self.ai_preset_combo.itemData(idx)
+            url, model, tip, vio_agent_mode = self.ai_preset_combo.itemData(idx)
             if url:
                 self.ai_api_url_edit.setText(url)
                 self.ai_model_combo.setCurrentText(model)
+            if hasattr(self, "ai_vio_agent_mode_cb"):
+                self.ai_vio_agent_mode_cb.setChecked(vio_agent_mode)
             if tip:
                 self.ai_key_tip_label.setText(f"💡 {tip}")
                 self.ai_key_tip_label.setVisible(True)
@@ -514,6 +526,19 @@ class SettingsDialog(QDialog):
         _theme.bind_style(self.ai_model_status, "color:#666; font-size:8.5pt; padding:0 4px;")
         ai_layout.addWidget(self.ai_model_status)
 
+        self.ai_vio_agent_mode_cb = QCheckBox(
+            tr("VIO Agent 模式（系统提示词和 MCP 工具由 VIO Agent 端配置）")
+        )
+        self.ai_vio_agent_mode_cb.setChecked(
+            bool(config.get("ai_chat", {}).get("vio_agent_mode", False))
+        )
+        self.ai_vio_agent_mode_cb.setToolTip(tr(
+            "此模式只向 VIO 发送 user/assistant 消息；VIO Agent 负责系统提示词和 MCP 工具。"
+            "请在 VIO 中配置并授权 TabEx MCP。TabEx 不执行此模式下回复中的本地操作指令。"
+            "API 密钥填写 VIO API Token，不是账号密码。"
+        ))
+        ai_layout.addWidget(self.ai_vio_agent_mode_cb)
+
         def _fetch_ai_models():
             api_url = self.ai_api_url_edit.text().strip().rstrip("/")
             if not api_url:
@@ -542,6 +567,13 @@ class SettingsDialog(QDialog):
         self.ai_system_prompt_edit.setPlaceholderText(tr("留空则使用内置提示词（支持文件、目录、脚本与 Git 指令）"))
         self.ai_system_prompt_edit.setPlainText(config.get("ai_chat", {}).get("system_prompt", ""))
         ai_layout.addWidget(self.ai_system_prompt_edit)
+
+        def _update_system_prompt_enabled(vio_agent_mode):
+            sp_label.setEnabled(not vio_agent_mode)
+            self.ai_system_prompt_edit.setEnabled(not vio_agent_mode)
+
+        self.ai_vio_agent_mode_cb.toggled.connect(_update_system_prompt_enabled)
+        _update_system_prompt_enabled(self.ai_vio_agent_mode_cb.isChecked())
         # 面板宽度
         panel_w_row = QHBoxLayout()
         panel_w_row.addWidget(QLabel(tr("面板宽度 (px):")))
@@ -556,11 +588,78 @@ class SettingsDialog(QDialog):
         compact_groupbox(ai_group)
         ai_page_layout.addWidget(ai_group)
 
+        mcp_group = QGroupBox(tr("MCP 服务"))
+        mcp_layout = QVBoxLayout()
+        mcp_config = config.get("mcp", {})
+        self.mcp_enabled_cb = QCheckBox(tr("启用 MCP 服务（允许外部 AI 应用调用 TabEx 工具）"))
+        self.mcp_enabled_cb.setChecked(bool(mcp_config.get("enabled", False)))
+        mcp_layout.addWidget(self.mcp_enabled_cb)
+
+        from PyQt5.QtWidgets import QSpinBox as _McpSpinBox
+        mcp_host_row = QHBoxLayout()
+        mcp_host_row.addWidget(QLabel(tr("监听地址:")))
+        self.mcp_host_edit = QLineEdit()
+        self.mcp_host_edit.setText(str(mcp_config.get("host", "127.0.0.1")))
+        mcp_host_row.addWidget(self.mcp_host_edit, 1)
+        mcp_host_row.addWidget(QLabel(tr("端口:")))
+        self.mcp_port_spin = _McpSpinBox()
+        self.mcp_port_spin.setRange(1024, 65535)
+        self.mcp_port_spin.setValue(int(mcp_config.get("port", 8765)))
+        mcp_host_row.addWidget(self.mcp_port_spin)
+        mcp_layout.addLayout(mcp_host_row)
+
+        mcp_token_row = QHBoxLayout()
+        mcp_token_row.addWidget(QLabel(tr("Bearer Token:")))
+        self.mcp_token_edit = QLineEdit()
+        token = str(mcp_config.get("token", "") or "")
+        if not token:
+            import secrets
+            token = secrets.token_urlsafe(32)
+        self.mcp_token_edit.setText(token)
+        self.mcp_token_edit.setEchoMode(QLineEdit.Password)
+        mcp_token_row.addWidget(self.mcp_token_edit, 1)
+        self.mcp_token_visible_cb = QCheckBox(tr("显示"))
+        self.mcp_token_visible_cb.toggled.connect(
+            lambda visible: self.mcp_token_edit.setEchoMode(
+                QLineEdit.Normal if visible else QLineEdit.Password
+            )
+        )
+        mcp_token_row.addWidget(self.mcp_token_visible_cb)
+        self.mcp_token_generate_btn = QPushButton(tr("重新生成"))
+        self.mcp_token_generate_btn.clicked.connect(self._generate_mcp_token)
+        mcp_token_row.addWidget(self.mcp_token_generate_btn)
+        mcp_layout.addLayout(mcp_token_row)
+
+        self.mcp_endpoint_label = QLabel()
+        self.mcp_endpoint_label.setWordWrap(True)
+        mcp_layout.addWidget(self.mcp_endpoint_label)
+        mcp_security_label = QLabel(tr(
+            "默认仅监听本机。若 VIO 在另一台机器上，监听地址需设为 0.0.0.0，并在 VIO 中使用此电脑可达的地址。"
+            "HTTP 不加密；非本机访问请仅在可信网络使用，并通过 HTTPS 反向代理保护连接。"
+        ))
+        mcp_security_label.setWordWrap(True)
+        _theme.bind_style(mcp_security_label, "color:#8a4b08; font-size:9pt; padding:4px;")
+        mcp_layout.addWidget(mcp_security_label)
+
+        def _update_mcp_endpoint(*_args):
+            self.mcp_endpoint_label.setText(tr("MCP 地址: http://{}:{}/mcp").format(
+                self.mcp_host_edit.text().strip() or "127.0.0.1",
+                self.mcp_port_spin.value(),
+            ))
+
+        self.mcp_host_edit.textChanged.connect(_update_mcp_endpoint)
+        self.mcp_port_spin.valueChanged.connect(_update_mcp_endpoint)
+        _update_mcp_endpoint()
+        mcp_group.setLayout(mcp_layout)
+        compact_groupbox(mcp_group)
+        mcp_page_layout.addWidget(mcp_group)
+
         # 各页末尾加弹性空间
         general_layout.addStretch(1)
         input_layout.addStretch(1)
         tools_page_layout.addStretch(1)
         ai_page_layout.addStretch(1)
+        mcp_page_layout.addStretch(1)
         advanced_layout.addStretch(1)
 
         # 组装分页
@@ -568,6 +667,7 @@ class SettingsDialog(QDialog):
         self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
         self.settings_tabs.addTab(tools_page, tr("工具集成"))
         self.settings_tabs.addTab(ai_page, tr("AI 助手"))
+        self.settings_tabs.addTab(mcp_page, tr("MCP"))
         self.settings_tabs.addTab(advanced_page, tr("高级"))
 
         # 创建主垂直布局，放置内容和底部区域
@@ -826,6 +926,10 @@ class SettingsDialog(QDialog):
         for command, _enable_key, default, _label in HOTKEY_COMMANDS:
             self.hotkey_edits[command].setKeySequence(QKeySequence(default, QKeySequence.PortableText))
 
+    def _generate_mcp_token(self):
+        import secrets
+        self.mcp_token_edit.setText(secrets.token_urlsafe(32))
+
     def _collect_hotkey_bindings(self):
         """读取按键框，返回 (规范化后的绑定, 错误说明列表)。"""
         from PyQt5.QtGui import QKeySequence
@@ -856,12 +960,53 @@ class SettingsDialog(QDialog):
 
     def accept(self):
         """保存设置"""
+        from PyQt5.QtWidgets import QMessageBox
         hotkey_bindings, hotkey_errors = self._collect_hotkey_bindings()
         if hotkey_errors:
             from PyQt5.QtWidgets import QMessageBox
             self.settings_tabs.setCurrentWidget(self._hotkey_group.parentWidget())
             QMessageBox.warning(self, tr("快捷键冲突"), '\n'.join(hotkey_errors))
             return
+        if self.ai_vio_agent_mode_cb.isChecked():
+            vio_model = self.ai_model_combo.currentText().strip()
+            if not vio_model or vio_model.upper().startswith("VIO:"):
+                self.settings_tabs.setCurrentWidget(self.ai_page)
+                QMessageBox.warning(
+                    self, tr("VIO Agent 设置无效"),
+                    tr("请获取 VIO 模型/Agent 列表并选择一个 Agent；VIO: 前缀的直连模型已停用。"),
+                )
+                return
+        import ipaddress
+        mcp_enabled = self.mcp_enabled_cb.isChecked()
+        mcp_host = self.mcp_host_edit.text().strip()
+        try:
+            parsed_host = ipaddress.ip_address(mcp_host)
+            if not isinstance(parsed_host, ipaddress.IPv4Address):
+                raise ValueError("IPv4 address required")
+        except ValueError:
+            if mcp_enabled:
+                self.settings_tabs.setCurrentWidget(self.mcp_page)
+                QMessageBox.warning(self, tr("MCP 设置无效"), tr("监听地址必须是有效的 IPv4 地址。"))
+                return
+            mcp_host = "127.0.0.1"
+            parsed_host = ipaddress.ip_address(mcp_host)
+        mcp_token = self.mcp_token_edit.text().strip()
+        if mcp_enabled and (len(mcp_token) < 24 or not mcp_token.isascii()):
+            self.settings_tabs.setCurrentWidget(self.mcp_page)
+            QMessageBox.warning(
+                self, tr("MCP 设置无效"),
+                tr("启用 MCP 时，Bearer Token 至少需要 24 个 ASCII 字符。"),
+            )
+            return
+        if mcp_enabled and not parsed_host.is_loopback:
+            answer = QMessageBox.warning(
+                self, tr("MCP 网络监听风险"),
+                tr("非本机 MCP 连接使用未加密的 HTTP，Bearer Token 和文件内容可能被同一网络上的其他设备截获。"
+                   "建议仅绑定本机，或通过 HTTPS 反向代理保护。仍要启用吗？"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         # 保存所有设置到 parent (MainWindow)
         if self.parent():
             # 处理开机启动设置
@@ -945,8 +1090,15 @@ class SettingsDialog(QDialog):
                 "api_key": self.ai_api_key_edit.text().strip(),
                 "model": self.ai_model_combo.currentText().strip() or "gpt-3.5-turbo",
                 "system_prompt": self.ai_system_prompt_edit.toPlainText().strip(),
+                "vio_agent_mode": self.ai_vio_agent_mode_cb.isChecked(),
                 "panel_width": self.ai_panel_width_spin.value(),
                 "allow_insecure_tls": self.ai_insecure_tls_cb.isChecked(),
+            }
+            self.parent().config["mcp"] = {
+                "enabled": mcp_enabled,
+                "host": mcp_host,
+                "port": self.mcp_port_spin.value(),
+                "token": mcp_token,
             }
 
             # 保存语言设置并应用

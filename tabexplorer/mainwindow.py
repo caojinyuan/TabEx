@@ -4245,6 +4245,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         dlg = self.settings_dialog
         result = dlg.exec_()
         if result:
+            self.apply_mcp_server_config()
             self.apply_theme_config()
             # 获取新配置
             old_monitor = self.config.get("enable_explorer_monitor", True)
@@ -4884,6 +4885,12 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # 性能优化：延迟初始化UI（先显示基本界面）
         self.init_ui()
+        from .mcp_server import McpUiBridge
+        self._mcp_ui_bridge = McpUiBridge(self)
+        self._mcp_http_service = None
+        self._mcp_server_signature = None
+        from PyQt5.QtCore import QTimer as _McpTimer
+        _McpTimer.singleShot(0, self.apply_mcp_server_config)
         
         # 根据配置显示/隐藏 TortoiseGit 按钮
         self.apply_tortoisegit_buttons_config()
@@ -6111,10 +6118,48 @@ class MainWindow(QMainWindow, TitlebarMixin):
             return
         self._interrupt_transient_workers()
         self._persist_state_on_close()
+        self._stop_mcp_server()
         self._stop_background_services()
         self._stop_window_timers()
         self._cleanup_tabs_on_close()
         super().closeEvent(event)
+
+    def apply_mcp_server_config(self):
+        config = self.config.get("mcp", {})
+        enabled = bool(config.get("enabled", False))
+        signature = (
+            config.get("host", "127.0.0.1"),
+            config.get("port", 8765),
+            config.get("token", ""),
+        )
+        if not enabled:
+            self._stop_mcp_server()
+            return
+        if self._mcp_http_service is not None and signature == self._mcp_server_signature:
+            return
+        self._stop_mcp_server()
+        try:
+            from .mcp_server import McpHttpService, McpToolService
+            service = McpHttpService(
+                signature[0], signature[1], signature[2],
+                McpToolService(self._mcp_ui_bridge.get_context),
+            )
+            service.start()
+        except (OSError, ValueError) as error:
+            debug_print(f"[MCP] Server start failed: {error}")
+            show_toast(self, tr("MCP 服务启动失败"), str(error), level="error")
+            return
+        self._mcp_http_service = service
+        self._mcp_server_signature = signature
+        debug_print(f"[MCP] Server listening at http://{signature[0]}:{service.address[1]}/mcp")
+
+    def _stop_mcp_server(self):
+        service = getattr(self, "_mcp_http_service", None)
+        self._mcp_http_service = None
+        self._mcp_server_signature = None
+        if service is not None:
+            service.stop()
+            debug_print("[MCP] Server stopped")
 
     def _close_blocked(self):
         """检查是否有必须先结束的任务；需要阻止关闭时提示用户并返回 True。"""
