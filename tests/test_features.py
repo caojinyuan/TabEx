@@ -324,6 +324,21 @@ class TabFeatureTests(unittest.TestCase):
         self.assertFalse(any(tab.tab_group_collapsed for tab in tabs))
         self.assertEqual(app.tab_group_runs(tabs), [(0, 2, '#64B5F6')])
 
+    def test_group_chip_height_fills_tab_label(self):
+        """Ensure the group chip nearly fills its tab's vertical label area."""
+        tabs = [self.make_tab('A', color='#64B5F6', name='Work'), self.make_tab('B', color='#64B5F6')]
+        host = self.host(tabs)
+        host.resize(800, 100)
+        host.tab_widget.resize(800, 80)
+        bar = host.tab_widget.tabBar()
+        bar.setStyleSheet('QTabBar::tab { margin: 4px 0 0 0; padding: 0 10px; height: 28px; }')
+        host.show()
+        self.addCleanup(host.close)
+        self.app.processEvents()
+        chip = bar.tabButton(0, bar.LeftSide)
+        self.assertGreaterEqual(chip.height(), bar.tabRect(0).height() - 6)
+        self.assertLessEqual(chip.height(), bar.tabRect(0).height())
+
     def test_f4_unnamed_group_has_own_clickable_marker_next_to_named_group(self):
         palette = app.MainWindow._group_palette(None)
         tabs = [self.make_tab(str(i), color=color, name='Existing')
@@ -429,7 +444,7 @@ class TabFeatureTests(unittest.TestCase):
             bar._group_animation.setCurrentTime(500)
             self.app.processEvents()
             self.assertTrue(chip.isVisible())
-            self.assertEqual(chip.text(), '▸ Work · 2' if collapsed else 'Work')
+            self.assertEqual(chip.text(), '▸ Work·2' if collapsed else 'Work')
             self.assertEqual(bar.isTabVisible(1), not collapsed)
 
     def test_group_chip_stays_visible_after_rename_with_multiple_groups(self):

@@ -173,7 +173,7 @@ class _GroupChip(QToolButton):
         self.setText(text)
         self.setToolTip(tooltip)
         style = (f"QToolButton {{ background: {color}; color: #1f1f1f; border: none; border-radius: 6px;"
-                 f" padding: 0px 6px; font-size: 8pt; font-weight: bold; }}")
+                 f" padding: 6px 3px; font-size: 8pt; font-weight: bold; }}")
         if self.styleSheet() != style:
             self.setStyleSheet(style)
         self.adjustSize()
@@ -778,7 +778,7 @@ class CustomTabBar(QTabBar):
                 panes[index].tab_group_collapsed = collapsed
                 visible[index] = not collapsed or index == start
             size = end - start + 1
-            text = (f"▸ {name} · {size}" if name else f"▸ {size}") if collapsed else (name or "▾")
+            text = (f"▸ {name}·{size}" if name else f"▸{size}") if collapsed else (name or "▾")
             tip = tr("点击展开分组") if collapsed else tr("点击折叠分组")
             chips[start] = (text, color if show_colors else '#d0d0d0', tip, bool(name))
         for index, pane in enumerate(panes):
