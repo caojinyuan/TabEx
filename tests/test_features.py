@@ -172,6 +172,49 @@ class TabFeatureTests(unittest.TestCase):
     def paths(self, host):
         return [host.content_stack.widget(index).current_path for index in range(host.content_stack.count())]
 
+    def test_tabs_keep_compact_width_when_tabs_overflow(self):
+        from PyQt5.QtWidgets import QStyle, QStyleOptionTab, QToolButton
+        title = 'tviic_6m_fbl'
+        tabs = [self.make_tab(title, color='#64B5F6', name='Work')] + [
+            self.make_tab('directory_' + str(index)) for index in range(12)]
+        host = self.host(tabs)
+        host.dpi_scale = 1.0
+        host.resize(500, 300)
+        host.tab_widget.setGeometry(0, 0, 500, 250)
+        bar = host.tab_widget.tabBar()
+        bar.setExpanding(False)
+        bar.setElideMode(Qt.ElideLeft)
+        close_button = QToolButton(bar)
+        close_button.setFixedSize(16, 16)
+        bar.setTabButton(0, bar.RightSide, close_button)
+        bar.setStyleSheet('QTabBar::tab { border: none; margin: 4px 0 0 0;'
+                          ' padding: 0 10px; height: 28px; }')
+        host.show()
+        self.addCleanup(host.close)
+        for multi_row in (False, True):
+            with self.subTest(multi_row=multi_row):
+                bar.set_multi_row(multi_row)
+                QTest.qWait(50)
+                self.assertTrue(all(bar.tabRect(i).width() == 120 for i in range(1, bar.count())))
+                self.assertGreaterEqual(bar.tabRect(0).width(), 120)
+                option = QStyleOptionTab()
+                bar.initStyleOption(option, 0)
+                option.rect = bar.tabRect(0)
+                text_rect = bar.style().subElementRect(QStyle.SE_TabBarTabText, option, bar)
+                self.assertGreater(text_rect.width(), 0)
+                chip = bar.tabButton(0, bar.LeftSide)
+                self.assertTrue(bar.tabRect(0).contains(chip.geometry()))
+                self.assertTrue(bar.tabRect(0).contains(close_button.geometry()))
+                self.assertFalse(chip.geometry().intersects(close_button.geometry()))
+                if multi_row:
+                    self.assertGreater(bar.tabRect(12).top(), bar.tabRect(0).top())
+                else:
+                    self.assertTrue(bar.usesScrollButtons())
+                    for index in (12, 0):
+                        host.tab_widget.setCurrentIndex(index)
+                        self.app.processEvents()
+                        self.assertTrue(bar.rect().intersects(bar.tabRect(index)))
+
     def test_multi_row_widths_match_single_row_when_tabs_overflow(self):
         tabs = [self.make_tab(('LongFolderName' if i % 2 else 'Short') + str(i),
                               color='#64B5F6' if i < 2 else '',
@@ -203,6 +246,35 @@ class TabFeatureTests(unittest.TestCase):
             self.assertEqual([bar.tabRect(i).width() for i in range(bar.count())], single)
             if sum(single) > width:
                 self.assertGreater(bar.tabRect(bar.count() - 1).top(), bar.tabRect(0).top())
+
+    def test_long_group_name_fully_visible_in_both_tab_layouts(self):
+        from PyQt5.QtWidgets import QToolButton
+        for scale in (1.0, 1.5):
+            with self.subTest(scale=scale):
+                tabs = [self.make_tab('directory', color='#64B5F6',
+                                      name='A very long group name', collapsed=True),
+                        self.make_tab('another', color='#64B5F6')]
+                host = self.host(tabs)
+                host.dpi_scale = scale
+                host._apply_tab_grouping_for_pane(host.tab_widget)
+                host.resize(600, 200)
+                host.tab_widget.resize(600, 150)
+                bar = host.tab_widget.tabBar()
+                bar.setExpanding(False)
+                close = QToolButton(bar)
+                close.setFixedSize(round(16 * scale), round(16 * scale))
+                bar.setTabButton(0, bar.RightSide, close)
+                host.show()
+                self.addCleanup(host.close)
+                for multi_row in (False, True):
+                    bar.set_multi_row(multi_row)
+                    QTest.qWait(50)
+                    chip = bar.tabButton(0, bar.LeftSide)
+                    self.assertGreater(bar.tabRect(0).width(), round(120 * scale))
+                    self.assertEqual(chip.text(), '▸ A very long group name·2')
+                    self.assertGreaterEqual(chip.width(), chip.fontMetrics().horizontalAdvance(chip.text()) + 10)
+                    self.assertTrue(bar.tabRect(0).contains(chip.geometry()))
+                    self.assertFalse(chip.geometry().intersects(close.geometry()))
 
     def test_multi_row_tabs_wrap_click_close_and_resize(self):
         tabs = [self.make_tab('Tab {}'.format(i)) for i in range(8)]
@@ -324,20 +396,62 @@ class TabFeatureTests(unittest.TestCase):
         self.assertFalse(any(tab.tab_group_collapsed for tab in tabs))
         self.assertEqual(app.tab_group_runs(tabs), [(0, 2, '#64B5F6')])
 
-    def test_group_chip_height_fills_tab_label(self):
-        """Ensure the group chip nearly fills its tab's vertical label area."""
-        tabs = [self.make_tab('A', color='#64B5F6', name='Work'), self.make_tab('B', color='#64B5F6')]
+    def test_group_chip_keeps_selected_outline_visible(self):
+        """组首选中时，组名和组色不能盖住顶部边框；单行和多行均适用。"""
+        for multi_row, scale, collapsed in ((False, 1.0, False), (True, 1.0, True),
+                                            (False, 1.5, True), (True, 1.5, False)):
+            with self.subTest(multi_row=multi_row, scale=scale, collapsed=collapsed):
+                tabs = [self.make_tab('A', color='#64B5F6', name='Work'),
+                        self.make_tab('B', color='#64B5F6')]
+                tabs[0].tab_group_collapsed = collapsed
+                host = self.host(tabs)
+                host.dpi_scale = scale
+                host.resize(800, 100)
+                host.tab_widget.resize(800, 80)
+                bar = host.tab_widget.tabBar()
+                bar.setExpanding(False)
+                margin = int(4 * scale)
+                border = max(2, round(3 * scale))
+                height = int(32 * scale) - margin
+                bar.setStyleSheet(
+                    'QTabBar::tab { background: #101113; color: white; border: none; '
+                    f'margin: {margin}px 0 0 0; padding: 0 10px; height: {height}px; }} '
+                    f'QTabBar::tab:selected {{ background: #151618; height: {height - 2 * border}px; '
+                    f'border: {border}px solid #F04438; border-radius: {int(6 * scale)}px; }}')
+                bar.set_multi_row(multi_row)
+                host.show()
+                self.addCleanup(host.close)
+                QTest.qWait(50)
+                chip = bar.tabButton(0, bar.LeftSide)
+                rect = bar.tabRect(0)
+                self.assertGreaterEqual(chip.y(), rect.top() + margin + border)
+                image = bar.grab().toImage()
+                for y in (rect.top() + margin + 1, rect.bottom() - 1):
+                    color = image.pixelColor(chip.geometry().center().x(), y)
+                    self.assertGreater(color.red(), 200)
+                    self.assertLess(color.green(), 100)
+
+    def test_group_badge_restyles_for_theme_and_tab_text_stays_neutral(self):
+        from tabexplorer import theme
+        tabs = [self.make_tab('A', color='#64B5F6', name='Work'),
+                self.make_tab('B', color='#64B5F6')]
         host = self.host(tabs)
-        host.resize(800, 100)
-        host.tab_widget.resize(800, 80)
         bar = host.tab_widget.tabBar()
-        bar.setStyleSheet('QTabBar::tab { margin: 4px 0 0 0; padding: 0 10px; height: 28px; }')
-        host.show()
-        self.addCleanup(host.close)
-        self.app.processEvents()
-        chip = bar.tabButton(0, bar.LeftSide)
-        self.assertGreaterEqual(chip.height(), bar.tabRect(0).height() - 6)
-        self.assertLessEqual(chip.height(), bar.tabRect(0).height())
+        self.addCleanup(theme.set_theme, 'light')
+        styles = []
+        for theme_id in ('light', 'dark', 'monokai_black'):
+            with self.subTest(theme=theme_id):
+                theme.set_theme(theme_id)
+                host._apply_tab_grouping_for_pane(host.tab_widget)
+                chip = bar.tabButton(0, bar.LeftSide)
+                background, foreground = theme.group_chip_colors('#64B5F6')
+                self.assertIn(background, chip.styleSheet())
+                self.assertIn(foreground, chip.styleSheet())
+                self.assertGreaterEqual(theme._contrast(background, foreground), 4.5)
+                self.assertFalse(bar.tabTextColor(0).isValid())
+                self.assertFalse(bar.tabTextColor(1).isValid())
+                styles.append(chip.styleSheet())
+        self.assertNotEqual(styles[0], styles[1])
 
     def test_f4_unnamed_group_has_own_clickable_marker_next_to_named_group(self):
         palette = app.MainWindow._group_palette(None)
@@ -417,7 +531,7 @@ class TabFeatureTests(unittest.TestCase):
         bar._group_animation.setCurrentTime(500)
         self.assertEqual(bar.tabRect(1).width(), width)
 
-    def test_group_animation_updates_dynamic_header_width(self):
+    def test_group_animation_fits_header_label(self):
         host, tabs, bar = self.animated_host()
         bar.setStyleSheet('QTabBar::tab { padding: 2px 6px; }')
         self.app.processEvents()
@@ -425,7 +539,9 @@ class TabFeatureTests(unittest.TestCase):
         host.set_tab_group_collapsed(tabs[0], host.tab_widget, True)
         bar._group_animation.setCurrentTime(500)
         self.assertFalse(bar.isTabVisible(1))
-        self.assertGreater(bar.tabRect(0).width(), expanded_width)
+        chip = bar.tabButton(0, bar.LeftSide)
+        self.assertEqual(chip.text(), '▸ Work·2')
+        self.assertGreaterEqual(chip.width(), chip.fontMetrics().horizontalAdvance(chip.text()) + 10)
         host.set_tab_group_collapsed(tabs[0], host.tab_widget, False)
         bar._group_animation.setCurrentTime(500)
         self.assertTrue(bar.isTabVisible(1))

@@ -711,6 +711,22 @@ class ThemeTests(unittest.TestCase):
         choices = [dialog.theme_combo.itemData(i) for i in range(dialog.theme_combo.count())]
         self.assertEqual([choice for choice in choices if choice], list(self.module.THEME_MODES))
 
+    def test_explorer_themes_are_selectable_and_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            for theme_id in ('explorer_light', 'explorer_dark'):
+                with self.subTest(theme=theme_id):
+                    path.write_text(json.dumps({'theme': theme_id}), encoding='utf-8')
+                    config = self.module.ConfigStore(path).load()
+                    self.assertEqual(config['theme'], theme_id)
+                    dialog = self.module.SettingsDialog(config)
+                    self.addCleanup(dialog.deleteLater)
+                    self.assertEqual(dialog.theme_combo.currentData(), theme_id)
+                    self.module.set_theme(theme_id)
+                    self.assertEqual(self.module.current_theme_id(), theme_id)
+                    self.assertEqual(self.module.is_dark(), theme_id == 'explorer_dark')
+                    self.assertNotEqual(self.module.color('tab-active-outline'), '#f04438')
+
     @staticmethod
     def contrast(first, second):
         def luminance(color):
@@ -930,13 +946,15 @@ class ThemeTests(unittest.TestCase):
         self.assertNotIsInstance(self.app.style(), self.module._ControlBorderStyle)
 
     def test_dark_themes_keep_active_tab_dark_with_red_outline(self):
-        """深色主题的当前标签沿用主题底色与前景文字，并通过红框区分；浅色主题仍与内容同色。"""
+        """原有主题的当前标签保留红框及主题底色，Explorer 主题使用中性色选中样式。"""
         for theme_id in self.module.THEME_MODES[1:]:
             with self.subTest(theme=theme_id):
                 self.module.set_theme(theme_id)
-                self.assertEqual(self.module.color('tab-active-outline'), '#f04438')
+                if theme_id not in ('explorer_light', 'explorer_dark'):
+                    self.assertEqual(self.module.color('tab-active-outline'), '#f04438')
                 if self.module.is_dark():
-                    self.assertEqual(self.module.color('tab-active-bg'), self.module.color('editor-bg'))
+                    if theme_id != 'explorer_dark':
+                        self.assertEqual(self.module.color('tab-active-bg'), self.module.color('editor-bg'))
                     self.assertEqual(self.module.color('tab-active-fg'), self.module.color('fg'))
                     self.assertEqual(self.module.color('tab-active-icon-fg'), self.module.color('fg'))
                 else:
@@ -965,6 +983,24 @@ class ThemeTests(unittest.TestCase):
                             self.assertGreaterEqual(self.module._contrast(text, shown), minimum, (group, active))
         self.module.set_theme('monokai_black')
         self.assertTrue(all(self.module.group_tab_fill_alpha(group, False) >= 76 for group in palette))
+
+    def test_group_badges_keep_readable_text_for_all_themes(self):
+        palette = ["#E57373", "#64B5F6", "#81C784", "#FFB74D", "#BA68C8",
+                   "#4DB6AC", "#F06292", "#7986CB", "#AED581", "#FFD54F"]
+        for theme_id in self.module.THEME_MODES[1:]:
+            self.module.set_theme(theme_id)
+            for color in palette:
+                with self.subTest(theme=theme_id, color=color):
+                    background, foreground = self.module.group_chip_colors(color)
+                    self.assertGreaterEqual(self.module._contrast(background, foreground), 4.5)
+
+    def test_group_badge_color_is_distinct_from_tab_bar(self):
+        for theme_id in ('light', 'dark', 'monokai_black'):
+            with self.subTest(theme=theme_id):
+                self.module.set_theme(theme_id)
+                background, _ = self.module.group_chip_colors('#64B5F6')
+                minimum = 1.6 if theme_id == 'light' else 3.0
+                self.assertGreater(self.module._contrast(background, self.module.color('tab-bar-bg')), minimum)
 
     def test_breadcrumb_separators_use_separator_color(self):
         """面包屑：分隔符用 crumb-separator-fg（Monokai Black 为粉色），当前段为绿色，其余段不带粉色；其他主题分隔符同普通段。

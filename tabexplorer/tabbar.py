@@ -170,12 +170,14 @@ class _GroupChip(QToolButton):
 
     def set_group(self, text, color, tooltip, has_name):
         self.has_group_name = has_name
-        self.setText(text)
-        self.setToolTip(tooltip)
-        style = (f"QToolButton {{ background: {color}; color: #1f1f1f; border: none; border-radius: 6px;"
-                 f" padding: 6px 3px; font-size: 8pt; font-weight: bold; }}")
+        background, foreground = _theme.group_chip_colors(color)
+        style = (f"QToolButton {{ background: {background}; color: {foreground}; border: none; border-radius: 5px;"
+                 f" padding: 2px 5px; font-size: 8pt; font-weight: bold; }}")
         if self.styleSheet() != style:
             self.setStyleSheet(style)
+        self.setText(text)
+        self.setAccessibleName(text)
+        self.setToolTip(tooltip)
         self.adjustSize()
 
 
@@ -439,8 +441,7 @@ class CustomTabBar(QTabBar):
             if not self.isTabVisible(index):
                 rects.append(QRect())
                 continue
-            # Qt's single-row layout may shrink the size hint when tabs overflow.
-            tab_width = min(width, max(1, super().tabRect(index).width()))
+            tab_width = min(width, max(1, size.width()))
             if x and x + tab_width > width:
                 x = 0
                 y += height
@@ -466,10 +467,14 @@ class CustomTabBar(QTabBar):
                 if not rect.isValid():
                     button.hide()
                     continue
-                size = button.sizeHint().expandedTo(button.minimumSizeHint())
+                size = button.sizeHint().expandedTo(button.minimumSizeHint()).boundedTo(button.maximumSize())
                 size = size.boundedTo(rect.size())
                 x = rect.left() + 6 if side == QTabBar.LeftSide else rect.right() - size.width() - 5
-                button.setGeometry(x, rect.center().y() - size.height() // 2, size.width(), size.height())
+                y = rect.center().y() - size.height() // 2
+                if isinstance(button, _GroupChip):
+                    scale = float(getattr(self.main_window, 'dpi_scale', 1.0) or 1.0)
+                    y = min(y + int(2 * scale), rect.bottom() - size.height() + 1)
+                button.setGeometry(x, y, size.width(), size.height())
                 button.show()
 
     def tabRect(self, index):
@@ -528,20 +533,16 @@ class CustomTabBar(QTabBar):
             size.setWidth(self._group_widths[index])
         else:
             scale = float(getattr(self.main_window, 'dpi_scale', 1.0) or 1.0)
-            text_width = self.fontMetrics().horizontalAdvance(self.tabText(index))
-            width = size.width() - max(0, text_width - int(160 * scale))
+            width = max(1, round(120 * scale))
             chip = self.tabButton(index, QTabBar.LeftSide)
-            if not isinstance(chip, _GroupChip) or not chip.has_group_name:
-                width = round(width * 1.5)
+            if isinstance(chip, _GroupChip):
+                text_width = self.fontMetrics().horizontalAdvance(self.tabText(index))
+                width = max(width, size.width() - text_width + round(40 * scale))
             size.setWidth(width)
         return size
 
     def minimumTabSizeHint(self, index):
-        if index in self._group_widths:
-            return self.tabSizeHint(index)
-        size = super().minimumTabSizeHint(index)
-        size.setWidth(min(size.width(), self.tabSizeHint(index).width()))
-        return size
+        return self.tabSizeHint(index)
 
     def animate_group_change(self, change):
         # QTabWidget resets expanding when installing its bar; disable it here
@@ -676,7 +677,11 @@ class CustomTabBar(QTabBar):
                 base = QColor(color_hex)
                 fill = QColor(base)
                 fill.setAlpha(_theme.group_tab_fill_alpha(color_hex, i == self.currentIndex()))
-                inner = rect.adjusted(2, 2, -2, -1)
+                if i == self.currentIndex():
+                    border = max(2, int(round(3 * dpi_scale)))
+                    inner = rect.adjusted(border, int(4 * dpi_scale) + border, -border, -border)
+                else:
+                    inner = rect.adjusted(2, 2, -2, -1)
                 if inner.width() <= 4 or inner.height() <= 4:
                     continue
                 path = QPainterPath()

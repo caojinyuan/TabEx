@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.33.** Group chips now better fill the tab label, with tighter spacing around group names and counts. See the [changelog](docs/DESIGN.md#changes).
+**Current version: v4.34.** Refined themes, top-bar layout and tab groups, with compact tabs and fully displayed group names. See the [changelog](docs/DESIGN.md#changes).
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -127,7 +127,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Mouse gestures** - Hold the right mouse button and draw in the file area to navigate back/forward, create or close tabs, and more. Gestures have a live trail and direction hint and can be disabled in Settings.
 - ✅ **Optional AI assistant sidebar** - A chat panel on the right can perform folder operations, read and write files, and run scripts with safety confirmations. HTTPS certificates are verified, and API keys are encrypted at rest.
 - ✅ **High-DPI support** - Detects display DPI and scales the UI dynamically for crisp high-resolution displays.
-- ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, status bar, menus, and scrollbars. Themes include Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors.
+- ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, status bar, menus, and scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
 - ✅ **Quick Open** - Press `Ctrl+P` to fuzzy-search open tabs, bookmarks, frequent folders, and recently closed tabs, or enter a path directly. Type `>` to switch to feature search.
 - ✅ **Chinese and English UI** - Switch between Chinese and English at the bottom of the Settings window.
 - ✅ **Network location disconnect notice** - If a network or mapped drive cannot be opened or times out, the tab shows the reason and “Retry” / “Reconnect” buttons. The notice disappears when the location is available again.

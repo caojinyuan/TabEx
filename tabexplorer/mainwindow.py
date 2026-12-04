@@ -700,14 +700,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
                     tab_ref = cs.widget(index)
             except Exception:
                 tab_ref = None
-        color_hex = str(getattr(tab_ref, 'bookmark_group_color', '') or '').strip() if tab_ref is not None else ''
         from PyQt5.QtGui import QColor
-        show_markers = bool(getattr(self, 'config', {}).get('show_tab_group_markers', True))
-        if color_hex and show_markers:
-            group_color = QColor(color_hex)
-            tab_widget.tabBar().setTabTextColor(index, group_color if _theme.is_dark() else group_color.darker(125))
-        else:
-            tab_widget.tabBar().setTabTextColor(index, QColor(_theme.fg("#505050")))
+        tab_widget.tabBar().setTabTextColor(index, QColor())
         tab_widget.setTabIcon(index, _pinned_tab_icon() if getattr(tab_ref, 'is_pinned', False) else QIcon())
         try:
             tab_widget.tabBar().update()
@@ -5467,7 +5461,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
         # 书签栏（使用自定义菜单栏）
         self.menu_bar = CustomMenuBar(self)
-        menu_bar_height = int(28 * getattr(self, 'dpi_scale', 1.0))
+        menu_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
         self.menu_bar.setFixedHeight(menu_bar_height)  # 设置菜单栏高度
         # 设置菜单栏的大小策略，允许它被压缩
         self.menu_bar.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
@@ -5479,7 +5473,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 padding: 2px 4px;
             }
             QMenuBar::item {
-                padding: 4px 10px;
+                padding: 4px 8px;
                 background: transparent;
                 border-radius: 4px;
                 min-width: 0px;

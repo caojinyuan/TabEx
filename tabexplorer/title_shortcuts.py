@@ -345,8 +345,10 @@ class TitleShortcutBar(QWidget):
             if widget:
                 widget.deleteLater()
 
-        # 提示文字固定在最左侧
-            self._hint_label = QLabel(tr("+ 拖入应用或快捷方式"))
+        hint = tr("+ 拖入应用或快捷方式")
+        self._hint_label = QLabel("+" if self._paths else hint)
+        self._hint_label.setToolTip(hint)
+        self._hint_label.setAccessibleName(hint)
         _theme.bind_style(self._hint_label, "QLabel { color: #888; font-size: 9pt; padding: 0 4px; }")
         self._hint_label.setAcceptDrops(True)
         self._hint_label.installEventFilter(self)

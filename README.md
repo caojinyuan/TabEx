@@ -4,7 +4,7 @@
 
 面向 **Windows x64** 的多标签页文件浏览器，类似 Clover。保留原生 Windows 文件视图，并提供标签管理、左右分屏、搜索和常用工具。
 
-**当前版本：v4.33**。优化分组标签高度及组名、数量间距，让分组标签更紧凑易读。详见[更新记录](docs/DESIGN.md#changes)。
+**当前版本：v4.34**。优化主题、顶部布局和标签分组显示；普通标签保持紧凑，分组名完整显示。详见[更新记录](docs/DESIGN.md#changes)。
 
 [下载发布版](https://github.com/caojinyuan/TabEx/releases/latest) · [功能动图](#demos) · [快速开始](#quickstart) · [使用说明](#usage) · [快捷键](#shortcuts) · [设计文档](docs/DESIGN.md)
 
@@ -127,7 +127,7 @@
 - ✅ **鼠标手势** - 文件区按住右键画线快速导航（后退/前进/新建/关闭标签等），带实时轨迹与方向提示，可在设置中开关
 - ✅ **AI 助手侧边栏** - 可选启用的右侧聊天面板，支持目录操作、文件读写、脚本执行和安全确认；请求校验 HTTPS 证书，API 密钥加密保存
 - ✅ **高 DPI 自适应** - 自动检测屏幕 DPI 并动态缩放 UI，高分屏显示清晰
-- ✅ **Windows 11 风格界面与颜色主题** - 圆角标签（活动标签与内容连成一体；深色主题下活动标签为白底，一眼可辨）、圆角地址框、系统原生界面字体、单行标题栏、状态栏/菜单/滚动条；内置 Light Modern、Dark Modern、Light+、Dark+、Monokai、Monokai Black（纯黑底配 Monokai 原色）、Solarized Light/Dark、One Dark Pro、GitHub Dark、高对比度（深/浅）和灰色主题，可跟随系统；“工具 → 颜色主题”中上下键实时预览，Windows 11 下系统标题栏同步配色
+- ✅ **Windows 11 风格界面与颜色主题** - 圆角标签、圆角地址框、系统原生界面字体、单行标题栏、状态栏/菜单/滚动条；内置 Explorer Light/Dark（中性色与橙色点缀）、Light Modern、Dark Modern、Light+、Dark+、Monokai、Monokai Black、Solarized Light/Dark、One Dark Pro、GitHub Dark、高对比度（深/浅）和灰色主题，可跟随系统；“工具 → 颜色主题”中上下键实时预览，Windows 11 下系统标题栏同步配色。文件列表和导航树仍由 Windows 原生视图提供，其布局和部分颜色由系统决定。
 - ✅ **快速打开** - `Ctrl+P` 在已开标签、书签、常用目录和最近关闭的标签之间模糊查找并跳转，也可直接输入路径打开；输入 `>` 切换到查找功能
 - ✅ **中英文界面** - 设置窗口底部切换中文 / English
 - ✅ **网络位置断线提示** - 网络/映射盘位置打不开或超时时，在标签内显示原因及“重试”“重新连接”按钮，恢复后自动消失

@@ -469,6 +469,7 @@ class InterfaceTests(unittest.TestCase):
         tabs.show()
         groups[1][0].hide()
         owner.show()
+        tabs.setCurrentIndex(0)
         self.app.processEvents()
         option = QStyleOptionTab()
         bar.initStyleOption(option, 0)
@@ -931,6 +932,32 @@ class InterfaceTests(unittest.TestCase):
                 patch.object(os.path, 'exists', side_effect=AssertionError('UI disk stat')):
             labels = self.module._tab_display_labels(paths)
         self.assertEqual(labels, [r'alpha\src [1]', r'beta\src', r'alpha\src [2]', 'D:\\', '回收站'])
+
+    def test_shortcut_hint_compacts_without_losing_drop_target(self):
+        from PyQt5.QtCore import QMimeData, QPointF, QUrl
+        from PyQt5.QtGui import QDropEvent
+        bar = self.module.TitleShortcutBar()
+        self.addCleanup(bar.deleteLater)
+        bar.set_shortcuts([])
+        self.assertEqual(bar._hint_label.text(), self.module.tr('+ 拖入应用或快捷方式'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'tool.exe'
+            path.touch()
+            bar.set_shortcuts([str(path)])
+            hint = bar._hint_label
+            self.assertEqual(hint.text(), '+')
+            self.assertTrue(hint.acceptDrops())
+            self.assertEqual(hint.toolTip(), self.module.tr('+ 拖入应用或快捷方式'))
+            received = []
+            bar.shortcutDropped.connect(received.append)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(path))])
+            event = QDropEvent(QPointF(1, 1), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            self.assertTrue(bar.eventFilter(hint, event))
+            self.assertEqual([os.path.normcase(os.path.normpath(item)) for item in received],
+                             [os.path.normcase(os.path.normpath(str(path)))])
+        bar.set_shortcuts([])
+        self.assertEqual(bar._hint_label.text(), self.module.tr('+ 拖入应用或快捷方式'))
 
     def test_toolbar_fallback_icons_are_distinct_and_render_without_native_apps(self):
         """程序未安装时使用本地SVG，所有工具图标可渲染且不同操作不再共用通用图标。"""

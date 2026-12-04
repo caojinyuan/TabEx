@@ -266,6 +266,19 @@ _THEMES = {theme.id: theme for theme in (
         'list-active-highlight-fg': '#BBE7FF', 'widget-bg': '#F3F3F3', 'widget-fg': '#616161',
         'widget-border': '#C8C8C8', 'picker-group-border': '#CCCEDB',
     }, native_style=True, prominent_statusbar=True),
+    ColorTheme('explorer_light', 'Explorer Light', 'light', {
+        'editor-bg': '#F8F8F8', 'fg': '#25282C', 'fg-muted': '#646970', 'focus-border': '#B8440B',
+        'chrome-bg': '#F0F0F0', 'chrome-border': '#DEDEDE', 'titlebar-bg': '#F0F0F0',
+        'tab-active-outline': '#DEDEDE',
+        'link-fg': '#A83D09', 'input-bg': '#E7E7E7', 'input-border': '#D4D4D4',
+        'button-bg': '#A83D09', 'button-hover-bg': '#8F3307',
+        'menu-bg': '#F8F8F8', 'menu-border': '#DADADA', 'menu-selection-bg': '#E9E9E9',
+        'menu-selection-fg': '#25282C', 'list-hover-bg': '#EDEDED', 'list-active-bg': '#F4E2DA',
+        'list-active-fg': '#25282C', 'list-active-border': '#B8440B', 'list-highlight-fg': '#A83D09',
+        'widget-bg': '#F8F8F8', 'widget-border': '#DEDEDE', 'selection-bg': '#F4E2DA',
+        'selection-fg': '#25282C', 'palette-window': '#F8F8F8', 'palette-base': '#FFFFFF',
+        'palette-button': '#EAEAEA',
+    }, remap=_light_remap('#F8F8F8')),
     ColorTheme('solarized_light', 'Solarized Light', 'light', {
         'editor-bg': '#FDF6E3', 'fg': '#53686F', 'fg-muted': '#6C8389', 'focus-border': '#B49471',
         'chrome-bg': '#EEE8D5', 'chrome-border': '#DDD6C1', 'tab-bar-bg': '#D9D2C2',
@@ -293,6 +306,19 @@ _THEMES = {theme.id: theme for theme in (
         'palette-base': '#181818', 'palette-alt-base': '#222222', 'palette-button': '#313131',
         'selection-bg': '#0078D4',
     }, remap=_dark_remap('#1F1F1F')),
+    ColorTheme('explorer_dark', 'Explorer Dark', 'dark', {
+        'editor-bg': '#151618', 'fg': '#D4D7DC', 'fg-muted': '#A0A3AA', 'focus-border': '#F68A3C',
+        'chrome-bg': '#101113', 'chrome-border': '#292A2D', 'titlebar-bg': '#101113',
+        'tab-active-bg': '#252629', 'tab-active-outline': '#343538',
+        'link-fg': '#F99A58', 'input-bg': '#222326', 'input-border': '#38393C',
+        'button-bg': '#A83D09', 'button-hover-bg': '#8F3307',
+        'menu-bg': '#202124', 'menu-border': '#37383B', 'menu-selection-bg': '#323336',
+        'menu-selection-fg': '#F2F2F2', 'list-hover-bg': '#292A2D', 'list-active-bg': '#303134',
+        'list-active-fg': '#F2F2F2', 'list-active-border': '#F68A3C', 'list-highlight-fg': '#F99A58',
+        'widget-bg': '#202124', 'widget-border': '#303134', 'selection-bg': '#303134',
+        'selection-fg': '#F2F2F2', 'palette-window': '#151618', 'palette-base': '#101113',
+        'palette-button': '#242528',
+    }, remap=_dark_remap('#151618')),
     ColorTheme('dark_plus', 'Dark+', 'dark', {
         'editor-bg': '#1E1E1E', 'fg': '#CCCCCC', 'fg-muted': '#9D9D9D', 'focus-border': '#007FD4',
         'chrome-bg': '#252526', 'chrome-border': '#333333', 'titlebar-bg': '#3C3C3C',
@@ -647,6 +673,17 @@ def line(value):
 def status_color(value):
     """状态栏里的彩色文字：强调色底的状态栏（Light+/Dark+）统一用状态栏前景色，否则按主题换算。"""
     return color('statusbar-fg') if _current.prominent_statusbar else fg(value)
+
+
+def group_chip_colors(group_color):
+    """Keep the group hue while ensuring the badge text remains readable."""
+    source = QColor(group_color)
+    if not source.isValid():
+        debug_print(f"[Theme] invalid tab group color: {group_color!r}")
+        source = qcolor('fg-muted')
+    background = _mix(_current.colors['tab-bar-bg'], source.name(), 0.75)
+    foreground = max(('#FFFFFF', '#000000'), key=lambda text: _contrast(text, background))
+    return background, foreground
 
 
 def group_tab_fill_alpha(group_color, active):

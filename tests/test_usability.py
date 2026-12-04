@@ -227,13 +227,11 @@ class ContextControlsTests(unittest.TestCase):
             self.assertFalse(bar.expanding())
             collapsed, expanded, plain = (bar.tabRect(i).width() for i in (0, 2, 3))
             self.assertFalse(bar.isTabVisible(1))
-            self.assertGreater(collapsed, expanded)
+            self.assertGreaterEqual(collapsed, expanded)
             for index in (0, 2, 3):
-                natural = super(app.CustomTabBar, bar).tabSizeHint(index).width()
-                natural -= max(0, bar.fontMetrics().horizontalAdvance(bar.tabText(index))
-                               - int(160 * w.dpi_scale))
-                expected = natural if index in (0, 2) else round(natural * 1.5)
-                self.assertEqual(bar.tabRect(index).width(), expected)
+                self.assertEqual(bar.tabRect(index).width(), bar.tabSizeHint(index).width())
+                self.assertGreaterEqual(bar.tabRect(index).width(), round(120 * w.dpi_scale))
+            self.assertEqual(plain, round(120 * w.dpi_scale))
             for index in (0, 2, 3):
                 self.assertGreater(bar.tabButton(index, bar.RightSide).width(), 0)
                 self.assertTrue(bar.tabRect(index).contains(bar.tabButton(index, bar.RightSide).geometry()))
@@ -242,23 +240,21 @@ class ContextControlsTests(unittest.TestCase):
             self.qt.processEvents()
             self.assertGreater(bar.tabRect(0).width(), collapsed)
             renamed_width = bar.tabRect(0).width()
+            self.assertIn('A much longer group name', bar.tabButton(0, bar.LeftSide).text())
             first.tab_group_collapsed = False
             w._apply_tab_grouping_for_pane(tabs)
             self.qt.processEvents()
             self.assertTrue(bar.isTabVisible(1))
-            self.assertLess(bar.tabRect(0).width(), renamed_width)
+            self.assertLessEqual(bar.tabRect(0).width(), renamed_width)
             first.tab_group_name = ''
             first.tab_group_collapsed = True
             w._apply_tab_grouping_for_pane(tabs)
             self.qt.processEvents()
             self.assertIsNotNone(bar.tabButton(0, bar.LeftSide))
-            natural = super(app.CustomTabBar, bar).tabSizeHint(0).width()
-            natural -= max(0, bar.fontMetrics().horizontalAdvance(bar.tabText(0))
-                           - int(160 * w.dpi_scale))
-            self.assertEqual(bar.tabSizeHint(0).width(), round(natural * 1.5))
+            self.assertGreaterEqual(bar.tabSizeHint(0).width(), round(120 * w.dpi_scale))
             tabs.setTabText(3, 'x' * 200)
             self.qt.processEvents()
-            self.assertLess(bar.tabSizeHint(3).width(), 350 * w.dpi_scale)
+            self.assertEqual(bar.tabSizeHint(3).width(), round(120 * w.dpi_scale))
 
     def test_address_bar_uses_larger_font_in_display_and_edit_modes(self):
         bar = self.panes[0].path_bar

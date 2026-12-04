@@ -17,7 +17,7 @@ class TitlebarMixin:
     def create_custom_titlebar(self, main_layout):
         """创建版本、启动区和工具按钮的一行标题栏。"""
         # 根据DPI调整工具栏高度（多 1px 给底部分隔线）
-        titlebar_height = int(32 * getattr(self, 'dpi_scale', 1.0)) + 1
+        titlebar_height = int(36 * getattr(self, 'dpi_scale', 1.0)) + 1
         titlebar = QWidget()
         titlebar.setObjectName('tabexTitleBar')
         titlebar.setFixedHeight(titlebar_height)
@@ -279,7 +279,7 @@ class TitlebarMixin:
             (self.ai_chat_btn, 'help-contents', QStyle.SP_MessageBoxInformation),
         )
         toolbar_style = (
-            'QPushButton, QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px;'
+            'QPushButton, QToolButton { background: transparent; border: 1px solid transparent; border-radius: 6px;'
             ' padding: 0; color: @titlebar-fg; }'
             'QPushButton:hover:!disabled, QToolButton:hover:!disabled { background: @toolbar-hover-bg; }'
             'QPushButton:pressed, QToolButton:pressed { background: @toolbar-active-bg; }'
