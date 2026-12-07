@@ -1,6 +1,7 @@
 """设置窗口。"""
 
 import os
+import sys
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
@@ -15,6 +16,29 @@ from .hotkeys import (
 )
 from .widgets import show_toast
 from .updates import UPDATE_RELEASES_PAGE
+
+
+class OptionalComponentWorker(QThread):
+    progress = pyqtSignal(str, str)  # component id, status
+    completed = pyqtSignal(str, bool, str)  # component id, success, error
+
+    def __init__(self, component_id, parent=None, uninstall=False):
+        super().__init__(parent)
+        self.component_id = component_id
+        self.uninstall = uninstall
+
+    def run(self):
+        from .optional_components import install_component, remove_component
+        try:
+            operation = remove_component if self.uninstall else install_component
+            operation(
+                self.component_id,
+                lambda message: self.progress.emit(self.component_id, message),
+            )
+        except Exception as error:
+            self.completed.emit(self.component_id, False, str(error) or type(error).__name__)
+        else:
+            self.completed.emit(self.component_id, True, '')
 
 
 def parse_model_names(payload):
@@ -77,6 +101,7 @@ class SettingsDialog(QDialog):
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
         from PyQt5.QtWidgets import QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
+        self._component_workers = {}
 
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
@@ -93,6 +118,12 @@ class SettingsDialog(QDialog):
         ai_page = QWidget()
         ai_page_layout = QVBoxLayout(ai_page)
         ai_page_layout.setSpacing(6)
+        self.ai_page = ai_page
+
+        mcp_page = QWidget()
+        mcp_page_layout = QVBoxLayout(mcp_page)
+        mcp_page_layout.setSpacing(6)
+        self.mcp_page = mcp_page
 
         advanced_page = QWidget()
         advanced_layout = QVBoxLayout(advanced_page)
@@ -371,6 +402,63 @@ class SettingsDialog(QDialog):
         external_tools_button.clicked.connect(self.edit_external_tools)
         tools_page_layout.addWidget(external_tools_button)
 
+        components_group = QGroupBox(tr("可选功能组件"))
+        components_layout = QVBoxLayout()
+        components_layout.setSpacing(6)
+        components_help = QLabel(tr(
+            "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；"
+            "源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
+        ))
+        components_help.setWordWrap(True)
+        components_layout.addWidget(components_help)
+        self._component_status_labels = {}
+        self._component_buttons = {}
+        from .optional_components import (
+            COMPONENTS, component_error, component_installed, component_removal_pending,
+        )
+        feature_config = config.get('optional_components', {})
+        if not isinstance(feature_config, dict):
+            feature_config = {}
+        self.optional_component_checkboxes = {}
+        for component_id, component in COMPONENTS.items():
+            row = QHBoxLayout()
+            checkbox = QCheckBox(tr("启用 {}").format(tr(component['name'])), self)
+            status = QLabel(self)
+            pending_removal = getattr(sys, 'frozen', False) and component_removal_pending(component_id)
+            installed = component_installed(component_id)
+            checkbox.setEnabled(not pending_removal)
+            checkbox.setChecked(bool(feature_config.get(component_id, False)) and installed)
+            error = component_error(component_id)
+            if pending_removal and error:
+                status.setText(tr("卸载未完成：{}").format(error))
+            elif pending_removal:
+                status.setText(tr("重启后卸载"))
+            elif error:
+                status.setText(tr("组件加载警告：{}").format(error))
+            else:
+                status.setText(tr("已安装") if installed else tr("未安装"))
+            button = QPushButton(
+                    tr("卸载") if installed else tr("下载并安装"),
+                self,
+            )
+            button.setEnabled(not pending_removal)
+            button.clicked.connect(
+                lambda _checked=False, key=component_id: self._manage_optional_component(key)
+            )
+            checkbox.toggled.connect(
+                lambda checked, key=component_id: self._optional_component_toggled(key, checked)
+            )
+            row.addWidget(checkbox, 1)
+            row.addWidget(status)
+            row.addWidget(button)
+            components_layout.addLayout(row)
+            self.optional_component_checkboxes[component_id] = checkbox
+            self._component_status_labels[component_id] = status
+            self._component_buttons[component_id] = button
+        components_group.setLayout(components_layout)
+        compact_groupbox(components_group)
+        tools_page_layout.addWidget(components_group)
+
         # 快捷键设置组
         hotkey_group = self._create_hotkey_group(config, compact_widget)
         compact_groupbox(hotkey_group)
@@ -388,45 +476,49 @@ class SettingsDialog(QDialog):
         ai_layout.addWidget(self.ai_enabled_cb)
 
         # ── 免费服务商预设 ──────────────────────────────────────────────────────
-        # 格式: (显示名称, api_url, 默认model, 获取Key说明)
+        # 格式: (显示名称, api_url, 默认model, 获取Key说明, VIO Agent 模式)
         _AI_PRESETS = [
-            (tr("── 请选择预设服务商 ──"), "", "", ""),
+            (tr("── 请选择预设服务商 ──"), "", "", "", False),
             (tr("Groq（免费·极速·推荐）"),
              "https://api.groq.com/openai/v1",
              "llama-3.3-70b-versatile",
-             tr("免费注册获取Key: https://console.groq.com/keys")),
+             tr("免费注册获取Key: https://console.groq.com/keys"), False),
             (tr("SiliconFlow 硅基流动（免费额度·国内快）"),
              "https://api.siliconflow.cn/v1",
              "Qwen/Qwen2.5-7B-Instruct",
-             tr("免费注册获取Key: https://cloud.siliconflow.cn")),
+             tr("免费注册获取Key: https://cloud.siliconflow.cn"), False),
             (tr("DeepSeek（注册送额度·中文强）"),
              "https://api.deepseek.com/v1",
              "deepseek-chat",
-             tr("注册获取Key: https://platform.deepseek.com/api_keys")),
+             tr("注册获取Key: https://platform.deepseek.com/api_keys"), False),
             (tr("Google Gemini（免费版）"),
              "https://generativelanguage.googleapis.com/v1beta/openai",
              "gemini-2.0-flash",
-             tr("免费获取Key: https://aistudio.google.com/app/apikey")),
+             tr("免费获取Key: https://aistudio.google.com/app/apikey"), False),
             (tr("OpenRouter（含永久免费模型）"),
              "https://openrouter.ai/api/v1",
              "meta-llama/llama-3.3-70b-instruct:free",
-             tr("注册获取Key: https://openrouter.ai/keys")),
+             tr("注册获取Key: https://openrouter.ai/keys"), False),
             (tr("本地 LM Studio（无需Key）"),
              "http://localhost:1234/v1",
              "local-model",
-             tr("启动 LM Studio → Local Server 后使用")),
+             tr("启动 LM Studio → Local Server 后使用"), False),
             (tr("本地 Ollama（无需Key）"),
              "http://localhost:11434/v1",
              "qwen2.5:7b",
-             tr("安装 Ollama 并运行模型后使用")),
-            (tr("── 自定义（手动填写下方） ──"), "", "", ""),
+             tr("安装 Ollama 并运行模型后使用"), False),
+            (tr("VIO Agent（服务器端 MCP）"),
+             "https://vio.automotive-wan.com:446",
+             "Default",
+             tr("使用 VIO API Token（不是账号密码）；获取 Agent 列表并选择已配置 MCP 的 Agent。"), True),
+            (tr("── 自定义（手动填写下方） ──"), "", "", "", False),
         ]
 
         preset_row = QHBoxLayout()
         preset_row.addWidget(QLabel(tr("快速选择:")))
         self.ai_preset_combo = _CB2()
-        for name, url, model, tip in _AI_PRESETS:
-            self.ai_preset_combo.addItem(name, (url, model, tip))
+        for name, url, model, tip, vio_agent_mode in _AI_PRESETS:
+            self.ai_preset_combo.addItem(name, (url, model, tip, vio_agent_mode))
         self.ai_preset_combo.setToolTip(tr("选择预设后自动填充地址和模型名，然后只需粘贴对应的 API Key"))
         preset_row.addWidget(self.ai_preset_combo, 1)
         ai_layout.addLayout(preset_row)
@@ -443,10 +535,12 @@ class SettingsDialog(QDialog):
         ai_layout.addWidget(self.ai_key_tip_label)
 
         def _on_preset_changed(idx):
-            url, model, tip = self.ai_preset_combo.itemData(idx)
+            url, model, tip, vio_agent_mode = self.ai_preset_combo.itemData(idx)
             if url:
                 self.ai_api_url_edit.setText(url)
                 self.ai_model_combo.setCurrentText(model)
+            if hasattr(self, "ai_vio_agent_mode_cb"):
+                self.ai_vio_agent_mode_cb.setChecked(vio_agent_mode)
             if tip:
                 self.ai_key_tip_label.setText(f"💡 {tip}")
                 self.ai_key_tip_label.setVisible(True)
@@ -514,6 +608,19 @@ class SettingsDialog(QDialog):
         _theme.bind_style(self.ai_model_status, "color:#666; font-size:8.5pt; padding:0 4px;")
         ai_layout.addWidget(self.ai_model_status)
 
+        self.ai_vio_agent_mode_cb = QCheckBox(
+            tr("VIO Agent 模式（系统提示词和 MCP 工具由 VIO Agent 端配置）")
+        )
+        self.ai_vio_agent_mode_cb.setChecked(
+            bool(config.get("ai_chat", {}).get("vio_agent_mode", False))
+        )
+        self.ai_vio_agent_mode_cb.setToolTip(tr(
+            "此模式只向 VIO 发送 user/assistant 消息；VIO Agent 负责系统提示词和 MCP 工具。"
+            "请在 VIO 中配置并授权 TabEx MCP。TabEx 不执行此模式下回复中的本地操作指令。"
+            "API 密钥填写 VIO API Token，不是账号密码。"
+        ))
+        ai_layout.addWidget(self.ai_vio_agent_mode_cb)
+
         def _fetch_ai_models():
             api_url = self.ai_api_url_edit.text().strip().rstrip("/")
             if not api_url:
@@ -542,6 +649,13 @@ class SettingsDialog(QDialog):
         self.ai_system_prompt_edit.setPlaceholderText(tr("留空则使用内置提示词（支持文件、目录、脚本与 Git 指令）"))
         self.ai_system_prompt_edit.setPlainText(config.get("ai_chat", {}).get("system_prompt", ""))
         ai_layout.addWidget(self.ai_system_prompt_edit)
+
+        def _update_system_prompt_enabled(vio_agent_mode):
+            sp_label.setEnabled(not vio_agent_mode)
+            self.ai_system_prompt_edit.setEnabled(not vio_agent_mode)
+
+        self.ai_vio_agent_mode_cb.toggled.connect(_update_system_prompt_enabled)
+        _update_system_prompt_enabled(self.ai_vio_agent_mode_cb.isChecked())
         # 面板宽度
         panel_w_row = QHBoxLayout()
         panel_w_row.addWidget(QLabel(tr("面板宽度 (px):")))
@@ -556,11 +670,78 @@ class SettingsDialog(QDialog):
         compact_groupbox(ai_group)
         ai_page_layout.addWidget(ai_group)
 
+        mcp_group = QGroupBox(tr("MCP 服务"))
+        mcp_layout = QVBoxLayout()
+        mcp_config = config.get("mcp", {})
+        self.mcp_enabled_cb = QCheckBox(tr("启用 MCP 服务（允许外部 AI 应用调用 TabEx 工具）"))
+        self.mcp_enabled_cb.setChecked(bool(mcp_config.get("enabled", False)))
+        mcp_layout.addWidget(self.mcp_enabled_cb)
+
+        from PyQt5.QtWidgets import QSpinBox as _McpSpinBox
+        mcp_host_row = QHBoxLayout()
+        mcp_host_row.addWidget(QLabel(tr("监听地址:")))
+        self.mcp_host_edit = QLineEdit()
+        self.mcp_host_edit.setText(str(mcp_config.get("host", "127.0.0.1")))
+        mcp_host_row.addWidget(self.mcp_host_edit, 1)
+        mcp_host_row.addWidget(QLabel(tr("端口:")))
+        self.mcp_port_spin = _McpSpinBox()
+        self.mcp_port_spin.setRange(1024, 65535)
+        self.mcp_port_spin.setValue(int(mcp_config.get("port", 8765)))
+        mcp_host_row.addWidget(self.mcp_port_spin)
+        mcp_layout.addLayout(mcp_host_row)
+
+        mcp_token_row = QHBoxLayout()
+        mcp_token_row.addWidget(QLabel(tr("Bearer Token:")))
+        self.mcp_token_edit = QLineEdit()
+        token = str(mcp_config.get("token", "") or "")
+        if not token:
+            import secrets
+            token = secrets.token_urlsafe(32)
+        self.mcp_token_edit.setText(token)
+        self.mcp_token_edit.setEchoMode(QLineEdit.Password)
+        mcp_token_row.addWidget(self.mcp_token_edit, 1)
+        self.mcp_token_visible_cb = QCheckBox(tr("显示"))
+        self.mcp_token_visible_cb.toggled.connect(
+            lambda visible: self.mcp_token_edit.setEchoMode(
+                QLineEdit.Normal if visible else QLineEdit.Password
+            )
+        )
+        mcp_token_row.addWidget(self.mcp_token_visible_cb)
+        self.mcp_token_generate_btn = QPushButton(tr("重新生成"))
+        self.mcp_token_generate_btn.clicked.connect(self._generate_mcp_token)
+        mcp_token_row.addWidget(self.mcp_token_generate_btn)
+        mcp_layout.addLayout(mcp_token_row)
+
+        self.mcp_endpoint_label = QLabel()
+        self.mcp_endpoint_label.setWordWrap(True)
+        mcp_layout.addWidget(self.mcp_endpoint_label)
+        mcp_security_label = QLabel(tr(
+            "默认仅监听本机。若 VIO 在另一台机器上，监听地址需设为 0.0.0.0，并在 VIO 中使用此电脑可达的地址。"
+            "HTTP 不加密；非本机访问请仅在可信网络使用，并通过 HTTPS 反向代理保护连接。"
+        ))
+        mcp_security_label.setWordWrap(True)
+        _theme.bind_style(mcp_security_label, "color:#8a4b08; font-size:9pt; padding:4px;")
+        mcp_layout.addWidget(mcp_security_label)
+
+        def _update_mcp_endpoint(*_args):
+            self.mcp_endpoint_label.setText(tr("MCP 地址: http://{}:{}/mcp").format(
+                self.mcp_host_edit.text().strip() or "127.0.0.1",
+                self.mcp_port_spin.value(),
+            ))
+
+        self.mcp_host_edit.textChanged.connect(_update_mcp_endpoint)
+        self.mcp_port_spin.valueChanged.connect(_update_mcp_endpoint)
+        _update_mcp_endpoint()
+        mcp_group.setLayout(mcp_layout)
+        compact_groupbox(mcp_group)
+        mcp_page_layout.addWidget(mcp_group)
+
         # 各页末尾加弹性空间
         general_layout.addStretch(1)
         input_layout.addStretch(1)
         tools_page_layout.addStretch(1)
         ai_page_layout.addStretch(1)
+        mcp_page_layout.addStretch(1)
         advanced_layout.addStretch(1)
 
         # 组装分页
@@ -568,6 +749,7 @@ class SettingsDialog(QDialog):
         self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
         self.settings_tabs.addTab(tools_page, tr("工具集成"))
         self.settings_tabs.addTab(ai_page, tr("AI 助手"))
+        self.settings_tabs.addTab(mcp_page, tr("MCP"))
         self.settings_tabs.addTab(advanced_page, tr("高级"))
 
         # 创建主垂直布局，放置内容和底部区域
@@ -826,6 +1008,10 @@ class SettingsDialog(QDialog):
         for command, _enable_key, default, _label in HOTKEY_COMMANDS:
             self.hotkey_edits[command].setKeySequence(QKeySequence(default, QKeySequence.PortableText))
 
+    def _generate_mcp_token(self):
+        import secrets
+        self.mcp_token_edit.setText(secrets.token_urlsafe(32))
+
     def _collect_hotkey_bindings(self):
         """读取按键框，返回 (规范化后的绑定, 错误说明列表)。"""
         from PyQt5.QtGui import QKeySequence
@@ -854,14 +1040,193 @@ class SettingsDialog(QDialog):
             self.external_tools = dialog.tools
         dialog.deleteLater()
 
+    def _manage_optional_component(self, component_id):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed, remove_component
+
+        component = COMPONENTS[component_id]
+        button = self._component_buttons[component_id]
+        status = self._component_status_labels[component_id]
+        if self._component_workers:
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待当前组件操作完成。"))
+            return
+        if component_installed(component_id):
+            frozen = getattr(sys, 'frozen', False)
+            message = tr("确定卸载 {} 吗？").format(tr(component['name']))
+            if not frozen:
+                message += '\n\n' + tr(
+                    "将从当前 Python 环境卸载该组件的主要包，可能影响构建和测试。"
+                    "其他可能共用的依赖会保留。\nPython：{}"
+                ).format(sys.executable)
+            answer = QMessageBox.question(
+                self, tr("卸载可选组件"), message,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            if not frozen:
+                self._start_optional_component_operation(component_id, uninstall=True)
+                return
+            try:
+                remove_component(component_id)
+            except OSError as error:
+                QMessageBox.warning(self, tr("卸载失败"), str(error))
+                return
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+            checkbox.setEnabled(False)
+            status.setText(tr("重启后卸载"))
+            button.setEnabled(False)
+            QMessageBox.information(self, tr("可选组件"), tr("将在 TabEx 下次启动时卸载该组件。"))
+            return
+
+        self._start_optional_component_install(component_id)
+
+    def _optional_component_toggled(self, component_id, enabled):
+        from .optional_components import component_installed
+        if enabled and not component_installed(component_id):
+            self._start_optional_component_install(component_id)
+
+    def _start_optional_component_install(self, component_id):
+        self._start_optional_component_operation(component_id, uninstall=False)
+
+    def _start_optional_component_operation(self, component_id, uninstall):
+        if self._component_workers:
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待当前组件操作完成。"))
+            if not uninstall:
+                checkbox = self.optional_component_checkboxes[component_id]
+                checkbox.blockSignals(True)
+                checkbox.setChecked(False)
+                checkbox.blockSignals(False)
+            return
+        status = self._component_status_labels[component_id]
+        button = self._component_buttons[component_id]
+        button.setEnabled(False)
+        self.optional_component_checkboxes[component_id].setEnabled(False)
+        status.setText(tr("正在准备卸载…") if uninstall else tr("正在准备安装…"))
+        worker = OptionalComponentWorker(component_id, self, uninstall=uninstall)
+        self._component_workers[component_id] = worker
+        worker.progress.connect(
+            lambda key, message: self._component_status_labels[key].setText(message)
+        )
+        worker.completed.connect(self._optional_component_removed if uninstall
+                                 else self._optional_component_completed)
+        worker.finished.connect(lambda key=component_id: self._component_workers.pop(key, None))
+        worker.start()
+
+    def _optional_component_completed(self, component_id, success, error):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed
+
+        component = COMPONENTS[component_id]
+        installed = success and component_installed(component_id)
+        status = self._component_status_labels[component_id]
+        button = self._component_buttons[component_id]
+        status.setText(tr("已安装") if installed else tr("未安装"))
+        button.setText(tr("卸载") if installed else tr("下载并安装"))
+        button.setEnabled(True)
+        self.optional_component_checkboxes[component_id].setEnabled(True)
+        if installed:
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(True)
+            checkbox.blockSignals(False)
+            QMessageBox.information(
+                self, tr("可选组件"),
+                tr("{} 已安装。请重启 TabEx 后使用。").format(tr(component['name'])),
+            )
+        else:
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+            QMessageBox.warning(self, tr("安装失败"), error or tr("组件安装后未检测到所需模块。"))
+
+    def _optional_component_removed(self, component_id, success, error):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed
+
+        installed = component_installed(component_id)
+        checkbox = self.optional_component_checkboxes[component_id]
+        checkbox.setEnabled(True)
+        if not installed:
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+        self._component_status_labels[component_id].setText(tr("已安装") if installed else tr("未安装"))
+        button = self._component_buttons[component_id]
+        button.setText(tr("卸载") if installed else tr("下载并安装"))
+        button.setEnabled(True)
+        if success and not installed:
+            QMessageBox.information(
+                self, tr("可选组件"),
+                tr("{} 已卸载。请重启 TabEx 后重新安装或使用。").format(tr(COMPONENTS[component_id]['name'])),
+            )
+        else:
+            QMessageBox.warning(self, tr("卸载失败"), error or tr("卸载后仍检测到组件，请检查其他 Python 包路径。"))
+
+    def reject(self):
+        if any(worker.isRunning() for worker in self._component_workers.values()):
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待组件操作完成后再关闭设置窗口。"))
+            return
+        super().reject()
+
     def accept(self):
         """保存设置"""
+        from PyQt5.QtWidgets import QMessageBox
+        if any(worker.isRunning() for worker in self._component_workers.values()):
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待组件操作完成后再关闭设置窗口。"))
+            return
         hotkey_bindings, hotkey_errors = self._collect_hotkey_bindings()
         if hotkey_errors:
             from PyQt5.QtWidgets import QMessageBox
             self.settings_tabs.setCurrentWidget(self._hotkey_group.parentWidget())
             QMessageBox.warning(self, tr("快捷键冲突"), '\n'.join(hotkey_errors))
             return
+        if self.ai_vio_agent_mode_cb.isChecked():
+            vio_model = self.ai_model_combo.currentText().strip()
+            if not vio_model or vio_model.upper().startswith("VIO:"):
+                self.settings_tabs.setCurrentWidget(self.ai_page)
+                QMessageBox.warning(
+                    self, tr("VIO Agent 设置无效"),
+                    tr("请获取 VIO 模型/Agent 列表并选择一个 Agent；VIO: 前缀的直连模型已停用。"),
+                )
+                return
+        import ipaddress
+        mcp_enabled = self.mcp_enabled_cb.isChecked()
+        mcp_host = self.mcp_host_edit.text().strip()
+        try:
+            parsed_host = ipaddress.ip_address(mcp_host)
+            if not isinstance(parsed_host, ipaddress.IPv4Address):
+                raise ValueError("IPv4 address required")
+        except ValueError:
+            if mcp_enabled:
+                self.settings_tabs.setCurrentWidget(self.mcp_page)
+                QMessageBox.warning(self, tr("MCP 设置无效"), tr("监听地址必须是有效的 IPv4 地址。"))
+                return
+            mcp_host = "127.0.0.1"
+            parsed_host = ipaddress.ip_address(mcp_host)
+        mcp_token = self.mcp_token_edit.text().strip()
+        if mcp_enabled and (len(mcp_token) < 24 or not mcp_token.isascii()):
+            self.settings_tabs.setCurrentWidget(self.mcp_page)
+            QMessageBox.warning(
+                self, tr("MCP 设置无效"),
+                tr("启用 MCP 时，Bearer Token 至少需要 24 个 ASCII 字符。"),
+            )
+            return
+        if mcp_enabled and not parsed_host.is_loopback:
+            answer = QMessageBox.warning(
+                self, tr("MCP 网络监听风险"),
+                tr("非本机 MCP 连接使用未加密的 HTTP，Bearer Token 和文件内容可能被同一网络上的其他设备截获。"
+                   "建议仅绑定本机，或通过 HTTPS 反向代理保护。仍要启用吗？"),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
         # 保存所有设置到 parent (MainWindow)
         if self.parent():
             # 处理开机启动设置
@@ -887,6 +1252,10 @@ class SettingsDialog(QDialog):
             self.parent().config["preferred_terminal_tool"] = normalize_terminal_tool_name(self.preferred_terminal_combo.currentData())
             if self.external_tools is not None:
                 self.parent().config["external_tools"] = self.external_tools
+            self.parent().config['optional_components'] = {
+                component_id: checkbox.isChecked()
+                for component_id, checkbox in self.optional_component_checkboxes.items()
+            }
             # 保存路径栏分隔符设置
             self.parent().config["breadcrumb_copy_separator"] = self.path_separator_combo.currentData()
             
@@ -945,8 +1314,15 @@ class SettingsDialog(QDialog):
                 "api_key": self.ai_api_key_edit.text().strip(),
                 "model": self.ai_model_combo.currentText().strip() or "gpt-3.5-turbo",
                 "system_prompt": self.ai_system_prompt_edit.toPlainText().strip(),
+                "vio_agent_mode": self.ai_vio_agent_mode_cb.isChecked(),
                 "panel_width": self.ai_panel_width_spin.value(),
                 "allow_insecure_tls": self.ai_insecure_tls_cb.isChecked(),
+            }
+            self.parent().config["mcp"] = {
+                "enabled": mcp_enabled,
+                "host": mcp_host,
+                "port": self.mcp_port_spin.value(),
+                "token": mcp_token,
             }
 
             # 保存语言设置并应用

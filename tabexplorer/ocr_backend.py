@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .debuglog import debug_print
 from .i18n import _set_app_language, tr
+from .optional_components import component_installed
 
 
 MODEL_FILES = {
@@ -18,11 +19,15 @@ class OcrError(RuntimeError):
 
 
 def _load_engine():
+    if not component_installed('ocr'):
+        raise OcrError(tr("请先在“设置 → 工具集成”中安装离线 OCR 组件。"))
     try:
         import rapidocr
         from rapidocr import RapidOCR
     except ImportError as error:
-        raise OcrError(tr("缺少 RapidOCR 组件，请重新运行依赖安装脚本；EXE 用户请重新安装完整版本。")) from error
+        raise OcrError(tr(
+            "缺少离线 OCR 组件，请在“设置 → 工具集成”中安装；EXE 用户需联网下载，源码用户可重新运行安装脚本。"
+        )) from error
     models = Path(rapidocr.__file__).parent / 'models'
     params = {
         'Global.log_level': 'error',
@@ -62,6 +67,8 @@ def _format_result(result):
 def recognize_process(image_bytes, connection, ui_language):
     _set_app_language(ui_language)
     try:
+        if not component_installed('ocr'):
+            raise OcrError(tr("请先在“设置 → 工具集成”中安装离线 OCR 组件。"))
         import cv2
         import numpy as np
         engine = _load_engine()

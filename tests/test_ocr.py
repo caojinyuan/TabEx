@@ -14,10 +14,11 @@ from unittest.mock import AsyncMock, Mock, patch
 from PyQt5.QtCore import QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPixmap
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QDialog
+from PyQt5.QtWidgets import QApplication, QDialog, QWidget
 
 from tabexplorer import ocr, ocr_backend, screenshot
 from tabexplorer.i18n import _LANG_EN
+from tabexplorer.optional_components import component_installed
 
 
 def _sample_image():
@@ -48,6 +49,15 @@ class OcrTests(unittest.TestCase):
         self.addCleanup(dialog.shutdown)
         return dialog
 
+    def make_controller(self, enabled=True):
+        owner = QWidget()
+        owner.config = {'optional_components': {'ocr': enabled}}
+        self.addCleanup(owner.deleteLater)
+        controller = screenshot.ScreenshotController(parent=owner)
+        self.addCleanup(controller.shutdown)
+        return controller
+
+    @unittest.skipUnless(component_installed('ocr'), 'optional OCR dependencies are not installed')
     def test_native_chinese_mixed_and_english_recognition(self):
         image = _sample_image()
         text = asyncio.run(ocr.recognize_image(image))
@@ -74,9 +84,11 @@ class OcrTests(unittest.TestCase):
                 asyncio.run(ocr.recognize_image(_sample_image(), 'xx'))
             load.assert_not_called()
 
+    @unittest.skipUnless(component_installed('ocr'), 'optional OCR dependencies are not installed')
     def test_missing_models_are_explicit_and_never_downloaded(self):
         import rapidocr
-        with patch.object(ocr_backend.Path, 'is_file', return_value=False), \
+        with patch.object(ocr_backend, 'component_installed', return_value=True), \
+                patch.object(ocr_backend.Path, 'is_file', return_value=False), \
                 patch.object(rapidocr, 'RapidOCR') as engine:
             with self.assertRaisesRegex(ocr.OcrError, 'PP-OCRv6_det_small'):
                 ocr_backend._load_engine()
@@ -90,13 +102,16 @@ class OcrTests(unittest.TestCase):
                 raise ModuleNotFoundError(name)
             return original_import(name, *args, **kwargs)
 
-        with patch('builtins.__import__', side_effect=missing):
+        with patch.object(ocr_backend, 'component_installed', return_value=True), \
+                patch('builtins.__import__', side_effect=missing):
             with self.assertRaisesRegex(ocr.OcrError, 'EXE'):
                 ocr_backend._load_engine()
 
+    @unittest.skipUnless(component_installed('ocr'), 'optional OCR dependencies are not installed')
     def test_all_engine_models_have_explicit_existing_paths(self):
         import rapidocr
-        with patch.object(rapidocr, 'RapidOCR') as engine:
+        with patch.object(ocr_backend, 'component_installed', return_value=True), \
+                patch.object(rapidocr, 'RapidOCR') as engine:
             ocr_backend._load_engine()
         params = engine.call_args.kwargs['params']
         for stage in ocr_backend.MODEL_FILES:
@@ -117,7 +132,9 @@ class OcrTests(unittest.TestCase):
                     return Mock()
                 return original_import(name, *args, **kwargs)
 
-            with patch.object(sys, 'argv', arguments), patch('builtins.__import__', side_effect=track):
+            with patch('tabexplorer.optional_components.component_installed', return_value=True), \
+                    patch('tabexplorer.optional_components.activate_optional_component_paths'), \
+                    patch.object(sys, 'argv', arguments), patch('builtins.__import__', side_effect=track):
                 runpy.run_path(str(hook))
             self.assertEqual(len(native_imports), expected_calls)
 
@@ -250,9 +267,9 @@ class OcrTests(unittest.TestCase):
             await asyncio.sleep(10)
 
         recognize = AsyncMock(side_effect=slow)
-        controller = screenshot.ScreenshotController()
-        self.addCleanup(controller.shutdown)
-        with patch.object(ocr, 'recognize_image', recognize):
+        controller = self.make_controller()
+        with patch('tabexplorer.optional_components.component_installed', return_value=True), \
+                patch.object(ocr, 'recognize_image', recognize):
             controller.recognize(_sample_image())
             dialog = controller._ocr_dialog
             self.wait_for(lambda: recognize.await_count == 1)
@@ -277,9 +294,9 @@ class OcrTests(unittest.TestCase):
                     self.assertFalse(dialog.copy_button.isEnabled())
 
     def test_controller_replaces_dialog_and_shutdown_cancels_pending_start(self):
-        controller = screenshot.ScreenshotController()
-        self.addCleanup(controller.shutdown)
-        with patch.object(screenshot.QTimer, 'singleShot'):
+        controller = self.make_controller()
+        with patch('tabexplorer.optional_components.component_installed', return_value=True), \
+                patch.object(screenshot.QTimer, 'singleShot'):
             controller.recognize(_sample_image())
             first = controller._ocr_dialog
             controller.recognize(_sample_image())
@@ -294,6 +311,16 @@ class OcrTests(unittest.TestCase):
             third.recognize()
             self.assertIsNone(third._worker)
             self.assertIsNone(controller._ocr_dialog)
+
+    def test_controller_requires_ocr_to_be_enabled_in_settings(self):
+        owner = QWidget()
+        owner.config = {'optional_components': {'ocr': False}}
+        notices = []
+        controller = self.make_controller(enabled=False)
+        controller._notify = lambda *values: notices.append(values)
+        controller.recognize(_sample_image())
+        self.assertIsNone(controller._ocr_dialog)
+        self.assertEqual(len(notices), 1)
 
     def test_dynamic_ocr_labels_are_translated(self):
         labels = [label for _code, label in ocr.LANGUAGES]

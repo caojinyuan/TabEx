@@ -1532,6 +1532,18 @@ class ScreenshotController(QObject):
         window.raise_()
 
     def recognize(self, image):
+        owner = self.parent()
+        config = getattr(owner, 'config', {})
+        optional_components = config.get('optional_components', {}) if isinstance(config, dict) else {}
+        if not isinstance(optional_components, dict) or not optional_components.get('ocr', False):
+            if self._notify:
+                self._notify(tr("请在“设置 → 工具集成”中启用离线 OCR。"), 'info')
+            return
+        from .optional_components import component_installed
+        if not component_installed('ocr'):
+            if self._notify:
+                self._notify(tr("请先在“设置 → 工具集成”中安装离线 OCR 组件。"), 'warning')
+            return
         if self._ocr_dialog is not None:
             self._ocr_dialog.shutdown()
             self._ocr_dialog.deleteLater()

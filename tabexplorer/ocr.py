@@ -77,13 +77,11 @@ class OcrWorker(QThread):
                     raise asyncio.CancelledError
                 await asyncio.wait((task,), timeout=0.05)
             return await task
-        finally:
+        except asyncio.CancelledError:
             if not task.done():
                 task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+                await asyncio.gather(task, return_exceptions=True)
+            raise
 
     def run(self):
         try:
@@ -92,7 +90,7 @@ class OcrWorker(QThread):
                 self.completed.emit(text, '')
         except asyncio.CancelledError:
             return
-        except TimeoutError:
+        except asyncio.TimeoutError:
             self.completed.emit('', tr("文字识别超时，请缩小选区后重试。"))
         except Exception as error:
             debug_print(f"[OCR] recognition failed: {type(error).__name__}: {error}")

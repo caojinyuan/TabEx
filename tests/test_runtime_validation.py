@@ -80,6 +80,14 @@ class RuntimeBudgetTests(unittest.TestCase):
                     host.finish.assert_called_once()
                     self.assertIn('OCR validation failed', host.finish.call_args.args[0])
 
+    def test_core_runtime_validation_skips_uninstalled_optional_ocr(self):
+        from tabexplorer.runtime_validation import RuntimeValidation
+        host = types.SimpleNamespace(ocr_result=None)
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            RuntimeValidation.start_ocr(host)
+        self.assertEqual(host.ocr_result, {
+            'ok': None, 'skipped': 'optional component not installed'})
+
     def test_invalid_budget_configuration_rejected_before_launch(self):
         from tools.validate_runtime import validate
         with tempfile.TemporaryDirectory() as directory:

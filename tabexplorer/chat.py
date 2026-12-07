@@ -19,6 +19,19 @@ from .fileops import _atomic_reviewed_write, _confirm_file_preview
 from .ai_actions import _AiActionMethods, AiActionWorker
 
 
+def _build_chat_payload(messages, model, stream=True, vio_agent_mode=False):
+    if vio_agent_mode:
+        messages = [
+            message for message in messages
+            if message.get("role") in ("user", "assistant")
+        ]
+    return {
+        "model": model,
+        "messages": messages,
+        "stream": stream,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # AI 聊天面板：ChatWorker（异步 API 线程）+ ChatPanel（UI 面板）
 # ─────────────────────────────────────────────────────────────────────────────
@@ -30,7 +43,10 @@ class ChatWorker(QThread):
     token_received = pyqtSignal(str)   # 流式逐块 token
     error_occurred = pyqtSignal(str)
 
-    def __init__(self, messages, api_url, api_key, model, stream=True, parent=None, allow_insecure=False):
+    def __init__(
+        self, messages, api_url, api_key, model, stream=True, parent=None,
+        allow_insecure=False, vio_agent_mode=False
+    ):
         super().__init__(parent)
         self.messages = messages
         self.api_url = api_url.rstrip('/')
@@ -38,6 +54,7 @@ class ChatWorker(QThread):
         self.model = model
         self.stream = stream
         self.allow_insecure = bool(allow_insecure)
+        self.vio_agent_mode = bool(vio_agent_mode)
 
     def run(self):
         import requests
@@ -57,11 +74,9 @@ class ChatWorker(QThread):
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}" if self.api_key else "",
         }
-        payload = {
-            "model": self.model,
-            "messages": self.messages,
-            "stream": self.stream,
-        }
+        payload = _build_chat_payload(
+            self.messages, self.model, self.stream, self.vio_agent_mode
+        )
         url = self.api_url + '/chat/completions'
         if not self.stream:
             with session.post(url, headers=headers, json=payload, timeout=120) as resp:
@@ -742,6 +757,7 @@ class ChatPanel(QWidget):
         api_url = cfg.get("api_url", "").strip()
         api_key = cfg.get("api_key", "").strip()
         model   = cfg.get("model", "gpt-3.5-turbo").strip() or "gpt-3.5-turbo"
+        vio_agent_mode = bool(cfg.get("vio_agent_mode", False))
 
         if not api_url:
             self.append_bubble("system", tr("❌ 请先在 设置 → AI 助手 中填写 API 地址"))
@@ -794,7 +810,7 @@ class ChatPanel(QWidget):
             )
 
         ctx_prefix = tr("[当前目录: {}]\n").format(current_path) if current_path else ""
-        full_messages = [{"role": "system", "content": system_prompt}]
+        full_messages = [] if vio_agent_mode else [{"role": "system", "content": system_prompt}]
         full_messages.extend(self.messages)
         full_messages.append({"role": "user", "content": ctx_prefix + text})
 
@@ -805,13 +821,15 @@ class ChatPanel(QWidget):
         # 启动工作线程（流式输出，每个 token 实时更新状态栏）
         self._agentic_steps = 0
         self._request_cancelled = False
+        self._active_vio_agent_mode = vio_agent_mode
         self.cancel_btn.setEnabled(True)
         self._last_agentic_feed = None  # 重复调用检测用
         self._streaming_chars = 0
         self.send_btn.setEnabled(False)
         self.status_lbl.setText(tr("⏳ AI 思考中…"))
         self.worker = ChatWorker(full_messages, api_url, api_key, model, stream=True, parent=self,
-                                 allow_insecure=cfg.get("allow_insecure_tls", False))
+                                 allow_insecure=cfg.get("allow_insecure_tls", False),
+                                 vio_agent_mode=vio_agent_mode)
         self.worker.token_received.connect(self._on_token)
         self.worker.response_received.connect(self._on_response)
         self.worker.error_occurred.connect(self._on_error)
@@ -897,6 +915,13 @@ class ChatPanel(QWidget):
         self._streaming_chars = 0
         self.messages.append({"role": "assistant", "content": content})
         self._trim_chat_history()
+        if getattr(self, "_active_vio_agent_mode", False):
+            self._close_streaming_bubble()
+            self.append_bubble("assistant", content)
+            self._last_agentic_feed = None
+            self.send_btn.setEnabled(True)
+            self.cancel_btn.setEnabled(False)
+            return
         worker = AiActionWorker(content, self._get_action_base_dir(), self)
         self._action_worker = worker
         worker.ui_requested.connect(self._handle_action_ui)
@@ -969,6 +994,7 @@ class ChatPanel(QWidget):
         api_url = cfg.get("api_url", "").strip()
         api_key = cfg.get("api_key", "").strip()
         model   = cfg.get("model", "gpt-3.5-turbo").strip() or "gpt-3.5-turbo"
+        vio_agent_mode = bool(cfg.get("vio_agent_mode", False))
         if not api_url:
             self.send_btn.setEnabled(True)
             return
@@ -1041,7 +1067,8 @@ class ChatPanel(QWidget):
         self._streaming_chars = 0
         self.status_lbl.setText(tr("⏳ AI 第 {} 轮推理中…").format(step))
         self.worker = ChatWorker(full_messages, api_url, api_key, model, stream=True, parent=self,
-                                 allow_insecure=cfg.get("allow_insecure_tls", False))
+                                 allow_insecure=cfg.get("allow_insecure_tls", False),
+                                 vio_agent_mode=vio_agent_mode)
         self.worker.token_received.connect(self._on_token)
         self.worker.response_received.connect(self._on_response)
         self.worker.error_occurred.connect(self._on_error)

@@ -34,6 +34,66 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.module = app
 
+    def test_optional_components_are_opt_in_from_tools_settings(self):
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        from tabexplorer.i18n import tr
+        self.assertEqual(
+            [dialog.settings_tabs.tabText(index) for index in range(dialog.settings_tabs.count())].count(tr('工具集成')),
+            1,
+        )
+        self.assertEqual(set(dialog.optional_component_checkboxes), {'ocr', 'documents'})
+        self.assertTrue(all(not checkbox.isChecked()
+                            for checkbox in dialog.optional_component_checkboxes.values()))
+
+    def test_enabling_missing_optional_component_starts_install(self):
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        with patch('tabexplorer.optional_components.component_installed', return_value=False), \
+                patch.object(dialog, '_start_optional_component_install') as install:
+            dialog.optional_component_checkboxes['ocr'].setChecked(True)
+        install.assert_called_once_with('ocr')
+
+    def test_source_component_can_be_uninstalled_after_confirmation(self):
+        from PyQt5.QtWidgets import QMessageBox
+        from tabexplorer.i18n import tr
+
+        with patch('tabexplorer.optional_components.component_installed', return_value=True), \
+                patch('sys.frozen', False, create=True):
+            dialog = self.module.SettingsDialog({'optional_components': {'ocr': True}})
+            self.addCleanup(dialog.deleteLater)
+            self.assertTrue(dialog._component_buttons['ocr'].isEnabled())
+            self.assertEqual(dialog._component_buttons['ocr'].text(), tr('卸载'))
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.No), \
+                    patch.object(dialog, '_start_optional_component_operation') as start:
+                dialog._manage_optional_component('ocr')
+                start.assert_not_called()
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes) as confirm, \
+                    patch.object(dialog, '_start_optional_component_operation') as start:
+                dialog._manage_optional_component('ocr')
+                start.assert_called_once_with('ocr', uninstall=True)
+                self.assertIn('Python', confirm.call_args.args[2])
+
+    def test_source_uninstall_updates_controls_and_reports_failures(self):
+        from PyQt5.QtWidgets import QMessageBox
+        from tabexplorer.i18n import tr
+
+        with patch('tabexplorer.optional_components.component_installed', return_value=True):
+            dialog = self.module.SettingsDialog({'optional_components': {'ocr': True}})
+        self.addCleanup(dialog.deleteLater)
+        with patch('tabexplorer.optional_components.component_installed', return_value=False), \
+                patch.object(QMessageBox, 'information') as notice:
+            dialog._optional_component_removed('ocr', True, '')
+        self.assertFalse(dialog.optional_component_checkboxes['ocr'].isChecked())
+        self.assertEqual(dialog._component_buttons['ocr'].text(), tr('下载并安装'))
+        notice.assert_called_once()
+        with patch('tabexplorer.optional_components.component_installed', return_value=False), \
+                patch.object(QMessageBox, 'warning') as warning:
+            dialog._optional_component_removed('ocr', False, 'locked file')
+        self.assertEqual(warning.call_args.args[2], 'locked file')
+
     def test_hotkey_text_parsing_accepts_qt_names(self):
         """按键文本兼容 Qt 录制结果与手写配置，统一为规范写法；不支持的写法返回 None。"""
         module = self.module

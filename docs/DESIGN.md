@@ -88,7 +88,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 - **验证**：真实 Windows Shell 多级导航和返回通过；标签与性能回归测试 95 项通过。EXE 尚未重新打包。
 
 ### v4.29 (2026-12-03)
-- **打包与启动**：默认把 `TabExplorer.exe` 和 `_internal\` 直接放进项目根目录并生成 `TabExplorer.zip`，启动时不再解压；同一份 30 标签配置实测启动 30 秒内总 CPU 约 13.8 秒（单文件）降至约 3.9 秒（文件夹），随机器和杀毒软件而变。构建结束输出 `BUILD SUCCEEDED` / `BUILD FAILED`，失败时说明步骤并保留旧版本；`--onefile` 仍可生成单文件 EXE。构建只替换 `TabExplorer.exe` 和 `_internal`，不会替换与源码包 `tabexplorer` 同名的目录。
+- **打包与启动**：默认把 `TabExplorer.exe` 和 `_internal\` 直接放进项目根目录并生成 `TabExplorer.zip`，启动时不再解压；同一份 30 标签配置实测启动 30 秒内总 CPU 约 13.8 秒（单文件）降至约 3.9 秒（文件夹），随机器和杀毒软件而变。构建结束输出 `BUILD SUCCEEDED` / `BUILD FAILED`；失败时检查错误和回滚结果，成功后临时目录清理失败则单独警告。`--onefile` 仍可生成单文件 EXE。构建不会替换与源码包 `tabexplorer` 同名的目录。
 - **后台预热（实验，默认关闭）**：设置中新增开关，`shell_warmup.py` 在用户空闲时用限速独立进程（Job 对象 CPU 硬限额约 1%）依次浏览未打开标签的本地目录，不接管标签视图；被打断后退避并最多重试 3 次，应用退出前释放进程对象以避免退出崩溃。实际加速效果未证明。
 - **Git 覆盖图标**：不再自动刷新整个视图；改为输入空闲且 CPU 较低时单任务低优先级预加载。
 - **文件操作安全**：快速复制、永久删除、批量重命名、互换文件名、分屏复制/移动、加入收集篮和空格预览改为取得当前选中项后再执行，期间标签、目录或活动面板变化则取消。
@@ -256,6 +256,10 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 运行、安装和构建统一由 [tools/project_python.ps1](../tools/project_python.ps1) 管理解释器。它使用官方 Python NuGet 完整运行时（包含 pip，不是嵌入式精简包），依赖安装在本地运行时内，并隔离系统 Python 的环境变量、用户包和 pip 配置。首次需要访问 `api.nuget.org` 和 Python 包索引；下载的 Python 包缓存于 `.venv/cache/`，再次使用无需重复下载。`.venv/` 已被 Git 忽略，每个开发者从同一固定版本初始化。这里只用 `.venv` 收纳完整 Python，不创建额外虚拟环境，也无需激活。VS Code 调试请选择 `.venv/python-3.13.13/python.exe`。若检测到旧 `.venv/pyvenv.cfg`，脚本会先将旧环境整体备份到 `.venv-legacy-<唯一标识>/`，避免旧配置干扰新解释器；备份不会删除，且已被 Git 忽略。旧 `.python` 不会被删除，也不会被使用。
 
+默认安装的 [requirements.txt](../requirements/requirements.txt) 仅含核心运行依赖。OCR 与 PDF / Office 预览分别使用 [requirements-ocr.txt](../requirements/requirements-ocr.txt) 和 [requirements-preview.txt](../requirements/requirements-preview.txt)，从「设置 → 工具集成」启用后按需安装。正式打包仅将核心运行依赖放入应用；构建另行生成版本匹配的组件 ZIP 和 `TabEx-components.json` 到 `artifacts/optional-components/`。发布时需将三个组件资产上传到对应 GitHub Release。打包版按设置从 Release 下载并校验 SHA-256，安装后重启生效。
+
+源码模式的组件卸载在确认后通过当前 Python 的 pip 移除对应主要包；可能共用的传递依赖保留，不保证完全回收磁盘空间。此操作可能影响构建依赖和测试，建议重启后再从设置重新安装。打包版则在重启时删除独立组件目录。
+
 ---
 
 <a id="shortcuts"></a>
@@ -398,9 +402,9 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - BIN/ROM/EEPROM 等二进制镜像每页按需定位并读取 4096 字节，以 16 字节一行显示偏移、HEX、ASCII。支持本页搜索和十六进制偏移跳转，不为稀疏地址分配整块内存。
 - Motorola S-record（S19/S28/S37/SREC/MOT 等）及 Intel HEX（HEX/IHEX/IHX）按记录显示源行、地址或参数、数据和校验结果；解析 Intel 扩展地址记录。最多取前 256 KiB、1000 行，标记坏行并继续；仅统计预览范围，不重建或写入固件。
 - EXE/DLL/SYS 等只读取基础属性和可用的 Windows 版本资源；媒体在后台从 Windows 属性系统读取可用信息，缺少属性仍显示基本信息，不创建播放器或运行文件。信息卡可复制详情，无内容可搜索时隐藏搜索栏。
-- PDF 用 PDFium 按页渲染、翻页和缩放；搜索时切换到提取文本，最多搜索前 30 页，不识别扫描件。Excel（XLS、XLSX、XLSM、XLTX、XLTM）显示表格、切换工作表及搜索，公式优先显示缓存值；不保证样式、图表和图片一致。DOCX 显示简化排版和内嵌图片，PPTX 仅提取文本，XLSB 不支持。
+- PDF 用 PDFium 按页渲染、翻页和缩放；搜索时切换到提取文本，最多搜索前 30 页，不识别扫描件。Excel（XLS、XLSX、XLSM、XLTX、XLTM）显示表格、切换工作表及搜索，公式优先显示缓存值；不保证样式、图表和图片一致。DOCX 显示简化排版和内嵌图片，PPTX 仅提取文本，XLSB 不支持。以上 PDF / Office 格式由可选文档组件提供；文本、图片、代码和压缩包列表等基础预览不依赖它。
 - 文本最多读取 5 MiB，超过 512 KiB 的代码不做高亮；Excel/Office 文件最多 32 MiB，PDF 最多 256 MiB，表格最多 30 表、每表前 200 行和 50 列；超限或不支持时在预览窗口提示。
-- 源码运行需要安装 `pypdfium2`、`pypdf`、`openpyxl`、`xlrd`、`Pygments` 和 `mammoth`；打包时收集 PDFium 和 Pygments 词法器。预览不执行文件，不自动调用默认应用。
+- 源码运行启用文档组件时安装独立锁定的文档依赖；打包版从单独组件归档加载 PDFium / Office 依赖。Pygments 保留在核心运行依赖中，支持代码预览。预览不执行文件，不自动调用默认应用。
 
 ### 自动监听 Explorer 窗口
 - 类似 Clover 的核心功能
@@ -470,7 +474,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 输出：`Enter` / 双击 / `✓` 复制到剪贴板，`Ctrl+S` 保存为 PNG/JPG/BMP，`F3` 或 `📌` 贴图（悬浮置顶；拖动移动、滚轮缩放、`Ctrl`+滚轮调透明度、双击或 `Esc` 关闭、右键复制/保存），`Esc` 取消
 - 离线 OCR：选区后点击 `OCR` 或按 `Ctrl+T`，关闭选区叠加层并打开独立结果窗口。使用 RapidOCR 3.10.0 的 PP-OCRv6 small 检测/识别模型和 ONNX Runtime CPU 推理，中英文自动识别；检测框按纵向中心聚合成行、行内按横坐标排序并用制表符分隔，不先输出整列。结果可编辑后手动复制，不自动修改剪贴板。不依赖 AI 助手配置，不上传图片、不生成临时图片文件
 - OCR 实现：[ocr.py](../tabexplorer/ocr.py) 将物理像素 `QImage` 编码为内存 PNG，经 `multiprocessing` spawn 传递到不导入 Qt 的 [ocr_backend.py](../tabexplorer/ocr_backend.py)，隔离 Qt/ONNX 原生运行库并按 RGB/BGR 正确解码；最大边超过 4096 时等比缩小。Qt 工作线程异步等待子进程，60 秒超时；取消、超时、退出均终止并回收子进程，避免无法取消的本地推理阻塞退出，模型内存随进程回收。CPU intra/inter 线程数为 2/1。异常、无文字、缺少组件/模型均明确提示，不静默返回旧引擎
-- OCR 部署：运行依赖固定在 [requirements.txt](../requirements/requirements.txt)，构建脚本收集 `rapidocr` 配置和随包 ONNX 模型，以及动态 ONNX 推理后端；启动入口调用 `multiprocessing.freeze_support()` 以支持单文件 EXE 子进程。使用明确且已检查的本地模型路径，跳过自动模型下载，不需要 Windows 语言包；安装依赖需联网，新 EXE 包含模型后识别完全离线。相比 Windows OCR 包体积/推理内存增大；小字/手写/复杂表格仍需核对
+- OCR 部署：运行依赖固定在 [requirements-ocr.txt](../requirements/requirements-ocr.txt)，作为按需安装的独立组件；构建脚本收集 `rapidocr` 配置、ONNX 模型及动态推理后端到单独组件 ZIP，核心 EXE 不包含这些重型文件。启动入口调用 `multiprocessing.freeze_support()` 以支持冻结版子进程。使用明确且已检查的本地模型路径，跳过自动模型下载，不需要 Windows 语言包；组件安装需联网，安装后识别完全离线。相比 Windows OCR 增加组件磁盘占用和推理内存；小字/手写/复杂表格仍需核对
 - 打包兼容：使用支持 Python 3.13 的 setuptools 80.9.0；[pyi_rth_ocr.py](../tools/pyi_rth_ocr.py) 仅在冻结的 multiprocessing 子进程中、PyInstaller Qt hook 之前初始化 ONNX，避免 Qt5 附带的旧 C++ 运行库先加载导致推理 DLL 初始化失败。主界面不预加载模型或推理库
 - 取色器：选区确定前，光标旁显示 15×15 放大镜、坐标和颜色值；按 `C` 复制颜色，`Shift` 切换 HEX / RGB
 - 限制：选区不能跨屏；受保护内容（如部分 DRM 视频）按系统抓屏结果显示
@@ -676,16 +680,18 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 .\2_build_exe.bat
 ```
 
-无需预装 Python，也无需提前删除旧输出。脚本自动准备项目本地 Python 3.13.13，再安装 [requirements-build.txt](../requirements/requirements-build.txt) 中的构建依赖，执行回归测试，在临时目录打包，并启动使用隔离数据的程序进行原生冒烟验证。全部通过才替换旧版本；程序占用目标文件导致替换失败时旧版本仍保留。替换前请退出旧程序。
+无需预装 Python，也无需提前删除旧输出。脚本自动准备项目本地 Python 3.13.13，再安装 [requirements-build.txt](../requirements/requirements-build.txt) 中的构建依赖，执行回归测试，在临时目录打包，并启动使用隔离数据的程序进行原生冒烟验证。全部通过才替换旧版本；替换失败时尝试还原，若还原失败须检查错误信息。替换前请退出旧程序。
 
 默认直接在项目根目录（`2_build_exe.bat` 所在目录）放入：
 
 - `TabExplorer.exe` 和 `_internal\`：程序本体，启动时不再解压；构建只替换这两项，不动 `config\`、`logs\`、源码等其他文件。**不要把输出建成名为 `TabExplorer` 的子目录**：它在 Windows 上与源码包 `tabexplorer\` 同名（不区分大小写），会把源码包当旧输出替换掉，并把目录名改成大写而导致 Python 找不到包；这正是改为平铺的原因之一。
 - `TabExplorer.zip`：压缩包（内含顶层 `TabExplorer\` 目录），用于分享，对方解压一次即可。
 
-构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`（含失败步骤，并说明旧版本未被替换）；`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
+构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`；成功后临时目录清理失败时显示目录和警告，不误报构建失败。`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
 
-PyInstaller 单文件 EXE 每次启动都会把约 340 MB 解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，启动 CPU 明显更高（同一份 30 标签配置实测 30 秒内约 13.8 CPU 秒对 3.9 CPU 秒，随机器和杀毒软件而变），因此不再是默认产物；需要时用 `--onefile`（只生成 `TabExplorer.exe`）。曾尝试 EXE 内嵌压缩包、首次运行解压到固定目录并复用，该“内嵌包、写盘、再启动”结构在测试机上被安全软件拦截并删除，已放弃。
+核心 EXE / ZIP 仅包含基础功能，不含 OCR 和 PDF / Office 预览运行时。构建另外生成 `artifacts/optional-components/`，其中包括版本匹配的 OCR、文档预览组件 ZIP 和 `TabEx-components.json` 清单；发布时应将三个文件上传到同版本 GitHub Release。打包用户从「设置 → 工具集成」按需下载，SHA-256 校验通过后安装并在重启后加载。源码用户启用组件时由 pip 安装对应独立 requirements 文件。
+
+PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，因此不作为默认产物。此前含 OCR 的旧版约 340 MB，旧版性能数据不代表当前最小核心包；新包体积及性能尚未重新测量。需要时用 `--onefile` 构建单文件核心 EXE，可选组件归档仍单独生成。曾尝试 EXE 内嵌压缩包、首次运行解压到固定目录并复用，该“内嵌包、写盘、再启动”结构在测试机上被安全软件拦截并删除，已放弃。
 
 独立输出验证版，不替换现有程序：
 ```powershell

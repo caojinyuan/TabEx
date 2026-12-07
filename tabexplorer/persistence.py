@@ -43,6 +43,7 @@ class ConfigStore(JsonFileStore):
         self.secret_unreadable = False
         # DPAPI 密文每次加密都不同；明文未变时复用上次密文，保持“内容未变不写盘”
         self._protected_key = ('', '')
+        self._protected_mcp_token = ('', '')
 
     def _decrypt_api_key(self, config):
         ai = config.get("ai_chat")
@@ -60,20 +61,49 @@ class ConfigStore(JsonFileStore):
         ai["api_key"] = plain
         self._protected_key = (plain, token)
 
+    def _decrypt_mcp_token(self, config):
+        mcp = config.get("mcp")
+        if not isinstance(mcp, dict):
+            return
+        token = mcp.pop("token_protected", "")
+        if not isinstance(token, str) or not token:
+            return
+        plain = unprotect_secret(token)
+        if plain is None:
+            self.secret_unreadable = True
+            mcp["token"] = ""
+            mcp["token_protected"] = token
+            return
+        mcp["token"] = plain
+        self._protected_mcp_token = (plain, token)
+
     def _disk_view(self, config):
-        """返回写盘用的配置：AI 密钥替换为 DPAPI 密文，内存中的 config 不变。"""
-        ai = config.get("ai_chat")
-        key = ai.get("api_key") if isinstance(ai, dict) else None
-        if not isinstance(key, str) or not key:
-            return config
-        cached_plain, cached_token = self._protected_key
-        token = cached_token if cached_plain == key and cached_token else protect_secret(key)
-        if not token:
-            raise ValueError('API key encryption failed; configuration was not saved')
-        self._protected_key = (key, token)
-        disk_ai = {k: v for k, v in ai.items() if k != "api_key"}
-        disk_ai["api_key_protected"] = token
-        return {**config, "ai_chat": disk_ai}
+        """Return a disk-only copy with API credentials encrypted using Windows DPAPI."""
+        disk_config = dict(config)
+        secret_fields = (
+            ("ai_chat", "api_key", "api_key_protected", "_protected_key"),
+            ("mcp", "token", "token_protected", "_protected_mcp_token"),
+        )
+        for section_name, plain_name, protected_name, cache_name in secret_fields:
+            section = config.get(section_name)
+            if not isinstance(section, dict):
+                continue
+            plain = section.get(plain_name)
+            protected = section.get(protected_name)
+            if isinstance(plain, str) and plain:
+                cached_plain, cached_token = getattr(self, cache_name)
+                token = cached_token if cached_plain == plain and cached_token else protect_secret(plain)
+                if not token:
+                    raise ValueError(f'{plain_name} encryption failed; configuration was not saved')
+                setattr(self, cache_name, (plain, token))
+                disk_section = {key: value for key, value in section.items() if key != plain_name}
+                disk_section[protected_name] = token
+                disk_config[section_name] = disk_section
+            elif isinstance(protected, str) and protected:
+                disk_section = dict(section)
+                disk_section.pop(plain_name, None)
+                disk_config[section_name] = disk_section
+        return disk_config
 
     @staticmethod
     def _merge_defaults(config, defaults):
@@ -150,9 +180,16 @@ class ConfigStore(JsonFileStore):
             "api_key": "",       # API 密钥（可留空）
             "model": "gpt-3.5-turbo",
             "system_prompt": "",  # 留空则使用内置默认提示词
+            "vio_agent_mode": False,  # VIO Agent 在服务端提供 system prompt 与 MCP 工具
             "panel_width": 360,  # 面板宽度（像素）
             "panel_visible": False,  # AI面板是否可见
             "allow_insecure_tls": False,  # 仅内网自签名服务：跳过 HTTPS 证书校验
+        }
+        default_config["mcp"] = {
+            "enabled": False,
+            "host": "127.0.0.1",
+            "port": 8765,
+            "token": "",
         }
         default_config["performance"] = {
             "content_search_chunk_size": _search.CONTENT_SEARCH_CHUNK_SIZE,
@@ -176,6 +213,7 @@ class ConfigStore(JsonFileStore):
         config.pop("resource_snapshot_interval_ms", None)
         config["theme"] = normalize_mode(config.get("theme"))
         self._decrypt_api_key(config)
+        self._decrypt_mcp_token(config)
         apply_runtime_performance_config(config.get("performance"))
         _set_app_language(config.get("language", "zh"))
         return config

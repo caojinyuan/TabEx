@@ -182,6 +182,10 @@ class RuntimeValidation(QObject):
             self._in_tick = False
 
     def start_ocr(self):
+        from .optional_components import component_installed
+        if not component_installed('ocr'):
+            self.ocr_result = {'ok': None, 'skipped': 'optional component not installed'}
+            return
         from PyQt5.QtCore import Qt
         from PyQt5.QtGui import QFont, QImage, QPainter
         from .ocr import OcrWorker
@@ -244,7 +248,9 @@ class RuntimeValidation(QObject):
         if self._ocr_worker is not None:
             self._ocr_worker.requestInterruption()
             self._ocr_worker.wait()
-        if not error and not (self.ocr_result and self.ocr_result['ok']):
+        if not error and self.ocr_result is None:
+            error = 'Runtime validation did not complete'
+        if not error and self.ocr_result.get('ok') is False:
             error = 'OCR validation did not pass'
         self.samples.append(self.sample())
         latencies = self.latencies.summary()

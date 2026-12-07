@@ -41,6 +41,7 @@ ROW_LIMIT = 200
 COLUMN_LIMIT = 50
 PDF_PIXEL_LIMIT = 12_000_000
 TYPING_GUARD_SECONDS = 0.8
+_ADVANCED_DOCUMENT_PREVIEW_ENABLED = True
 IMAGE_EXTENSIONS = {
     '.bmp', '.cur', '.gif', '.icns', '.ico', '.jpeg', '.jpg', '.pbm', '.pgm', '.png',
     '.ppm', '.svg', '.svgz', '.tga', '.tif', '.tiff', '.wbmp', '.webp', '.xbm', '.xpm',
@@ -432,6 +433,9 @@ def load_preview(path):
                     break
         return 'text', '\n'.join(names[:ITEM_LIMIT]), tr("内容已截断。") if len(names) > ITEM_LIMIT else ''
     ext = os.path.splitext(path)[1].lower()
+    if (ext in {'.pdf', '.docx', '.pptx', '.xls', '.xlsx', '.xlsm', '.xltx', '.xltm', '.xlsb'}
+            and not _ADVANCED_DOCUMENT_PREVIEW_ENABLED):
+        raise PreviewError(tr("请在“设置 → 工具集成”中启用 PDF / Office 文档预览。"))
     if ext in PE_EXTENSIONS:
         fields, notice = _exe_information(path)
         return 'exe', fields, notice
@@ -494,6 +498,14 @@ def load_preview(path):
     return kind, text, tr("内容已截断。") if truncated else ''
 
 
+def _preview_error_text(error):
+    if isinstance(error, ImportError):
+        from .optional_components import component_installed
+        if not component_installed('documents'):
+            return tr("请先在“设置 → 工具集成”中安装 PDF / Office 预览组件。")
+    return str(error) or type(error).__name__
+
+
 class _MarkdownBrowser(QTextBrowser):
     def __init__(self, path, parent=None):
         super().__init__(parent)
@@ -549,7 +561,7 @@ class _Loader(QObject):
                 result = ('code', (content, spans), notice) if spans else ('text', content, notice)
         except Exception as error:
             debug_print(f"[Preview] load failed: {type(error).__name__}: {error}")
-            self.failed.emit(str(error) or type(error).__name__)
+            self.failed.emit(_preview_error_text(error))
         else:
             self.completed.emit(result)
 
@@ -558,7 +570,7 @@ class _Loader(QObject):
             result = _pdf_text(path)
         except Exception as error:
             debug_print(f"[Preview] PDF text failed: {type(error).__name__}: {error}")
-            self.failed.emit(str(error) or type(error).__name__)
+            self.failed.emit(_preview_error_text(error))
         else:
             self.completed.emit(result)
 
@@ -572,7 +584,7 @@ class _PageLoader(QObject):
             result = read_page(path, *request)
         except Exception as error:
             debug_print(f"[Preview] page load failed: {type(error).__name__}: {error}")
-            self.failed.emit(request, str(error) or type(error).__name__)
+            self.failed.emit(request, _preview_error_text(error))
         else:
             self.completed.emit(request, result)
 
@@ -1169,8 +1181,13 @@ class PreviewDialog(QDialog):
 
 
 def main():
-    if len(sys.argv) != 5:
-        raise ValueError('Expected --preview PATH LANGUAGE THEME')
+    if len(sys.argv) not in (5, 6):
+        raise ValueError('Expected --preview PATH LANGUAGE THEME [DOCUMENT_PREVIEW_ENABLED]')
+    global _ADVANCED_DOCUMENT_PREVIEW_ENABLED
+    if len(sys.argv) == 6:
+        if sys.argv[5] not in ('0', '1'):
+            raise ValueError('DOCUMENT_PREVIEW_ENABLED must be 0 or 1.')
+        _ADVANCED_DOCUMENT_PREVIEW_ENABLED = sys.argv[5] == '1'
     _set_app_language(sys.argv[3])
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)

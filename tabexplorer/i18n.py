@@ -21,6 +21,29 @@ def tr(zh_text):
 
 
 _LANG_EN = {
+    "MCP 服务": "MCP Server",
+    "启用 MCP 服务（允许外部 AI 应用调用 TabEx 工具）":
+        "Enable the MCP server (let external AI apps use TabEx tools)",
+    "监听地址:": "Bind address:",
+    "端口:": "Port:",
+    "Bearer Token:": "Bearer token:",
+    "显示": "Show",
+    "重新生成": "Regenerate",
+    "MCP 地址: http://{}:{}/mcp": "MCP URL: http://{}:{}/mcp",
+    "默认仅监听本机。若 VIO 在另一台机器上，监听地址需设为 0.0.0.0，并在 VIO 中使用此电脑可达的地址。"
+    "HTTP 不加密；非本机访问请仅在可信网络使用，并通过 HTTPS 反向代理保护连接。":
+        "By default, only this PC can connect. If VIO runs on another machine, bind to 0.0.0.0 and use an address reachable from VIO. "
+        "HTTP is unencrypted; for remote access, use a trusted network and protect the connection with an HTTPS reverse proxy.",
+    "MCP 设置无效": "Invalid MCP settings",
+    "监听地址必须是有效的 IPv4 地址。": "Bind address must be a valid IPv4 address.",
+    "启用 MCP 时，Bearer Token 至少需要 24 个 ASCII 字符。":
+        "The bearer token must contain at least 24 ASCII characters when MCP is enabled.",
+    "MCP 网络监听风险": "MCP network binding risk",
+    "非本机 MCP 连接使用未加密的 HTTP，Bearer Token 和文件内容可能被同一网络上的其他设备截获。"
+    "建议仅绑定本机，或通过 HTTPS 反向代理保护。仍要启用吗？":
+        "Remote MCP connections use unencrypted HTTP; other devices on the network may intercept the bearer token and file contents. "
+        "Bind to localhost or protect the connection with an HTTPS reverse proxy. Enable anyway?",
+    "MCP 服务启动失败": "MCP server failed to start",
     "向左滚动工具栏": "Scroll toolbar left",
     "向右滚动工具栏": "Scroll toolbar right",
     "目录已更改，请重新比较。": "Folders changed. Compare again before using the results.",
@@ -790,6 +813,61 @@ _LANG_EN = {
     "常规": "General",
     "手势与快捷键": "Gestures & Hotkeys",
     "工具集成": "Tools",
+    "可选功能组件": "Optional Components",
+    "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。":
+        "Install offline OCR or PDF / Office preview only when needed. Restart TabEx after installation. In source mode, uninstalling changes the current Python environment and keeps potentially shared dependencies.",
+    "离线 OCR": "Offline OCR",
+    "PDF / Office 文档预览": "PDF / Office Preview",
+    "启用 {}": "Enable {}",
+    "下载并安装": "Download and Install",
+    "卸载组件": "Uninstall Component",
+    "已安装": "Installed",
+    "未安装": "Not installed",
+    "重启后卸载": "Uninstall on restart",
+    "卸载未完成：{}": "Uninstall incomplete: {}",
+    "组件加载警告：{}": "Component loading warning: {}",
+    "正在准备安装…": "Preparing installation…",
+    "安装": "Install",
+    "卸载": "Uninstall",
+    "卸载可选组件": "Uninstall Optional Component",
+    "确定卸载 {} 吗？": "Uninstall {}?",
+    "卸载失败": "Uninstall Failed",
+    "可选组件": "Optional Component",
+    "将在 TabEx 下次启动时卸载该组件。": "This component will be uninstalled the next time TabEx starts.",
+    "{} 已安装。请重启 TabEx 后使用。": "{} is installed. Restart TabEx to use it.",
+    "安装失败": "Installation Failed",
+    "组件安装后未检测到所需模块。": "The required modules were not found after installation.",
+    "组件安装中": "Component Installation in Progress",
+    "请等待组件安装完成后再关闭设置窗口。": "Wait for the component installation to finish before closing Settings.",
+    "组件操作中": "Component Operation in Progress",
+    "请等待当前组件操作完成。": "Wait for the current component operation to finish.",
+    "请等待组件操作完成后再关闭设置窗口。": "Wait for the component operation to finish before closing Settings.",
+    "将从当前 Python 环境卸载该组件的主要包，可能影响构建和测试。其他可能共用的依赖会保留。\nPython：{}":
+        "This will uninstall the component's primary packages from the current Python environment, which may affect builds and tests. Potentially shared dependencies will remain.\nPython: {}",
+    "正在准备卸载…": "Preparing to uninstall…",
+    "正在卸载 {}…": "Uninstalling {}…",
+    "卸载后仍检测到组件，请检查其他 Python 包路径。":
+        "Component packages were still found after uninstalling. Check other Python package paths.",
+    "{} 已卸载。请重启 TabEx 后重新安装或使用。":
+        "{} is uninstalled. Restart TabEx before reinstalling or using it.",
+    "正在检查可选组件版本…": "Checking optional component version…",
+    "正在下载 {}…": "Downloading {}…",
+    "此版本尚未发布可选功能组件。": "Optional components have not been published for this release.",
+    "此版本缺少 {} 组件安装包。": "This release is missing the {} component package.",
+    "正在下载 {}… {}%": "Downloading {}… {}%",
+    "正在校验并安装…": "Verifying and installing…",
+    "正在安装 {}…": "Installing {}…",
+    "{} 已安装。": "{} is installed.",
+    "请先在“设置 → 工具集成”中安装离线 OCR 组件。":
+        "Install the Offline OCR component in Settings → Tools first.",
+    "请在“设置 → 工具集成”中启用离线 OCR。":
+        "Enable Offline OCR in Settings → Tools.",
+    "请在“设置 → 工具集成”中启用 PDF / Office 文档预览。":
+        "Enable PDF / Office preview in Settings → Tools.",
+    "缺少离线 OCR 组件，请在“设置 → 工具集成”中安装；EXE 用户需联网下载，源码用户可重新运行安装脚本。":
+        "Offline OCR is missing. Install it in Settings → Tools. EXE users need an internet connection; source users can rerun the dependency installer.",
+    "请先在“设置 → 工具集成”中安装 PDF / Office 预览组件。":
+        "Install the PDF / Office Preview component in Settings → Tools first.",
     "AI 助手": "AI Assistant",
     "高级": "Advanced",
     "AI 助手设置": "AI Assistant Settings",
@@ -802,6 +880,7 @@ _LANG_EN = {
     "OpenRouter（含永久免费模型）": "OpenRouter (Includes free models)",
     "本地 LM Studio（无需Key）": "Local LM Studio (No key required)",
     "本地 Ollama（无需Key）": "Local Ollama (No key required)",
+    "VIO Agent（服务器端 MCP）": "VIO Agent (server-side MCP)",
     "── 自定义（手动填写下方） ──": "── Custom (fill in manually) ──",
     "免费注册获取Key: https://console.groq.com/keys": "Get free key: https://console.groq.com/keys",
     "免费注册获取Key: https://cloud.siliconflow.cn": "Get free key: https://cloud.siliconflow.cn",
@@ -810,6 +889,8 @@ _LANG_EN = {
     "注册获取Key: https://openrouter.ai/keys": "Get key: https://openrouter.ai/keys",
     "启动 LM Studio → Local Server 后使用": "Start LM Studio → Local Server, then use",
     "安装 Ollama 并运行模型后使用": "Install Ollama, run a model, then use",
+    "使用 VIO API Token（不是账号密码）；获取 Agent 列表并选择已配置 MCP 的 Agent。":
+        "Use a VIO API token (not your account password); fetch the Agent list and choose an Agent configured with MCP.",
     "快速选择:": "Quick Select:",
     "选择预设后自动填充地址和模型名，然后只需粘贴对应的 API Key": "Select preset to auto-fill URL and model; just paste the API key",
     "API 地址:": "API URL:",
@@ -818,6 +899,10 @@ _LANG_EN = {
     "API 密钥:": "API Key:",
     "粘贴从服务商网站获取的 Key（本地模型可留空）": "Paste the API key (leave empty for local models)",
     "模型名称:": "Model:",
+    "VIO Agent 模式（系统提示词和 MCP 工具由 VIO Agent 端配置）":
+        "VIO Agent mode (system prompt and MCP tools are configured on the VIO Agent)",
+    "此模式只向 VIO 发送 user/assistant 消息；VIO Agent 负责系统提示词和 MCP 工具。请在 VIO 中配置并授权 TabEx MCP。TabEx 不执行此模式下回复中的本地操作指令。API 密钥填写 VIO API Token，不是账号密码。":
+        "This mode sends only user/assistant messages to VIO; the VIO Agent provides the system prompt and MCP tools. Configure and authorize TabEx MCP in VIO. TabEx will not execute local action directives in replies in this mode. Enter a VIO API token, not your account password.",
     "例: llama-3.3-70b-versatile": "e.g. llama-3.3-70b-versatile",
     "系统提示词（留空使用默认）:": "System Prompt (empty = built-in default):",
     "留空则使用内置提示词（支持 [OPEN_DIR:] 和 [RUN_SCRIPT:] 指令）": "Leave empty to use built-in prompt",
@@ -1318,6 +1403,9 @@ _LANG_EN = {
         "The API returned no models/agents. Create or authorize an agent on the server and try again.",
     "已获取 {} 个可用模型/Agent。请选择一个。": "Fetched {} models/agents. Please choose one.",
     "获取模型失败: {}": "Failed to fetch models: {}",
+    "VIO Agent 设置无效": "Invalid VIO Agent settings",
+    "请获取 VIO 模型/Agent 列表并选择一个 Agent；VIO: 前缀的直连模型已停用。":
+        "Fetch the VIO model/Agent list and select an Agent; direct models prefixed with VIO: have been retired.",
     "证书校验失败（内网自签名服务可勾选“允许不受信任的 HTTPS 证书”）: {}":
         "Certificate verification failed (for intranet self-signed services, enable "
         "\"Allow untrusted HTTPS certificates\"): {}",

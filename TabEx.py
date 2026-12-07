@@ -3,6 +3,10 @@
 # 版本号唯一来源：程序、打包脚本 2_build_exe.bat 与旧版本的检查更新都读取这一行。
 APP_VERSION = "4.34"
 
+from tabexplorer.optional_components import activate_optional_component_paths
+
+activate_optional_component_paths()
+
 
 if __name__ == "__main__":
     from multiprocessing import freeze_support

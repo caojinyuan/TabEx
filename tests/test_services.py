@@ -445,6 +445,21 @@ class BundledToolTests(unittest.TestCase):
 
 
 class BuildPipelineTests(unittest.TestCase):
+    def test_core_requirements_leave_heavy_components_optional(self):
+        root = Path(__file__).resolve().parents[1] / 'requirements'
+        core = (root / 'requirements.txt').read_text(encoding='utf-8').lower()
+        build = (root / 'requirements-build.txt').read_text(encoding='utf-8').lower()
+        ocr = (root / 'requirements-ocr.txt').read_text(encoding='utf-8').lower()
+        documents = (root / 'requirements-preview.txt').read_text(encoding='utf-8').lower()
+        for package in ('rapidocr', 'onnxruntime', 'pypdfium2', 'openpyxl', 'mammoth'):
+            self.assertNotIn(package, core)
+        self.assertIn('rapidocr', ocr)
+        self.assertIn('onnxruntime', ocr)
+        for package in ('pypdfium2', 'openpyxl', 'xlrd', 'mammoth'):
+            self.assertIn(package, documents)
+        self.assertIn('-r requirements-ocr.txt', build)
+        self.assertIn('-r requirements-preview.txt', build)
+
     def test_runtime_collection_overrides_both_root_and_qt_dlls(self):
         from tools.build_release import collect_msvc_runtime, MSVC_DLLS
         image = Mock()
@@ -511,7 +526,8 @@ class BuildPipelineTests(unittest.TestCase):
                     if failure == 'replace':
                         stack.enter_context(patch('os.replace', side_effect=PermissionError('in use')))
                     with self.assertRaises((RuntimeError, OSError, subprocess.CalledProcessError)):
-                        build(root, install=False, run=run, verify=verify, onefile=True)
+                        build(root, install=False, run=run, verify=verify, onefile=True,
+                              include_components=False)
                 self.assertEqual(executable.read_bytes(), b'old working executable')
                 self.assertEqual(list(root.glob('.tabex-build-*')), [])
 
@@ -541,16 +557,24 @@ class BuildPipelineTests(unittest.TestCase):
             runtime = root / 'msvcp140.dll'
             with patch('tools.build_release.collect_msvc_runtime',
                        return_value=[(runtime, '.'), (runtime, r'PyQt5\Qt5\bin')]):
-                self.assertEqual(build(root, install=False, run=run, verify=verify, onefile=True), executable)
+                self.assertEqual(build(root, install=False, run=run, verify=verify, onefile=True,
+                                       include_components=False), executable)
             self.assertIn('unittest', commands[0])
             command = commands[1]
-            self.assertEqual(command[command.index('--collect-data') + 1], 'rapidocr')
-            self.assertEqual(command[command.index('--collect-submodules') + 1],
-                             'rapidocr.inference_engine.onnxruntime')
+            self.assertNotIn('--collect-data', command)
+            self.assertNotIn('rapidocr.inference_engine.onnxruntime',
+                             [command[index + 1] for index, value in enumerate(command)
+                              if value == '--collect-submodules'])
+            excluded_modules = [command[index + 1] for index, value in enumerate(command)
+                                if value == '--exclude-module']
+            self.assertIn('rapidocr', excluded_modules)
+            self.assertIn('onnxruntime', excluded_modules)
+            self.assertIn('pypdfium2', excluded_modules)
             self.assertIn('pygments.lexers',
                           [command[index + 1] for index, value in enumerate(command) if value == '--collect-submodules'])
-            self.assertIn('pypdfium2',
-                          [command[index + 1] for index, value in enumerate(command) if value == '--copy-metadata'])
+            self.assertNotIn('pypdfium2',
+                             [command[index + 1] for index, value in enumerate(command)
+                              if value == '--copy-metadata'])
             self.assertEqual(command[command.index('--runtime-hook') + 1],
                              str(root / 'tools' / 'pyi_rth_ocr.py'))
             bundled_data = [command[index + 1] for index, value in enumerate(command) if value == '--add-data']
@@ -598,7 +622,8 @@ class BuildPipelineTests(unittest.TestCase):
                 return {'ok': True, 'frozen': True, 'ocr': {'ok': True}}
 
             with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
-                self.assertEqual(build(root, install=False, run=run, verify=verify), output)
+                self.assertEqual(build(root, install=False, run=run, verify=verify,
+                                       include_components=False), output)
             self.assertIn('--onedir', commands[1])
             self.assertNotIn('--onefile', commands[1])
             self.assertTrue(checked[0][0].endswith(r'TabExplorer\TabExplorer.exe'))
@@ -638,8 +663,83 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertFalse((root / '_internal' / 'broken.dll').exists())
             self.assertEqual((root / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
 
+    def test_cleanup_failure_warns_without_hiding_build_result(self):
+        import contextlib
+        import io
+        from tools import build_release
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tools').mkdir()
+            for name in ('es.exe', 'rg.exe'):
+                (root / 'tools' / name).touch()
+
+            def run(command, **_kwargs):
+                if 'PyInstaller' in command:
+                    destination = Path(command[command.index('--distpath') + 1])
+                    destination.mkdir()
+                    (destination / 'TabExplorer.exe').write_bytes(b'new')
+
+            remove = shutil.rmtree
+
+            def fail_stage_cleanup(path, *args, **kwargs):
+                if Path(path).name.startswith('.tabex-build-'):
+                    raise PermissionError('backup DLL in use')
+                return remove(path, *args, **kwargs)
+
+            output = io.StringIO()
+            with patch.object(build_release, 'collect_msvc_runtime', return_value=[]), \
+                    patch.object(build_release.shutil, 'rmtree', side_effect=fail_stage_cleanup), \
+                    contextlib.redirect_stdout(output):
+                result = build_release.build(root, install=False, run=run, onefile=True,
+                                             include_components=False,
+                                             verify=lambda *_args, **_kwargs: {'ok': True, 'frozen': True})
+            self.assertEqual(result.read_bytes(), b'new')
+            self.assertIn('WARNING: Could not remove build staging directory', output.getvalue())
+            self.assertIn('backup DLL in use', output.getvalue())
+            self.assertEqual(len(list(root.glob('.tabex-build-*'))), 1)
+
+    def test_cleanup_failure_does_not_mask_build_failure(self):
+        import contextlib
+        import io
+        from tools import build_release
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(build_release.shutil, 'rmtree', side_effect=PermissionError('locked')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, 'packaging failed'):
+                with build_release._build_staging(Path(temporary)):
+                    raise RuntimeError('packaging failed')
+
+    def test_archive_promotion_failure_restores_old_release(self):
+        from tools.build_release import promote_files
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'output'
+            candidate = root / 'candidate'
+            for directory, content in ((output, b'old'), (candidate, b'new')):
+                (directory / '_internal').mkdir(parents=True)
+                (directory / '_internal' / 'lib.dll').write_bytes(content)
+                (directory / 'TabExplorer.exe').write_bytes(content)
+                (directory / 'TabExplorer.zip').write_bytes(content)
+
+            replace = os.replace
+
+            def fail_archive(source, destination):
+                if Path(source) == candidate / 'TabExplorer.zip':
+                    raise PermissionError('archive in use')
+                return replace(source, destination)
+
+            with patch('os.replace', side_effect=fail_archive):
+                with self.assertRaisesRegex(PermissionError, 'archive in use'):
+                    promote_files(candidate, output, root / 'backup')
+            self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'old')
+            self.assertEqual((output / '_internal' / 'lib.dll').read_bytes(), b'old')
+            self.assertEqual((output / 'TabExplorer.zip').read_bytes(), b'old')
+
     def test_build_reports_clear_success_and_failure(self):
-        """构建结束时输出醒目的成功/失败横幅；失败返回非零并说明旧版本未被替换。"""
+        """构建结束时输出醒目的成功/失败横幅。"""
         import contextlib
         import io
         from tools import build_release
@@ -652,7 +752,7 @@ class BuildPipelineTests(unittest.TestCase):
                     self.assertEqual(build_release.main(), 1)
                 self.assertIn('BUILD FAILED', buffer.getvalue())
                 self.assertIn(expected, buffer.getvalue())
-                self.assertIn('previous release was not replaced', buffer.getvalue())
+                self.assertIn('Check the output and any rollback errors', buffer.getvalue())
         with patch.object(build_release, 'build', return_value=Path('out')), \
                 patch.object(sys, 'argv', ['build_release.py']):
             buffer = io.StringIO()
@@ -661,28 +761,28 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertIn('BUILD SUCCEEDED', buffer.getvalue())
             self.assertIn('TabExplorer.zip', buffer.getvalue())
 
-    def test_missing_or_failed_packaged_ocr_never_promotes_executable(self):
+    def test_core_build_does_not_require_optional_ocr(self):
         from tools.build_release import build
-        for result in ({'ok': True, 'frozen': True},
-                       {'ok': True, 'frozen': True, 'ocr': {'ok': False}}):
-            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                (root / 'tools').mkdir()
-                for name in ('es.exe', 'rg.exe'):
-                    (root / 'tools' / name).touch()
-                executable = root / 'TabExplorer.exe'
-                executable.write_bytes(b'old')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'tools').mkdir()
+            for name in ('es.exe', 'rg.exe'):
+                (root / 'tools' / name).touch()
+            (root / 'TabEx.py').write_text('APP_VERSION = "test"\n', encoding='utf-8')
+            executable = root / 'TabExplorer.exe'
+            executable.write_bytes(b'old')
 
-                def run(command, **keywords):
-                    if 'PyInstaller' in command:
-                        destination = Path(command[command.index('--distpath') + 1])
-                        destination.mkdir()
-                        (destination / 'TabExplorer.exe').write_bytes(b'candidate')
+            def run(command, **keywords):
+                if 'PyInstaller' in command:
+                    destination = Path(command[command.index('--distpath') + 1])
+                    destination.mkdir()
+                    (destination / 'TabExplorer.exe').write_bytes(b'candidate')
 
-                with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
-                    with self.assertRaisesRegex(RuntimeError, 'OCR validation'):
-                        build(root, install=False, run=run, verify=Mock(return_value=result), onefile=True)
-                self.assertEqual(executable.read_bytes(), b'old')
+            result = {'ok': True, 'frozen': True, 'ocr': {'ok': False}}
+            with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
+                build(root, install=False, run=run, verify=Mock(return_value=result),
+                      onefile=True, include_components=False)
+            self.assertEqual(executable.read_bytes(), b'candidate')
 
 
 class ConfigStoreTests(unittest.TestCase):
