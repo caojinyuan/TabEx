@@ -1,6 +1,7 @@
 """设置窗口。"""
 
 import os
+import sys
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
@@ -15,6 +16,29 @@ from .hotkeys import (
 )
 from .widgets import show_toast
 from .updates import UPDATE_RELEASES_PAGE
+
+
+class OptionalComponentWorker(QThread):
+    progress = pyqtSignal(str, str)  # component id, status
+    completed = pyqtSignal(str, bool, str)  # component id, success, error
+
+    def __init__(self, component_id, parent=None, uninstall=False):
+        super().__init__(parent)
+        self.component_id = component_id
+        self.uninstall = uninstall
+
+    def run(self):
+        from .optional_components import install_component, remove_component
+        try:
+            operation = remove_component if self.uninstall else install_component
+            operation(
+                self.component_id,
+                lambda message: self.progress.emit(self.component_id, message),
+            )
+        except Exception as error:
+            self.completed.emit(self.component_id, False, str(error) or type(error).__name__)
+        else:
+            self.completed.emit(self.component_id, True, '')
 
 
 def parse_model_names(payload):
@@ -77,6 +101,7 @@ class SettingsDialog(QDialog):
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
         from PyQt5.QtWidgets import QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
+        self._component_workers = {}
 
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
@@ -376,6 +401,63 @@ class SettingsDialog(QDialog):
         external_tools_button = QPushButton(tr("配置外部工具..."), self)
         external_tools_button.clicked.connect(self.edit_external_tools)
         tools_page_layout.addWidget(external_tools_button)
+
+        components_group = QGroupBox(tr("可选功能组件"))
+        components_layout = QVBoxLayout()
+        components_layout.setSpacing(6)
+        components_help = QLabel(tr(
+            "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；"
+            "源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
+        ))
+        components_help.setWordWrap(True)
+        components_layout.addWidget(components_help)
+        self._component_status_labels = {}
+        self._component_buttons = {}
+        from .optional_components import (
+            COMPONENTS, component_error, component_installed, component_removal_pending,
+        )
+        feature_config = config.get('optional_components', {})
+        if not isinstance(feature_config, dict):
+            feature_config = {}
+        self.optional_component_checkboxes = {}
+        for component_id, component in COMPONENTS.items():
+            row = QHBoxLayout()
+            checkbox = QCheckBox(tr("启用 {}").format(tr(component['name'])), self)
+            status = QLabel(self)
+            pending_removal = getattr(sys, 'frozen', False) and component_removal_pending(component_id)
+            installed = component_installed(component_id)
+            checkbox.setEnabled(not pending_removal)
+            checkbox.setChecked(bool(feature_config.get(component_id, False)) and installed)
+            error = component_error(component_id)
+            if pending_removal and error:
+                status.setText(tr("卸载未完成：{}").format(error))
+            elif pending_removal:
+                status.setText(tr("重启后卸载"))
+            elif error:
+                status.setText(tr("组件加载警告：{}").format(error))
+            else:
+                status.setText(tr("已安装") if installed else tr("未安装"))
+            button = QPushButton(
+                    tr("卸载") if installed else tr("下载并安装"),
+                self,
+            )
+            button.setEnabled(not pending_removal)
+            button.clicked.connect(
+                lambda _checked=False, key=component_id: self._manage_optional_component(key)
+            )
+            checkbox.toggled.connect(
+                lambda checked, key=component_id: self._optional_component_toggled(key, checked)
+            )
+            row.addWidget(checkbox, 1)
+            row.addWidget(status)
+            row.addWidget(button)
+            components_layout.addLayout(row)
+            self.optional_component_checkboxes[component_id] = checkbox
+            self._component_status_labels[component_id] = status
+            self._component_buttons[component_id] = button
+        components_group.setLayout(components_layout)
+        compact_groupbox(components_group)
+        tools_page_layout.addWidget(components_group)
 
         # 快捷键设置组
         hotkey_group = self._create_hotkey_group(config, compact_widget)
@@ -958,9 +1040,147 @@ class SettingsDialog(QDialog):
             self.external_tools = dialog.tools
         dialog.deleteLater()
 
+    def _manage_optional_component(self, component_id):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed, remove_component
+
+        component = COMPONENTS[component_id]
+        button = self._component_buttons[component_id]
+        status = self._component_status_labels[component_id]
+        if self._component_workers:
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待当前组件操作完成。"))
+            return
+        if component_installed(component_id):
+            frozen = getattr(sys, 'frozen', False)
+            message = tr("确定卸载 {} 吗？").format(tr(component['name']))
+            if not frozen:
+                message += '\n\n' + tr(
+                    "将从当前 Python 环境卸载该组件的主要包，可能影响构建和测试。"
+                    "其他可能共用的依赖会保留。\nPython：{}"
+                ).format(sys.executable)
+            answer = QMessageBox.question(
+                self, tr("卸载可选组件"), message,
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            if not frozen:
+                self._start_optional_component_operation(component_id, uninstall=True)
+                return
+            try:
+                remove_component(component_id)
+            except OSError as error:
+                QMessageBox.warning(self, tr("卸载失败"), str(error))
+                return
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+            checkbox.setEnabled(False)
+            status.setText(tr("重启后卸载"))
+            button.setEnabled(False)
+            QMessageBox.information(self, tr("可选组件"), tr("将在 TabEx 下次启动时卸载该组件。"))
+            return
+
+        self._start_optional_component_install(component_id)
+
+    def _optional_component_toggled(self, component_id, enabled):
+        from .optional_components import component_installed
+        if enabled and not component_installed(component_id):
+            self._start_optional_component_install(component_id)
+
+    def _start_optional_component_install(self, component_id):
+        self._start_optional_component_operation(component_id, uninstall=False)
+
+    def _start_optional_component_operation(self, component_id, uninstall):
+        if self._component_workers:
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待当前组件操作完成。"))
+            if not uninstall:
+                checkbox = self.optional_component_checkboxes[component_id]
+                checkbox.blockSignals(True)
+                checkbox.setChecked(False)
+                checkbox.blockSignals(False)
+            return
+        status = self._component_status_labels[component_id]
+        button = self._component_buttons[component_id]
+        button.setEnabled(False)
+        self.optional_component_checkboxes[component_id].setEnabled(False)
+        status.setText(tr("正在准备卸载…") if uninstall else tr("正在准备安装…"))
+        worker = OptionalComponentWorker(component_id, self, uninstall=uninstall)
+        self._component_workers[component_id] = worker
+        worker.progress.connect(
+            lambda key, message: self._component_status_labels[key].setText(message)
+        )
+        worker.completed.connect(self._optional_component_removed if uninstall
+                                 else self._optional_component_completed)
+        worker.finished.connect(lambda key=component_id: self._component_workers.pop(key, None))
+        worker.start()
+
+    def _optional_component_completed(self, component_id, success, error):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed
+
+        component = COMPONENTS[component_id]
+        installed = success and component_installed(component_id)
+        status = self._component_status_labels[component_id]
+        button = self._component_buttons[component_id]
+        status.setText(tr("已安装") if installed else tr("未安装"))
+        button.setText(tr("卸载") if installed else tr("下载并安装"))
+        button.setEnabled(True)
+        self.optional_component_checkboxes[component_id].setEnabled(True)
+        if installed:
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(True)
+            checkbox.blockSignals(False)
+            QMessageBox.information(
+                self, tr("可选组件"),
+                tr("{} 已安装。请重启 TabEx 后使用。").format(tr(component['name'])),
+            )
+        else:
+            checkbox = self.optional_component_checkboxes[component_id]
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+            QMessageBox.warning(self, tr("安装失败"), error or tr("组件安装后未检测到所需模块。"))
+
+    def _optional_component_removed(self, component_id, success, error):
+        from PyQt5.QtWidgets import QMessageBox
+        from .optional_components import COMPONENTS, component_installed
+
+        installed = component_installed(component_id)
+        checkbox = self.optional_component_checkboxes[component_id]
+        checkbox.setEnabled(True)
+        if not installed:
+            checkbox.blockSignals(True)
+            checkbox.setChecked(False)
+            checkbox.blockSignals(False)
+        self._component_status_labels[component_id].setText(tr("已安装") if installed else tr("未安装"))
+        button = self._component_buttons[component_id]
+        button.setText(tr("卸载") if installed else tr("下载并安装"))
+        button.setEnabled(True)
+        if success and not installed:
+            QMessageBox.information(
+                self, tr("可选组件"),
+                tr("{} 已卸载。请重启 TabEx 后重新安装或使用。").format(tr(COMPONENTS[component_id]['name'])),
+            )
+        else:
+            QMessageBox.warning(self, tr("卸载失败"), error or tr("卸载后仍检测到组件，请检查其他 Python 包路径。"))
+
+    def reject(self):
+        if any(worker.isRunning() for worker in self._component_workers.values()):
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待组件操作完成后再关闭设置窗口。"))
+            return
+        super().reject()
+
     def accept(self):
         """保存设置"""
         from PyQt5.QtWidgets import QMessageBox
+        if any(worker.isRunning() for worker in self._component_workers.values()):
+            QMessageBox.information(self, tr("组件操作中"), tr("请等待组件操作完成后再关闭设置窗口。"))
+            return
         hotkey_bindings, hotkey_errors = self._collect_hotkey_bindings()
         if hotkey_errors:
             from PyQt5.QtWidgets import QMessageBox
@@ -1032,6 +1252,10 @@ class SettingsDialog(QDialog):
             self.parent().config["preferred_terminal_tool"] = normalize_terminal_tool_name(self.preferred_terminal_combo.currentData())
             if self.external_tools is not None:
                 self.parent().config["external_tools"] = self.external_tools
+            self.parent().config['optional_components'] = {
+                component_id: checkbox.isChecked()
+                for component_id, checkbox in self.optional_component_checkboxes.items()
+            }
             # 保存路径栏分隔符设置
             self.parent().config["breadcrumb_copy_separator"] = self.path_separator_combo.currentData()
             

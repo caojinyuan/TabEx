@@ -1,4 +1,5 @@
 import os
+import importlib.util
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +17,10 @@ from PyQt5.QtWidgets import QApplication, QFileIconProvider, QPushButton
 from tabexplorer import preview
 from tabexplorer import firmware_preview as firmware
 from tabexplorer.mainwindow import MainWindow
+
+
+def _has_modules(*names):
+    return all(importlib.util.find_spec(name) is not None for name in names)
 
 
 class PreviewTests(unittest.TestCase):
@@ -61,6 +66,16 @@ class PreviewTests(unittest.TestCase):
             stream.writestr('folder/example.txt', 'not extracted')
         self.assertIn('folder/example.txt', preview.load_preview(str(archive))[1])
         self.assertFalse((self.root / 'folder').exists())
+
+    def test_optional_document_preview_can_be_disabled_without_disabling_basic_preview(self):
+        text = self.root / 'note.txt'
+        text.write_text('basic preview remains', encoding='utf-8')
+        pdf = self.root / 'document.pdf'
+        pdf.write_bytes(b'%PDF')
+        with patch.object(preview, '_ADVANCED_DOCUMENT_PREVIEW_ENABLED', False):
+            self.assertEqual(preview.load_preview(str(text))[1], 'basic preview remains')
+            with self.assertRaises(preview.PreviewError):
+                preview.load_preview(str(pdf))
 
     def test_image_fits_viewport_and_double_click_restores_original_pixels(self):
         for width, height in ((1920, 1080), (4096, 512)):
@@ -130,6 +145,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(fields)
         self.assertIn('denied', notice)
 
+    @unittest.skipUnless(_has_modules('docx', 'mammoth'), 'optional Office preview dependencies are not installed')
     def test_office_text(self):
         from docx import Document
         image = QImage(3, 2, QImage.Format_RGB32)
@@ -172,6 +188,8 @@ class PreviewTests(unittest.TestCase):
                             '<a:r><a:t>Hello slide</a:t></a:r></a:p>')
         self.assertIn('Hello slide', preview.load_preview(str(pptx))[1])
 
+    @unittest.skipUnless(_has_modules('openpyxl', 'xlrd'),
+                         'optional spreadsheet preview dependencies are not installed')
     def test_excel_real_workbooks_are_read_as_sheets(self):
         from openpyxl import Workbook
         book = Workbook()
@@ -186,6 +204,8 @@ class PreviewTests(unittest.TestCase):
         self.assertIn((1, 1, 'Hello cell'), sheets[0][3])
         self.assertIn((0, 0, '=1+2'), sheets[1][3])
 
+        if not _has_modules('xlwt'):
+            return
         import xlwt
         old = xlwt.Workbook()
         old.add_sheet('Legacy').write(0, 0, 'old Excel')
@@ -193,6 +213,8 @@ class PreviewTests(unittest.TestCase):
         old.save(str(xls))
         self.assertIn((0, 0, 'old Excel'), preview.load_preview(str(xls))[1][0][3])
 
+    @unittest.skipUnless(_has_modules('pypdf', 'pypdfium2'),
+                         'optional PDF preview dependencies are not installed')
     def test_pdf_renders_page_and_rejects_encrypted_file(self):
         from pypdf import PdfWriter
         from pypdf.generic import DecodedStreamObject, NameObject
@@ -230,7 +252,7 @@ class PreviewTests(unittest.TestCase):
             host._last_typing_key_at = 0
             MainWindow._preview_selection(host)
             command = launch.call_args.args[0]
-            self.assertEqual(command[-4:], ['--preview', path, 'en', 'monokai_black'])
+            self.assertEqual(command[-5:], ['--preview', path, 'en', 'monokai_black', '0'])
         with patch('tabexplorer.mainwindow.file_view_has_focus', return_value=False), \
                 patch('tabexplorer.mainwindow.subprocess.Popen') as launch:
             MainWindow._preview_selection(host)
@@ -477,6 +499,8 @@ class PreviewTests(unittest.TestCase):
         self.app.processEvents()
         self.assertTrue(dialog.text.document().firstBlock().layout().formats())
 
+    @unittest.skipUnless(_has_modules('pypdf', 'pypdfium2', 'openpyxl'),
+                         'optional document preview dependencies are not installed')
     def test_pdf_dialog_navigation_and_excel_dialog_search(self):
         from pypdf import PdfWriter
         writer = PdfWriter()

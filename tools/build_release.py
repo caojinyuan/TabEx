@@ -1,12 +1,17 @@
 """Stage, validate and atomically promote a Windows release."""
 
 import argparse
+import ast
+from contextlib import contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 if __package__:
@@ -21,6 +26,16 @@ MSVC_DLLS = (
     'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll',
     'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll',
 )
+OPTIONAL_MODULES = (
+    'rapidocr', 'onnxruntime', 'cv2', 'numpy', 'PIL', 'pyclipper', 'yaml', 'shapely',
+    'tqdm', 'coloredlogs', 'colorlog', 'flatbuffers', 'humanfriendly', 'omegaconf',
+    'mpmath', 'protobuf', 'sympy', 'pypdf', 'pypdfium2', 'openpyxl', 'xlrd',
+    'mammoth', 'cobble', 'et_xmlfile', 'lxml',
+)
+OPTIONAL_COMPONENTS = {
+    'ocr': ('requirements-ocr.txt', 'TabEx-component-ocr.zip'),
+    'documents': ('requirements-preview.txt', 'TabEx-component-documents.zip'),
+}
 
 
 def collect_msvc_runtime(directory=None):
@@ -80,7 +95,88 @@ def create_archive(directory, archive, name):
     return Path(archive)
 
 
-def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False):
+def _read_app_version(root):
+    source = (Path(root) / 'TabEx.py').read_text(encoding='utf-8-sig')
+    for line in source.splitlines():
+        if line.startswith('APP_VERSION = '):
+            version = ast.literal_eval(line.split('=', 1)[1].strip())
+            if isinstance(version, str) and version:
+                return version
+    raise ValueError('APP_VERSION was not found in TabEx.py.')
+
+
+def _retry_locked_removal(function, path, exc_info):
+    error = exc_info[1]
+    if function not in (os.unlink, os.rmdir) or getattr(error, 'winerror', None) not in (32, 33):
+        raise error.with_traceback(exc_info[2])
+    for attempt in range(9):
+        time.sleep(0.25 * (attempt + 1))
+        try:
+            function(path)
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in (32, 33) or attempt == 8:
+                raise
+
+
+def _remove_component_payload(payload):
+    shutil.rmtree(payload, onerror=_retry_locked_removal)
+
+
+@contextmanager
+def _build_staging(root):
+    stage = Path(tempfile.mkdtemp(prefix='.tabex-build-', dir=root))
+    try:
+        yield stage
+    finally:
+        try:
+            shutil.rmtree(stage, onerror=_retry_locked_removal)
+        except OSError as error:
+            print(f'WARNING: Could not remove build staging directory {stage}: {error}\n'
+                  'Close programs using its files and remove it manually when no longer needed.',
+                  flush=True)
+
+
+def build_optional_components(root, destination, run=None):
+    """Build version-matched, independently installable runtime component archives."""
+    root = Path(root).resolve()
+    destination = Path(destination).resolve()
+    destination.mkdir(parents=True, exist_ok=True)
+    run = run or subprocess.run
+    app_version = _read_app_version(root)
+    manifest = {'app_version': app_version, 'components': {}}
+    for component_id, (requirements_file, asset_name) in OPTIONAL_COMPONENTS.items():
+        payload = destination / f'{component_id}-payload'
+        site_packages = payload / 'site-packages'
+        site_packages.mkdir(parents=True)
+        run([sys.executable, '-X', 'utf8', '-m', 'pip', '--isolated', 'install', '--no-user',
+             '--no-compile', '--target', str(site_packages), '-r',
+             str(root / 'requirements' / requirements_file)], cwd=root, check=True)
+        (payload / 'component.json').write_text(json.dumps({
+            'id': component_id,
+            'app_version': app_version,
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+        archive = destination / asset_name
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as package:
+            for path in sorted(payload.rglob('*')):
+                if path.is_file():
+                    package.write(path, path.relative_to(payload).as_posix())
+        hasher = hashlib.sha256()
+        with archive.open('rb') as package:
+            for block in iter(lambda: package.read(1024 * 1024), b''):
+                hasher.update(block)
+        manifest['components'][component_id] = {
+            'asset': asset_name,
+            'size': archive.stat().st_size,
+            'sha256': hasher.hexdigest(),
+        }
+        _remove_component_payload(payload)
+    manifest_path = destination / 'TabEx-components.json'
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return manifest_path
+
+
+def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=True):
     """Build a release.
 
     By default TabExplorer.exe and its _internal folder are placed directly in output (the project
@@ -92,7 +188,6 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
         output = Path(output).resolve() if output else root / 'TabExplorer.exe'
     else:
         output = Path(output).resolve() if output else root
-    archive_output = output / 'TabExplorer.zip'
     run = run or subprocess.run
     verify = verify or validate
     python = [sys.executable, '-X', 'utf8']
@@ -106,20 +201,18 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
         if not tool.is_file():
             raise FileNotFoundError(f'Bundled tool not found: {tool}')
     runtime_binaries = collect_msvc_runtime()
-    with tempfile.TemporaryDirectory(prefix='.tabex-build-', dir=root) as temporary:
-        stage = Path(temporary)
+    with _build_staging(root) as stage:
         command = python + [
             '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile' if onefile else '--onedir', '--windowed',
             '--name', 'TabExplorer', '--distpath', str(stage / 'dist'),
             '--workpath', str(stage / 'work'), '--specpath', str(stage),
             '--add-data', str(root / 'icons') + ';icons',
-            '--collect-data', 'rapidocr',
-            '--collect-submodules', 'rapidocr.inference_engine.onnxruntime',
             '--collect-submodules', 'pygments.lexers',
             '--runtime-hook', str(root / 'tools' / 'pyi_rth_ocr.py'),
         ]
-        command.extend(arg for package in ('pypdfium2', 'pypdf', 'openpyxl', 'et-xmlfile', 'xlrd', 'pygments', 'mammoth', 'cobble')
-                       for arg in ('--copy-metadata', package))
+        command.extend(arg for package in OPTIONAL_MODULES
+                       for arg in ('--exclude-module', package))
+        command.extend(('--copy-metadata', 'pygments'))
         command.extend(arg for source, destination in runtime_binaries
                        for arg in ('--add-binary', str(source) + ';' + destination))
         command.extend(arg for tool in bundled_tools for arg in ('--add-data', str(tool) + ';tools'))
@@ -131,21 +224,29 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
         executable = candidate.with_suffix('.exe') if onefile else candidate / 'TabExplorer.exe'
         if not executable.is_file():
             raise FileNotFoundError(executable)
+        component_candidates = None
+        if include_components:
+            component_candidates = stage / 'optional-components'
+            build_optional_components(root, component_candidates, run=run)
         candidate_archive = None
         if not onefile:
             # Zip before validation so the package holds exactly the files that were built.
             candidate_archive = create_archive(candidate, stage / 'package.zip', 'TabExplorer')
         report = root / 'artifacts' / 'release-runtime.json'
         result = verify([str(executable)], report, seconds=10, tabs=10)
-        if not result.get('ok') or not result.get('frozen') or not result.get('ocr', {}).get('ok'):
-            raise RuntimeError('Packaged runtime/OCR validation did not pass')
+        if not result.get('ok') or not result.get('frozen'):
+            raise RuntimeError('Packaged runtime validation did not pass')
+        if component_candidates is not None:
+            component_output = root / 'artifacts' / 'optional-components'
+            component_output.mkdir(parents=True, exist_ok=True)
+            promote_files(component_candidates, component_output, stage / 'previous-components')
         if onefile:
             output.parent.mkdir(parents=True, exist_ok=True)
             os.replace(executable, output)
         else:
             output.mkdir(parents=True, exist_ok=True)
+            os.replace(candidate_archive, candidate / 'TabExplorer.zip')
             promote_files(candidate, output, stage / 'previous')
-            os.replace(candidate_archive, archive_output)
     return output
 
 
@@ -172,17 +273,20 @@ def main():
                                                ('dependency installation', 'pip'))
                      if marker in ' '.join(map(str, error.cmd))), 'a build step')
         report(False, [f'{step} failed (exit code {error.returncode}); see the messages above.',
-                       'The previous release was not replaced.'])
+                       'Check the output and any rollback errors before using the release.'])
         return 1
     except Exception as error:
-        report(False, [f'{type(error).__name__}: {error}', 'The previous release was not replaced.'])
+        report(False, [f'{type(error).__name__}: {error}',
+                       'Check the output and any rollback errors before using the release.'])
         return 1
     if options.onefile:
-        report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}'])
+        report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}',
+                      f'Optional component packages: {ROOT / "artifacts" / "optional-components"}'])
     else:
         report(True, ['Tests, packaging and runtime validation all passed.',
                       f'Program : {output / "TabExplorer.exe"}  (with the _internal folder next to it)',
-                      f'Package : {output / "TabExplorer.zip"}  (share this file)'])
+                      f'Package : {output / "TabExplorer.zip"}  (share this file)',
+                      f'Optional component packages: {ROOT / "artifacts" / "optional-components"}'])
     return 0
 
 

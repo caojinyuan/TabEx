@@ -1,0 +1,8 @@
+pypdf==7.0.0
+pypdfium2==5.15.2
+openpyxl==3.1.5
+xlrd==2.0.2
+mammoth==1.13.0
+cobble==0.1.4
+et-xmlfile==2.0.0
+lxml==6.1.3

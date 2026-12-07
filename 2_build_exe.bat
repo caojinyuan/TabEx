@@ -22,7 +22,7 @@ if errorlevel 1 (
     color 4F
     echo.
     echo ================================================================
-    echo  BUILD FAILED - the previous release was not replaced.
+    echo  BUILD FAILED - check the output and any rollback errors.
     echo  Read the messages above; details: artifacts\release-runtime.json
     echo ================================================================
     pause

@@ -3413,7 +3413,13 @@ class MainWindow(QMainWindow, TitlebarMixin):
             command = [sys.executable]
             if not getattr(sys, 'frozen', False):
                 command.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'TabEx.py'))
-            command.extend(['--preview', path, self.config.get('language', 'zh'), self.config.get('theme', 'system')])
+            optional_components = self.config.get('optional_components', {})
+            documents_enabled = (isinstance(optional_components, dict)
+                                 and optional_components.get('documents', False))
+            command.extend([
+                '--preview', path, self.config.get('language', 'zh'), self.config.get('theme', 'system'),
+                '1' if documents_enabled else '0',
+            ])
             try:
                 subprocess.Popen(command, close_fds=True)
             except OSError as error:
