@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.38.** Unified TabEx application and directory names, with compatibility for existing settings and optional components. See the [changelog](docs/DESIGN.md#changes).
+**Current version: v4.39.** Recycle operations run in a separate process to avoid blocking tabs when deleting large folders. See the [changelog](docs/DESIGN.md#changes).
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -265,6 +265,7 @@ Synchronized navigation does **not** link scroll position, selection, or file co
 
 - **Create and verify a delivery manifest**: In Tools → File basket, select files (or leave them unselected to use all items), then choose “Export SHA-256 manifest…”. Save the JSON in a common parent folder. Deliver it with the files in the same relative directory structure, then choose “Verify SHA-256 manifest…” in the basket to see the pass count and per-file failures. Only explicitly added files are processed; directories are not traversed recursively. Hashing runs in the background and can be cancelled.
 - Native file-list shortcuts such as `Ctrl+C` / `Ctrl+V` keep their system behavior.
+- In a filesystem folder, `Delete` confirms and recycles selected items in a separate process. Use the Windows progress window to pause or cancel the current item; cancelling in File Tasks stops subsequent items after the current one finishes. `Shift+Delete` remains a Windows operation.
 - `Alt+C` copies selected items to the internal clipboard; `Alt+V` pastes them into the current folder in the background. `Alt+Delete` permanently deletes selected items after confirmation, without using the Recycle Bin.
 - `Alt+A` swaps the filenames of two selected files after confirmation, preserving each file's extension and contents. For example, `A.txt` and `B.jpg` become `B.txt` and `A.jpg`. The operation is refused if another item already occupies a target name, and it attempts to restore the original names if the swap fails.
 - Use Tools → File tasks to view progress, failures, cancellation, and retry. Press `Alt+Q` to cancel the current background copy/delete. The panel retains the 50 most recent completed tasks; older records are removed automatically.

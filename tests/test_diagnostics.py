@@ -357,6 +357,192 @@ class QtDiagnosticsTests(unittest.TestCase):
             self.app.processEvents()
         self.assertTrue(predicate())
 
+    def test_shell_delete_logs_dispatch_without_changing_key_handling(self):
+        import ctypes
+        from types import SimpleNamespace
+        from tabexplorer.shellview import _IEBKeyboardFilter
+
+        key_filter = _IEBKeyboardFilter()
+        key_filter._ieb_hwnds.add(1)
+        key_filter._debug_first_key = False
+        message = key_filter._MSG()
+        message.hwnd = 1
+        message.message = 0x0100
+        message.wParam = 0x2e
+        widget = SimpleNamespace(_browser=object())
+        with patch.object(key_filter, '_is_ieb_descendant', return_value=True), \
+                patch.object(key_filter, '_find_owner_widget', return_value=widget), \
+                patch.object(key_filter, '_start_delete_probe') as probe, \
+                patch('ctypes.windll.user32.GetKeyState', return_value=0), \
+                patch('tabexplorer.shellview.translate_ieb_accelerator', return_value=True):
+            self.assertEqual(key_filter.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)),
+                             (True, 0))
+        probe.assert_called_once_with(widget)
+        events = [json.loads(line) for line in
+                  (self.diagnostics.session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([event['kind'] for event in events], ['shell_delete_start', 'shell_delete_return'])
+        self.assertIn('stage=translated', events[-1]['details'])
+
+    def test_plain_delete_is_redirected_but_shift_delete_stays_native(self):
+        import ctypes
+        from types import SimpleNamespace
+        from tabexplorer.shellview import _IEBKeyboardFilter
+
+        key_filter = _IEBKeyboardFilter()
+        key_filter._ieb_hwnds.add(1)
+        key_filter._debug_first_key = False
+        message = key_filter._MSG()
+        message.hwnd = 1
+        message.message = 0x0100
+        message.wParam = 0x2e
+        tab = SimpleNamespace(recycle_selected_from_shell=Mock(return_value=True))
+        widget = SimpleNamespace(_browser=object(), parentWidget=lambda: tab)
+        with patch.object(key_filter, '_is_ieb_descendant', return_value=True), \
+                patch.object(key_filter, '_find_owner_widget', return_value=widget), \
+                patch.object(key_filter, '_start_delete_probe'), \
+                patch('tabexplorer.preview.file_view_has_focus', return_value=True) as focus, \
+                patch('ctypes.windll.user32.GetKeyState') as keys, \
+                patch('tabexplorer.shellview.translate_ieb_accelerator', return_value=True) as translate:
+            keys.return_value = 0
+            self.assertEqual(key_filter.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)),
+                             (True, 0))
+            tab.recycle_selected_from_shell.assert_called_once()
+            translate.assert_not_called()
+            keys.side_effect = lambda vk: 0x8000 if vk == 0x10 else 0
+            self.assertEqual(key_filter.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)),
+                             (True, 0))
+            translate.assert_called_once()
+            tab.recycle_selected_from_shell.assert_called_once()
+            keys.side_effect = None
+            keys.return_value = 0
+            focus.return_value = False
+            self.assertEqual(key_filter.nativeEventFilter(b'windows_generic_MSG', ctypes.addressof(message)),
+                             (True, 0))
+            self.assertEqual(translate.call_count, 2)
+            tab.recycle_selected_from_shell.assert_called_once()
+
+    def test_recycle_selection_rejects_partial_or_virtual_items(self):
+        from types import SimpleNamespace
+        from tabexplorer.explorer_tab import FileExplorerTab
+
+        tab = SimpleNamespace(current_path=r'C:\work', _get_ieb_selection_count=Mock(return_value=2),
+                              _get_ieb_selected_paths=Mock(return_value=[r'C:\work\one']),
+                              confirm_delete_selected_paths=Mock())
+        with patch('tabexplorer.explorer_tab.show_toast') as toast:
+            self.assertTrue(FileExplorerTab.recycle_selected_from_shell(tab))
+            toast.assert_called_once()
+        tab.confirm_delete_selected_paths.assert_not_called()
+        tab._get_ieb_selected_paths.return_value = [r'C:\work\one', r'C:\work\two']
+        self.assertTrue(FileExplorerTab.recycle_selected_from_shell(tab))
+        tab.confirm_delete_selected_paths.assert_called_once_with(
+            [r'C:\work\one', r'C:\work\two'], op_type='shell_delete')
+        tab.current_path = 'shell:RecycleBinFolder'
+        self.assertFalse(FileExplorerTab.recycle_selected_from_shell(tab))
+
+    def test_recycle_confirmation_has_localized_buttons_and_no_details(self):
+        from types import MethodType
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QDialogButtonBox, QMessageBox, QPushButton, QWidget
+        from tabexplorer.explorer_tab import FileExplorerTab
+
+        for language, yes_text, no_text in (('zh', '是', '否'), ('en', 'Yes', 'No')):
+            for choice in (QMessageBox.Yes, QMessageBox.No):
+                with self.subTest(language=language, choice=choice), \
+                        patch('tabexplorer.i18n._app_language', language), \
+                        patch.object(QMessageBox, 'open'):
+                    host = QWidget()
+                    host._run_file_batch_op = Mock()
+                    host._on_delete_confirm_finished = MethodType(
+                        FileExplorerTab._on_delete_confirm_finished, host)
+                    FileExplorerTab.confirm_delete_selected_paths(host, [r'C:\work\item'], 'shell_delete')
+                    box = host.findChild(QMessageBox)
+                    yes, no = box.button(QMessageBox.Yes), box.button(QMessageBox.No)
+                    self.assertEqual((yes.text(), no.text()), (yes_text, no_text))
+                    self.assertIs(box.defaultButton(), yes)
+                    self.assertIs(box.escapeButton(), no)
+                    self.assertEqual(box.detailedText(), '')
+                    self.assertEqual(len(box.findChildren(QPushButton)), 2)
+                    self.assertEqual(box.findChild(QDialogButtonBox).layout().spacing(), 20)
+                    self.assertEqual(int(box.windowFlags() & Qt.WindowContextHelpButtonHint), 0)
+                    self.assertNotEqual(int(box.windowFlags() & Qt.WindowCloseButtonHint), 0)
+                    self.assertEqual(box.windowModality(), Qt.WindowModal)
+                    self.assertIn('margin: 0 4px', box.styleSheet())
+                    self.assertIn('border: 1px solid', box.styleSheet())
+                    box.button(choice).click()
+                    if choice == QMessageBox.Yes:
+                        host._run_file_batch_op.assert_called_once_with('shell_delete', [r'C:\work\item'])
+                    else:
+                        host._run_file_batch_op.assert_not_called()
+                    host.close()
+                    host.deleteLater()
+
+    def test_recycle_confirmation_enter_accepts_and_escape_cancels(self):
+        from types import MethodType
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QMessageBox, QWidget
+        from tabexplorer.explorer_tab import FileExplorerTab
+
+        original_open = QMessageBox.open
+
+        def open_hidden(box):
+            box.setAttribute(Qt.WA_DontShowOnScreen, True)
+            original_open(box)
+
+        cases = ((Qt.Key_Return, False), (Qt.Key_Enter, False),
+                 (Qt.Key_Escape, False), (Qt.Key_Return, True))
+        for key, focus_no in cases:
+            with self.subTest(key=key, focus_no=focus_no), patch.object(QMessageBox, 'open', open_hidden):
+                host = QWidget()
+                host.setAttribute(Qt.WA_DontShowOnScreen, True)
+                host._run_file_batch_op = Mock()
+                host._on_delete_confirm_finished = MethodType(
+                    FileExplorerTab._on_delete_confirm_finished, host)
+                FileExplorerTab.confirm_delete_selected_paths(host, [r'C:\work\item'], 'shell_delete')
+                box = host.findChild(QMessageBox)
+                self.assertIs(box.focusWidget(), box.button(QMessageBox.Yes))
+                target = box
+                if focus_no:
+                    target = box.button(QMessageBox.No)
+                    target.setFocus(Qt.OtherFocusReason)
+                QTest.keyClick(target, key)
+                if key == Qt.Key_Escape or focus_no:
+                    host._run_file_batch_op.assert_not_called()
+                else:
+                    host._run_file_batch_op.assert_called_once_with('shell_delete', [r'C:\work\item'])
+                host.close()
+                host.deleteLater()
+
+    def test_shell_delete_probe_records_enabled_state_and_stops(self):
+        import ctypes
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer.shellview import _IEBKeyboardFilter
+
+        window = QWidget()
+        self.addCleanup(window.close)
+        key_filter = _IEBKeyboardFilter()
+        with patch('tabexplorer.shellview.time.monotonic', side_effect=[100, 105, 401]), \
+                patch('tabexplorer.shellview._shell_file_operation_window_open', return_value=True):
+            key_filter._start_delete_probe(window)
+            timer = key_filter._delete_probe_timer
+            timer.timeout.emit()
+            window.setEnabled(False)
+            enable_window = ctypes.windll.user32.EnableWindow
+            enable_window.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.BOOL]
+            enable_window(int(window.winId()), False)
+            timer.timeout.emit()
+        self.assertFalse(timer.isActive())
+        self.assertIsNone(key_filter._delete_probe_timer)
+        events = [json.loads(line) for line in
+                  (self.diagnostics.session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual([event['kind'] for event in events], ['shell_delete_probe', 'shell_delete_probe'])
+        self.assertIn('elapsed_seconds=5.0', events[0]['details'])
+        self.assertIn('qt_window_enabled=True', events[0]['details'])
+        self.assertIn('native_window_enabled=True', events[0]['details'])
+        self.assertIn('operation_window_in_process=True', events[0]['details'])
+        self.assertIn('qt_window_enabled=False', events[1]['details'])
+        self.assertIn('native_window_enabled=False', events[1]['details'])
+
     def test_qt_fatal_is_recorded_with_debug_disabled(self):
         """关闭调试模式仍记录 Qt 致命错误和调用栈；不向 Qt 发送真正 abort。"""
         from PyQt5.QtCore import QtFatalMsg

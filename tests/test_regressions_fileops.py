@@ -28,6 +28,144 @@ from PyQt5.QtWidgets import QApplication, QDialog, QVBoxLayout, QHBoxLayout, QTr
 from regression_support import app, patch_all, load_definitions
 
 
+class ShellRecycleTests(unittest.TestCase):
+    def test_worker_uses_recycle_flags_and_preserves_native_progress(self):
+        from tabexplorer.recycle_worker import recycle
+        from win32com.shell import shellcon
+        operation = Mock()
+        operation.PerformOperations.return_value = None
+        operation.GetAnyOperationsAborted.return_value = False
+        with patch('pythoncom.CoInitialize') as initialize, \
+                patch('pythoncom.CoUninitialize') as uninitialize, \
+                patch('pythoncom.CoCreateInstance', return_value=operation), \
+                patch('pythoncom.WrapObject', side_effect=lambda sink, _iid: sink), \
+                patch('win32com.shell.shell.SHCreateItemFromParsingName', return_value=object()):
+            self.assertEqual(recycle(r'C:\test\folder'), 'completed')
+        sink = operation.DeleteItem.call_args.args[1]
+        self.assertNotEqual(sink.PreDeleteItem(0, None), 0)
+        flags = operation.SetOperationFlags.call_args.args[0]
+        self.assertTrue(flags & 0x00080000)
+        self.assertTrue(flags & 0x20000000)
+        self.assertFalse(flags & shellcon.FOF_SILENT)
+        initialize.assert_called_once()
+        uninitialize.assert_called_once()
+
+    def test_worker_reports_item_level_hresult_failure(self):
+        from tabexplorer.recycle_worker import recycle
+        operation = Mock()
+        operation.GetAnyOperationsAborted.return_value = False
+
+        def fail_item():
+            sink = operation.DeleteItem.call_args.args[1]
+            sink.PostDeleteItem(0, None, -2147467259, None)
+
+        operation.PerformOperations.side_effect = fail_item
+        with patch('pythoncom.CoInitialize'), patch('pythoncom.CoUninitialize'), \
+                patch('pythoncom.CoCreateInstance', return_value=operation), \
+                patch('pythoncom.WrapObject', side_effect=lambda sink, _iid: sink), \
+                patch('win32com.shell.shell.SHCreateItemFromParsingName', return_value=object()):
+            with self.assertRaisesRegex(OSError, '0x80004005'):
+                recycle(r'C:\test\folder')
+
+    def test_worker_treats_com_cancel_as_cancel_but_propagates_other_errors(self):
+        import pywintypes
+        from tabexplorer.recycle_worker import recycle
+
+        for hresult, cancelled in ((-2147023673, True), (-2147467259, False)):
+            with self.subTest(hresult=hresult):
+                operation = Mock()
+                operation.PerformOperations.side_effect = pywintypes.com_error(
+                    hresult, 'test error', None, None)
+                with patch('pythoncom.CoInitialize'), patch('pythoncom.CoUninitialize') as uninitialize, \
+                        patch('pythoncom.CoCreateInstance', return_value=operation), \
+                        patch('pythoncom.WrapObject', side_effect=lambda sink, _iid: sink), \
+                        patch('win32com.shell.shell.SHCreateItemFromParsingName', return_value=object()):
+                    if cancelled:
+                        self.assertEqual(recycle(r'C:\test\folder'), 'cancelled')
+                    else:
+                        with self.assertRaises(pywintypes.com_error):
+                            recycle(r'C:\test\folder')
+                uninitialize.assert_called_once()
+
+    def test_cancelled_worker_entry_returns_without_system_exit(self):
+        import runpy
+        entry = Path(__file__).resolve().parents[1] / 'TabEx.py'
+        with patch.object(sys, 'argv', [str(entry), '--shell-recycle-worker', 'request', 'result']), \
+                patch('tabexplorer.recycle_worker.main', return_value=0) as main:
+            runpy.run_path(str(entry), run_name='__main__')
+        main.assert_called_once_with('request', 'result')
+
+    def test_cancelled_and_failed_recycle_never_report_success(self):
+        import json
+        from tabexplorer.fileops import FileBatchOpWorker
+
+        for result, exit_code, cancelled, failed in (
+                ({'status': 'cancelled'}, 0, True, 0),
+                ({'status': 'failed', 'error': 'recycle failed'}, 1, False, 1),
+                ({'status': 'completed'}, 0, False, 0)):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / 'source'
+                source.write_text('keep')
+
+                def run(command, **_kwargs):
+                    request = json.loads(Path(command[-2]).read_text(encoding='utf-8'))
+                    self.assertEqual(request['path'], str(source))
+                    Path(command[-1]).write_text(json.dumps(result), encoding='utf-8')
+                    return types.SimpleNamespace(returncode=exit_code)
+
+                with patch('tabexplorer.fileops.subprocess.run', side_effect=run):
+                    worker = FileBatchOpWorker('shell_delete', [str(source)])
+                    worker.run()
+                self.assertTrue(source.exists())
+                self.assertEqual(worker.cancelled, cancelled)
+                self.assertEqual(worker.fail_count, failed)
+                self.assertEqual(worker.ok_count, int(result['status'] == 'completed'))
+
+    def test_background_worker_does_not_block_qt_timer(self):
+        import json
+        from tabexplorer.fileops import FileBatchOpWorker
+        qt_app = QApplication.instance() or QApplication([])
+        started = threading.Event()
+        release = threading.Event()
+        ticks = []
+
+        def run(command, **_kwargs):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError('test did not release worker')
+            Path(command[-1]).write_text(json.dumps({'status': 'completed'}), encoding='utf-8')
+            return types.SimpleNamespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('tabexplorer.fileops.subprocess.run', side_effect=run):
+            worker = FileBatchOpWorker('shell_delete', [str(Path(directory) / 'item')])
+            worker.start()
+            try:
+                self.assertTrue(started.wait(5))
+                QTimer.singleShot(0, lambda: ticks.append(True))
+                deadline = time.monotonic() + 5
+                while not ticks and time.monotonic() < deadline:
+                    qt_app.processEvents()
+                self.assertTrue(ticks)
+                self.assertTrue(worker.isRunning())
+            finally:
+                release.set()
+                self.assertTrue(worker.wait(5000))
+
+    def test_recycle_worker_entry_point_reports_invalid_input(self):
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            request = Path(directory) / 'request.json'
+            result = Path(directory) / 'result.json'
+            request.write_text(json.dumps({'path': str(Path(directory) / 'missing-item')}), encoding='utf-8')
+            entry = Path(__file__).resolve().parents[1] / 'TabEx.py'
+            process = subprocess.run([sys.executable, str(entry), '--shell-recycle-worker',
+                                      str(request), str(result)], capture_output=True, timeout=30)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertEqual(json.loads(result.read_text(encoding='utf-8'))['status'], 'failed')
+
+
 class FileOperationTests(unittest.TestCase):
     """第二组：复制、删除和重命名的数据安全，共 8 个用例。"""
 

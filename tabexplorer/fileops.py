@@ -1,10 +1,13 @@
 """后台文件任务、同名冲突处理与目录比较。"""
 
 import errno
+import json
 import os
 import queue
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -257,6 +260,32 @@ class FileBatchOpWorker(QThread):
         self._raise_if_cancelled()
         self._retry_remove_once_cleared(os.remove, src_file)
 
+    def _recycle_with_shell_progress(self, path):
+        with tempfile.TemporaryDirectory(prefix='tabex-recycle-') as directory:
+            request = os.path.join(directory, 'request.json')
+            result_path = os.path.join(directory, 'result.json')
+            with open(request, 'w', encoding='utf-8') as target:
+                json.dump({'path': os.path.abspath(path)}, target, ensure_ascii=True)
+            if getattr(sys, 'frozen', False):
+                command = [sys.executable]
+            else:
+                command = [sys.executable, os.path.join(os.path.dirname(os.path.dirname(__file__)), 'TabEx.py')]
+            command.extend(['--shell-recycle-worker', request, result_path])
+            process = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            try:
+                with open(result_path, encoding='utf-8') as source:
+                    result = json.load(source)
+            except (OSError, ValueError) as error:
+                raise RuntimeError(f"Recycle worker failed (exit {process.returncode}): {error}") from error
+            if process.returncode:
+                raise RuntimeError(result.get('error') or f"Recycle worker failed (exit {process.returncode})")
+            if result.get('status') == 'cancelled':
+                self.cancelled = True
+                raise RuntimeError('FILE_OP_CANCELLED')
+            if result.get('status') != 'completed':
+                raise RuntimeError(result.get('error') or f"Recycle worker failed (exit {process.returncode})")
+
     def _run_parallel_file_tasks(self, tasks, task_runner, task_name_getter):
         """并发执行文件级任务，按完成顺序回传逐项进度。"""
         if not tasks:
@@ -492,7 +521,7 @@ class FileBatchOpWorker(QThread):
                         self.failed_paths.append(src)
                         errors.append(f"{src}: {e}")
 
-            elif self.op_type in ('delete', 'permanent_delete'):
+            elif self.op_type in ('delete', 'shell_delete', 'permanent_delete'):
                 for src in self.src_paths:
                     try:
                         self._raise_if_cancelled()
@@ -501,6 +530,10 @@ class FileBatchOpWorker(QThread):
                         if self.op_type == 'delete':
                             from send2trash import send2trash
                             send2trash(os.path.abspath(src_norm))
+                            self.done_units += 1
+                            self._emit_progress(name)
+                        elif self.op_type == 'shell_delete':
+                            self._recycle_with_shell_progress(src_norm)
                             self.done_units += 1
                             self._emit_progress(name)
                         elif os.path.isdir(src_norm):
@@ -570,7 +603,8 @@ class FileBatchOpWorker(QThread):
                 errors.append(str(e))
 
         if self.cancelled and self.done_units < self.total_units:
-            errors.append(tr("操作已取消"))
+            errors.append(tr("回收操作已取消或未完成，请检查系统提示") if self.op_type == 'shell_delete'
+                          else tr("操作已取消"))
 
         self.retry_paths = [source for source in self.src_paths if source not in self._completed_sources]
         if not self.retry_paths:
@@ -655,7 +689,7 @@ class FileTaskPanel(QDialog):
         worker = FileBatchOpWorker(op_type, paths, destination, self, max_workers=max_workers, resume_state=resume_state)
         worker.rename_plan = dict(rename_plan or {})
         worker.conflict_actions = dict(conflict_actions or {})
-        operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'permanent_delete': '永久删除',
+        operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'shell_delete': '回收站', 'permanent_delete': '永久删除',
                           'rename': '撤销' if undo else '重命名'}
         location = destination or (paths[0] if paths else '')
         row = QTreeWidgetItem([tr(operation_name.get(op_type, op_type)), location, tr("运行中"), ''])
@@ -808,6 +842,8 @@ class FileTaskPanel(QDialog):
         if record and record['worker'] and not record.get('completed'):
             record['worker'].request_cancel()
             record['row'].setText(2, tr("取消中"))
+            if record['op'] == 'shell_delete' and record.get('started'):
+                show_toast(self, tr("提示"), tr("请在系统删除进度窗口暂停或取消当前项目"), level="info")
             if not record.get('started', True):
                 record['started'] = True
                 record['worker'].start()

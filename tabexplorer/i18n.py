@@ -1536,9 +1536,14 @@ _LANG_EN = {
     "已有后台文件操作进行中，请稍后": "A background file operation is already running; please wait",
     "未找到可操作的文件或文件夹": "No files or folders to operate on",
     "将选中的 {} 项移入回收站？": "Move the {} selected items to the Recycle Bin?",
+    "是": "Yes",
+    "否": "No",
     "删除任务已开始，可在文件任务面板查看进度": "Delete task started; see progress in the File Tasks panel",
     "正在取消后台任务，请稍候...": "Cancelling background task, please wait...",
     "已发送取消请求，正在尽快停止...": "Cancel requested; stopping as soon as possible...",
+    "请在系统删除进度窗口暂停或取消当前项目": "Pause or cancel the current item in the Windows deletion progress window",
+    "无法读取完整的选中项，删除已取消": "Could not read the complete selection; deletion was cancelled",
+    "回收操作已取消或未完成，请检查系统提示": "Recycle operation cancelled or incomplete; check Windows for details",
     "后台复制: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}":
         "Background copy: {}/{} ({}%) remaining {} | elapsed {} | ok {} failed {} | current: {}",
     "后台删除: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}":

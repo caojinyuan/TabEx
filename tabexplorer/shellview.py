@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import QSizePolicy, QWidget
 
 from . import theme as _theme
 from .i18n import tr
+from . import debuglog as _debuglog
 from .debuglog import dbg_exc, debug_print
 from .git_overlay import GitOverlayCoordinator
 from .paths import is_slow_path, is_zip_shell_path
@@ -363,8 +364,48 @@ class _IEBKeyboardFilter(QAbstractNativeEventFilter):
         self._main_window = None
         self._ieb_hwnds = set()  # 缓存 IExplorerBrowserWidget 的顶层 HWND
         self._ieb_widgets = {}   # HWND → IExplorerBrowserWidget 实例映射
+        self._delete_probe_timer = None
         self._debug_first_key = True  # 首次键盘消息诊断
         self._debug_first_call = True  # 首次调用诊断
+
+    def _start_delete_probe(self, widget):
+        if _debuglog._diagnostics is None:
+            return
+        if self._delete_probe_timer is not None:
+            try:
+                self._delete_probe_timer.stop()
+                self._delete_probe_timer.deleteLater()
+            except RuntimeError:
+                pass
+        window = widget.window()
+        timer = QTimer(window)
+        self._delete_probe_timer = timer
+        started = time.monotonic()
+
+        def sample():
+            from PyQt5.QtWidgets import QApplication
+            elapsed = time.monotonic() - started
+            try:
+                is_enabled = ctypes.windll.user32.IsWindowEnabled
+                is_enabled.argtypes = [ctypes.wintypes.HWND]
+                is_enabled.restype = ctypes.wintypes.BOOL
+                _debuglog._diagnostic_event(
+                    'shell_delete_probe',
+                    f'elapsed_seconds={elapsed:.1f} qt_window_enabled={window.isEnabled()} '
+                    f'native_window_enabled={bool(is_enabled(int(window.winId())))} '
+                    f'qt_modal={QApplication.activeModalWidget() is not None} '
+                    f'operation_window_in_process={_shell_file_operation_window_open()}')
+            except (OSError, RuntimeError) as error:
+                _debuglog._diagnostic_event('shell_delete_probe_failed', type(error).__name__)
+            if elapsed >= 300:
+                timer.stop()
+                timer.deleteLater()
+                if self._delete_probe_timer is timer:
+                    self._delete_probe_timer = None
+
+        timer.setInterval(5000)
+        timer.timeout.connect(sample)
+        timer.start()
 
     def set_main_window(self, mw):
         self._main_window = mw
@@ -469,14 +510,42 @@ class _IEBKeyboardFilter(QAbstractNativeEventFilter):
             # 通过 IShellView::TranslateAccelerator 转发键盘消息
             # 这是 Shell 控件处理 Ctrl+C/V/X, Delete, F2 等的正确 COM 方式
             widget = self._find_owner_widget(target_hwnd)
-            if widget and getattr(widget, '_browser', None):
-                if translate_ieb_accelerator(widget._browser, msg):
+            is_delete = msg.message == 0x0100 and (msg.wParam & 0xFF) == 0x2E
+            if is_delete and not ctrl and not alt and widget and hasattr(widget, 'parentWidget'):
+                shift = (ctypes.windll.user32.GetKeyState(0x10) & 0x8000) != 0
+                from .preview import file_view_has_focus
+                tab = widget.parentWidget()
+                if (not shift and file_view_has_focus()
+                        and tab is not None and hasattr(tab, 'recycle_selected_from_shell')
+                        and tab.recycle_selected_from_shell()):
+                    _debuglog._diagnostic_event('shell_delete_redirect', 'source=keyboard')
                     return True, 0
+            started = time.monotonic() if is_delete else None
+            stage = 'translate'
+            if is_delete:
+                _debuglog._diagnostic_event('shell_delete_start', 'source=keyboard')
+                if widget:
+                    try:
+                        self._start_delete_probe(widget)
+                    except (OSError, RuntimeError) as error:
+                        _debuglog._diagnostic_event('shell_delete_probe_failed', type(error).__name__)
+            try:
+                if widget and getattr(widget, '_browser', None):
+                    if translate_ieb_accelerator(widget._browser, msg):
+                        stage = 'translated'
+                        return True, 0
 
-            # 回退：直接 Dispatch（处理 TranslateAccelerator 不支持的按键）
-            ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
-            ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
-            return True, 0
+                # 回退：直接 Dispatch（处理 TranslateAccelerator 不支持的按键）
+                stage = 'dispatch'
+                ctypes.windll.user32.TranslateMessage(ctypes.byref(msg))
+                ctypes.windll.user32.DispatchMessageW(ctypes.byref(msg))
+                stage = 'dispatched'
+                return True, 0
+            finally:
+                if is_delete:
+                    _debuglog._diagnostic_event(
+                        'shell_delete_return',
+                        f'stage={stage} elapsed_seconds={time.monotonic() - started:.3f}')
 
         except Exception as e:
             debug_print(f"[IEB KeyFilter] Exception: {e}")

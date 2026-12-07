@@ -2991,7 +2991,21 @@ class FileExplorerTab(QWidget, NavigationMixin):
 
         self._run_file_batch_op('copy', selected_paths, dst_dir)
 
-    def confirm_delete_selected_paths(self, selected_paths):
+    def recycle_selected_from_shell(self):
+        path = getattr(self, 'current_path', '')
+        if not path or not os.path.isabs(path) or path.startswith(('shell:', '::')):
+            return False
+        count = self._get_ieb_selection_count()
+        if count == 0:
+            return True
+        paths = self._get_ieb_selected_paths() if count is not None else []
+        if count is None or len(paths) != count or any(not os.path.isabs(p) for p in paths):
+            show_toast(self, tr("提示"), tr("无法读取完整的选中项，删除已取消"), level="warning")
+            return True
+        self.confirm_delete_selected_paths(paths, op_type='shell_delete')
+        return True
+
+    def confirm_delete_selected_paths(self, selected_paths, op_type='delete'):
         if not selected_paths:
             show_toast(self, tr("提示"), tr("未选择"), level="warning")
             return
@@ -2999,24 +3013,45 @@ class FileExplorerTab(QWidget, NavigationMixin):
             show_toast(self, tr("提示"), tr("已有后台文件操作进行中，请稍后"), level="warning")
             return
 
-        from PyQt5.QtWidgets import QMessageBox
+        from PyQt5.QtWidgets import QDialogButtonBox, QMessageBox
         total = len(selected_paths)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle(tr("确认删除"))
         box.setText(tr("将选中的 {} 项移入回收站？").format(total))
-        box.setDetailedText('\n'.join(selected_paths))
+        box.setWindowModality(Qt.WindowModal)
+        box.setWindowFlag(Qt.CustomizeWindowHint, True)
+        box.setWindowFlag(Qt.WindowCloseButtonHint, True)
+        box.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
         box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.setDefaultButton(QMessageBox.No)
-        box.setWindowModality(Qt.NonModal)
+        box.findChild(QDialogButtonBox).layout().setSpacing(20)
+        box.button(QMessageBox.Yes).setText(tr("是"))
+        box.button(QMessageBox.No).setText(tr("否"))
+        box.setDefaultButton(QMessageBox.Yes)
+        box.setEscapeButton(QMessageBox.No)
+        _theme.bind_style(box, """
+            QMessageBox QPushButton {
+                min-width: 76px; padding: 5px 12px; margin: 0 4px;
+                border: 1px solid @input-border; border-radius: 4px;
+                background: @editor-bg; color: @fg;
+            }
+            QMessageBox QPushButton:default {
+                background: @button-bg; color: @button-fg; border-color: @focus-border;
+            }
+            QMessageBox QPushButton:hover {
+                background: @button-hover-bg; color: @button-fg;
+            }
+        """)
         box.setAttribute(Qt.WA_DeleteOnClose, True)
-        box.finished.connect(lambda result, paths=list(selected_paths): self._on_delete_confirm_finished(result, paths))
+        box.finished.connect(lambda result, paths=list(selected_paths), op=op_type:
+                             self._on_delete_confirm_finished(result, paths, op))
         box.open()
+        box.button(QMessageBox.Yes).setFocus(Qt.OtherFocusReason)
 
-    def _on_delete_confirm_finished(self, result, selected_paths):
+    def _on_delete_confirm_finished(self, result, selected_paths, op_type='delete'):
         from PyQt5.QtWidgets import QMessageBox
         if result == QMessageBox.Yes:
-            self._run_file_batch_op('delete', selected_paths)
+            self._run_file_batch_op(op_type, selected_paths)
 
     def _run_file_batch_op(self, op_type, selected_paths, dst_dir=None, conflict_actions=None):
         if getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
@@ -3051,7 +3086,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             show_toast(self, tr("提示"), message, level="info", duration=2600)
         elif op_type == 'move':
             show_toast(self, tr("提示"), tr("后台移动已开始，完成后可在“工具”菜单中撤销"), level="info", duration=2600)
-        elif op_type in ('delete', 'permanent_delete'):
+        elif op_type in ('delete', 'shell_delete', 'permanent_delete'):
             show_toast(self, tr("提示"), tr("删除任务已开始，可在文件任务面板查看进度"), level="info", duration=2600)
 
     def cancel_current_file_batch_op(self):
@@ -3065,7 +3100,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 self.cancel_file_op_btn.setEnabled(False)
             if hasattr(self, 'status_bar') and self.status_bar:
                 self.status_bar.setText(tr("正在取消后台任务，请稍候..."))
-            show_toast(self, tr("提示"), tr("已发送取消请求，正在尽快停止..."), level="info", duration=1800)
+            message = (tr("请在系统删除进度窗口暂停或取消当前项目") if worker.op_type == 'shell_delete'
+                       else tr("已发送取消请求，正在尽快停止..."))
+            show_toast(self, tr("提示"), message, level="info", duration=1800)
             return True
         except Exception:
             return False
@@ -3086,7 +3123,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             msg = tr("后台复制: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}" ).format(
                 done_count, total_count, percent, remain_count, elapsed_text, ok_count, fail_count, current_label
             )
-        elif op_type in ('delete', 'permanent_delete'):
+        elif op_type in ('delete', 'shell_delete', 'permanent_delete'):
             msg = tr("后台删除: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}" ).format(
                 done_count, total_count, percent, remain_count, elapsed_text, ok_count, fail_count, current_label
             )
