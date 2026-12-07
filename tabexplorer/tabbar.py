@@ -474,8 +474,19 @@ class CustomTabBar(QTabBar):
                 if isinstance(button, _GroupChip):
                     scale = float(getattr(self.main_window, 'dpi_scale', 1.0) or 1.0)
                     y = min(y + int(2 * scale), rect.bottom() - size.height() + 1)
+                    if index == self.currentIndex():
+                        y = self._selected_chip_y(rect, y, size.height())
                 button.setGeometry(x, y, size.width(), size.height())
                 button.show()
+
+    def _selected_chip_y(self, rect, y, height):
+        scale = float(getattr(self.main_window, 'dpi_scale', 1.0) or 1.0)
+        border = max(2, round(3 * scale))
+        top = rect.top() + int(4 * scale) + border
+        bottom = rect.bottom() - border
+        if height > bottom - top + 1:
+            return y
+        return max(top, min(y, bottom - height + 1))
 
     def tabRect(self, index):
         if self._multi_row:
@@ -642,6 +653,13 @@ class CustomTabBar(QTabBar):
             painter.end()
         else:
             super().paintEvent(event)
+            index = self.currentIndex()
+            chip = self.tabButton(index, QTabBar.LeftSide) if index >= 0 else None
+            rect = self.tabRect(index) if chip is not None else QRect()
+            if isinstance(chip, _GroupChip) and rect.isValid():
+                y = self._selected_chip_y(rect, chip.y(), chip.height())
+                if y != chip.y():
+                    chip.move(chip.x(), y)
         self._paint_tab_separators()
         try:
             mw = getattr(self, 'main_window', None)

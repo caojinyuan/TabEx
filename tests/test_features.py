@@ -425,11 +425,21 @@ class TabFeatureTests(unittest.TestCase):
                 chip = bar.tabButton(0, bar.LeftSide)
                 rect = bar.tabRect(0)
                 self.assertGreaterEqual(chip.y(), rect.top() + margin + border)
+                self.assertLessEqual(chip.geometry().bottom(), rect.bottom() - border)
                 image = bar.grab().toImage()
                 for y in (rect.top() + margin + 1, rect.bottom() - 1):
                     color = image.pixelColor(chip.geometry().center().x(), y)
                     self.assertGreater(color.red(), 200)
                     self.assertLess(color.green(), 100)
+                if not collapsed:
+                    host.tab_widget.setCurrentIndex(1)
+                    host.tab_widget.setCurrentIndex(0)
+                host.resize(600, 100)
+                host.tab_widget.resize(600, 80)
+                QTest.qWait(50)
+                rect = bar.tabRect(0)
+                self.assertGreaterEqual(chip.y(), rect.top() + margin + border)
+                self.assertLessEqual(chip.geometry().bottom(), rect.bottom() - border)
 
     def test_group_badge_restyles_for_theme_and_tab_text_stays_neutral(self):
         from tabexplorer import theme
