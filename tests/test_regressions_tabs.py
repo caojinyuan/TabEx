@@ -292,6 +292,154 @@ class TabGroupTests(unittest.TestCase):
         self.assertEqual(titles(), self.paths(stack))
         bar._drag_end_timer.stop()
 
+    def make_drop_host(self, tabs, right=False):
+        from PyQt5.QtWidgets import QStackedWidget, QWidget
+        from tabexplorer.tabbar import CustomTabBar, DragDropTabWidget
+
+        host = self.host([])
+        widget, stack, bar = DragDropTabWidget(), QStackedWidget(), CustomTabBar()
+        widget.setTabBar(bar)
+        bar.setExpanding(False)
+        if right:
+            host.split_tab_widget, host.split_content_stack = widget, stack
+        else:
+            host.tab_widget, host.content_stack = widget, stack
+        bar.main_window, bar.owner_tabwidget = host, widget
+        widget.main_window = host
+        host.config = {}
+        host._on_group_tab_changed = Mock()
+        host._apply_tab_grouping_for_pane = lambda tw: tw.tabBar().refresh_group_decorations()
+
+        for tab in tabs:
+            stack.addWidget(tab)
+            widget.addTab(QWidget(), tab.current_path)
+
+        def add(path, target_tabwidget, **kwargs):
+            self.assertIs(target_tabwidget, widget)
+            tab = self.make_tab(path, color=kwargs.get('bookmark_group_color', ''))
+            tab.tab_group_name = kwargs.get('tab_group_name', '')
+            tab.tab_group_collapsed = kwargs.get('tab_group_collapsed', False)
+            stack.addWidget(tab)
+            index = widget.addTab(QWidget(), path)
+            widget.setCurrentIndex(index)
+            host._apply_tab_grouping_for_pane(widget)
+            return index
+
+        host.add_new_tab = Mock(side_effect=add)
+        widget.resize(700, 100)
+        widget.show()
+        self.app.processEvents()
+        host._apply_tab_grouping_for_pane(widget)
+        self.app.processEvents()
+        self.addCleanup(widget.close)
+        self.addCleanup(bar._drag_end_timer.stop)
+        return host, widget, stack, bar
+
+    def drop_paths(self, widget, bar, index, paths):
+        from PyQt5.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+        from PyQt5.QtGui import QDropEvent
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
+        pos = (bar.mapTo(widget, bar.tabRect(index).center()) if index is not None
+               else QPoint(widget.width() - 2, bar.mapTo(widget, bar.rect().center()).y()))
+        event = QDropEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        widget.dropEvent(event)
+        self.assertTrue(event.isAccepted())
+
+    def test_drop_paths_into_group_keeps_order_and_group_metadata(self):
+        tabs = [self.make_tab('Pinned', pinned=True), self.make_tab('A', color='#E57373'),
+                self.make_tab('B', color='#E57373'), self.make_tab('Other', color='#81C784')]
+        for tab in tabs[1:3]:
+            tab.tab_group_name = 'Work'
+            tab.tab_group_collapsed = False
+        tabs[3].tab_group_name = 'Other'
+        tabs[3].tab_group_collapsed = False
+        for right in (False, True):
+            with self.subTest(right=right), tempfile.TemporaryDirectory() as temporary:
+                # Each widget needs its own content panes.
+                panes = [self.make_tab(tab.current_path, tab.is_pinned, tab.bookmark_group_color) for tab in tabs]
+                for pane, source in zip(panes, tabs):
+                    pane.tab_group_name = getattr(source, 'tab_group_name', '')
+                    pane.tab_group_collapsed = False
+                host, widget, stack, bar = self.make_drop_host(panes, right)
+                folder = Path(temporary) / 'folder'
+                folder.mkdir()
+                file = Path(temporary) / 'file.txt'
+                file.write_text('test', encoding='utf-8')
+                self.drop_paths(widget, bar, 1, [folder, file])
+                self.assertEqual([os.path.normpath(path) for path in self.paths(stack)],
+                                 ['Pinned', 'A', str(folder), str(file.parent), 'B', 'Other'])
+                self.assertEqual([stack.widget(i).bookmark_group_color for i in (1, 2, 3, 4)],
+                                 ['#E57373'] * 4)
+                self.assertEqual([stack.widget(i).tab_group_name for i in (1, 2, 3, 4)], ['Work'] * 4)
+                self.assertEqual(stack.widget(5).bookmark_group_color, '#81C784')
+                self.assertTrue(host._schedule_session_snapshot.called)
+
+    def test_drop_on_blank_pinned_or_ungrouped_tab_stays_ungrouped(self):
+        for index in (0, 3, None):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as temporary:
+                tabs = [self.make_tab('Pinned', pinned=True), self.make_tab('A', color='#E57373'),
+                        self.make_tab('B', color='#E57373'), self.make_tab('Ungrouped')]
+                for tab in tabs[1:3]:
+                    tab.tab_group_name, tab.tab_group_collapsed = 'Work', False
+                _host, widget, stack, bar = self.make_drop_host(tabs)
+                self.drop_paths(widget, bar, index, [Path(temporary)])
+                self.assertEqual(stack.widget(stack.count() - 1).bookmark_group_color, '')
+                self.assertEqual(self.paths(stack)[:4], ['Pinned', 'A', 'B', 'Ungrouped'])
+
+    def test_drop_into_collapsed_group_expands_it(self):
+        tabs = [self.make_tab('A', color='#E57373'), self.make_tab('B', color='#E57373'),
+                self.make_tab('Other')]
+        for tab in tabs[:2]:
+            tab.tab_group_name, tab.tab_group_collapsed = 'Work', True
+        _host, widget, stack, bar = self.make_drop_host(tabs)
+        with tempfile.TemporaryDirectory() as temporary:
+            self.drop_paths(widget, bar, 0, [Path(temporary)])
+            self.assertEqual([os.path.normpath(path) for path in self.paths(stack)], ['A', temporary, 'B', 'Other'])
+            self.assertEqual(stack.widget(1).bookmark_group_color, '#E57373')
+            self.assertFalse(stack.widget(0).tab_group_collapsed)
+            self.assertTrue(bar.isTabVisible(2))
+
+    def test_drag_events_on_group_chip_reach_grouped_drop_handler(self):
+        from PyQt5.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PyQt5.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+        from PyQt5.QtWidgets import QTabBar
+
+        tabs = [self.make_tab('A', color='#E57373'), self.make_tab('Other')]
+        tabs[0].tab_group_name, tabs[0].tab_group_collapsed = 'Work', False
+        _host, _widget, stack, bar = self.make_drop_host(tabs)
+        chip = bar.tabButton(0, QTabBar.LeftSide)
+        self.assertIsNotNone(chip)
+        with tempfile.TemporaryDirectory() as temporary:
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(temporary)])
+            pos = chip.rect().center()
+            for event in (QDragEnterEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier),
+                          QDragMoveEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier),
+                          QDropEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)):
+                self.app.sendEvent(chip, event)
+                self.assertTrue(event.isAccepted())
+            self.assertEqual([os.path.normpath(path) for path in self.paths(stack)], ['A', temporary, 'Other'])
+            self.assertEqual(stack.widget(1).bookmark_group_color, '#E57373')
+
+    def test_grouped_drop_uses_real_add_new_tab(self):
+        from tabexplorer import mainwindow
+
+        tabs = [self.make_tab('A', color='#E57373'), self.make_tab('Other', color='#81C784')]
+        tabs[0].tab_group_name, tabs[0].tab_group_collapsed = 'Work', False
+        tabs[1].tab_group_name, tabs[1].tab_group_collapsed = 'Other', False
+        host, widget, stack, bar = self.make_drop_host(tabs)
+        host._apply_tab_group_color = Mock()
+        host.add_new_tab = lambda *args, **kwargs: mainwindow.MainWindow.add_new_tab(host, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+                mainwindow, 'FileExplorerTab', side_effect=lambda _host, path, **_kwargs: self.make_tab(path)):
+            self.drop_paths(widget, bar, 0, [Path(temporary)])
+            self.assertEqual([os.path.normpath(path) for path in self.paths(stack)], ['A', temporary, 'Other'])
+            self.assertEqual((stack.widget(1).bookmark_group_color, stack.widget(1).tab_group_name),
+                             ('#E57373', 'Work'))
+            self.assertEqual(stack.widget(2).tab_group_name, 'Other')
+
 
 class PathParsingTests(unittest.TestCase):
     """地址栏、面包屑、Explorer 位置、慢盘判断和快捷键门控，共 9 个用例。不访问真实网络路径。"""

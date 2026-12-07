@@ -99,8 +99,16 @@ class DragDropTabWidget(QTabWidget):
             tabbar = self.tabBar()
             tabbar_pos = tabbar.mapFrom(self, drop_pos)
             
-            # 检查是否拖拽到标签栏区域
-            in_tabbar_area = drop_pos.y() < tabbar.height()
+            in_tabbar_area = tabbar.rect().contains(tabbar_pos)
+            target_index = tabbar.tabAt(tabbar_pos) if in_tabbar_area else -1
+            stack = (self.main_window._content_stack_for(self)
+                     if target_index >= 0 and self.main_window
+                     and hasattr(self.main_window, '_content_stack_for') else None)
+            target = stack.widget(target_index) if stack is not None and target_index < stack.count() else None
+            group_color = _tab_group_color(target)
+            group_name = str(getattr(target, 'tab_group_name', '') or '') if group_color else ''
+            group_collapsed = bool(getattr(target, 'tab_group_collapsed', False)) if group_color else False
+            insert_index = target_index + 1
             
             debug_print(f"[DEBUG] Drop event: pos={drop_pos}, in_tabbar_area={in_tabbar_area}")
             
@@ -125,13 +133,22 @@ class DragDropTabWidget(QTabWidget):
                 if path and os.path.exists(path):
                     debug_print(f"[DEBUG] Processing dropped path: {path}")
                     if os.path.isdir(path):
-                        # 如果是文件夹，打开新标签页（归属当前标签组）
-                        if self.main_window and hasattr(self.main_window, 'add_new_tab'):
-                            self.main_window.add_new_tab(path, target_tabwidget=self)
+                        folder = path
                     elif os.path.isfile(path):
-                        # 如果是文件，打开其所在文件夹（归属本标签组）
                         folder = os.path.dirname(path)
-                        if self.main_window and hasattr(self.main_window, 'add_new_tab'):
+                    else:
+                        continue
+                    if folder and self.main_window and hasattr(self.main_window, 'add_new_tab'):
+                        if group_color:
+                            new_index = self.main_window.add_new_tab(
+                                folder, target_tabwidget=self, bookmark_group_color=group_color,
+                                tab_group_name=group_name, tab_group_collapsed=group_collapsed)
+                            if new_index >= 0:
+                                if new_index != insert_index:
+                                    tabbar.moveTab(new_index, insert_index)
+                                    self.main_window._schedule_session_snapshot()
+                                insert_index += 1
+                        else:
                             self.main_window.add_new_tab(folder, target_tabwidget=self)
             event.acceptProposedAction()
         else:

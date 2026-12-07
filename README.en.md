@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.35.** Adds MCP and VIO integration and makes OCR and document preview optional downloads, with a minimal core build by default. See the [changelog](docs/DESIGN.md#changes).
+**Current version: v4.36.** Drop paths onto tab groups to create and group new tabs directly. See the [changelog](docs/DESIGN.md#changes).
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -160,7 +160,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **File-system monitoring** - File changes refresh automatically (watcher with low-frequency polling as a fallback); supports Recycle Bin restoration.
 - ✅ **Smart refresh** - The active tab watches for file changes and refreshes in place without losing selection, scroll position, or view mode. Background tabs refresh less often. A tab's automatic refresh can be paused or resumed from its context menu.
 - ✅ **Smart status bar** - Shows directory item count, selected-item details, total size, and modification time. In Git repositories it also shows repository and branch names plus staged/modified/untracked counts; updates run asynchronously.
-- ✅ **Drag and drop** - Drop folders on the tab bar or anywhere in the directory tree.
+- ✅ **Drag and drop** - Drop folders or breadcrumb paths on the tab bar to open them in new tabs; dropping on a tab group adds them to that group. Folders can also be dropped in the directory tree.
 - ✅ **Multithreaded background copy/delete** - File copy and delete run in the background to reduce UI blocking and can be cancelled.
 - ✅ **Single-instance mode** - Opening a folder from the context menu creates a tab in the existing window.
 - ✅ **Start with Windows** - Enable in Settings to run `TabExplorer.exe` at sign-in. If the EXE moves, the startup shortcut is updated.

@@ -4,7 +4,7 @@
 
 面向 **Windows x64** 的多标签页文件浏览器，类似 Clover。保留原生 Windows 文件视图，并提供标签管理、左右分屏、搜索和常用工具。
 
-**当前版本：v4.35**。新增 MCP 与 VIO 集成；OCR 和文档预览改为按需安装的可选组件，默认构建最小核心包。详见[更新记录](docs/DESIGN.md#changes)。
+**当前版本：v4.36**。支持将路径拖到标签分组，直接创建并归类新标签。详见[更新记录](docs/DESIGN.md#changes)。
 
 [下载发布版](https://github.com/caojinyuan/TabEx/releases/latest) · [功能动图](#demos) · [快速开始](#quickstart) · [使用说明](#usage) · [快捷键](#shortcuts) · [设计文档](docs/DESIGN.md)
 
@@ -50,7 +50,7 @@
 <details>
 <summary>文件夹拖入标签栏：松开即打开新标签</summary>
 
-将文件夹拖到标签栏（不是顶部的程序启动区），自动在新标签打开；原目录保持不变。
+将文件夹或路径栏中的路径拖到标签栏（不是顶部的程序启动区），自动在新标签打开；拖到已有分组上时，新标签加入该分组。原目录保持不变。
 
 ![文件夹拖入标签栏演示](docs/demos/folder-drop.gif)
 
