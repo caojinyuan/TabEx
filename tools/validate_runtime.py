@@ -58,6 +58,7 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
             'pinned_tabs': [], 'debug_mode': False,
         }), encoding='utf-8')
         environment = dict(os.environ, TABEX_DATA_DIR=str(data), LOCALAPPDATA=str(Path(temporary) / 'local'),
+                           TABEX_COMPONENTS_DIR=str(Path(temporary) / 'components'),
                            TABEX_VALIDATION_REPORT=str(report), TABEX_VALIDATION_SECONDS=str(seconds),
                            TABEX_VALIDATION_TABS=str(tabs), TABEX_VALIDATION_STARTED=str(time.time()),
                            TABEX_VALIDATION_SCENARIO=scenario, TABEX_VALIDATION_CYCLES=str(cycles),

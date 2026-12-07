@@ -572,6 +572,9 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertIn('pypdfium2', excluded_modules)
             self.assertIn('pygments.lexers',
                           [command[index + 1] for index, value in enumerate(command) if value == '--collect-submodules'])
+            hidden_imports = [command[index + 1] for index, value in enumerate(command) if value == '--hidden-import']
+            self.assertIn('xml.dom.minidom', hidden_imports)
+            self.assertIn('xml.dom.expatbuilder', hidden_imports)
             self.assertNotIn('pypdfium2',
                              [command[index + 1] for index, value in enumerate(command)
                               if value == '--copy-metadata'])

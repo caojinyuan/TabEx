@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.36.** Drop paths onto tab groups to create and group new tabs directly. See the [changelog](docs/DESIGN.md#changes).
+**Current version: v4.37.** Download OCR and document preview dependencies on demand and keep components next to the app. See the [changelog](docs/DESIGN.md#changes).
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -202,9 +202,9 @@ The build writes these outputs directly into the project root (the directory con
 
 The build reports `BUILD SUCCEEDED` and output paths on success, or `BUILD FAILED` and the error on failure; check the output and any rollback errors. If the build succeeds but old files cannot be cleaned up, it warns with the staging directory path. Close programs using those files before removing that directory manually. `2_build_exe.bat` also shows a green success or red failure window at the end.
 
-The core package includes only basic features; it does not include OCR models/runtime or PDF/Office preview dependencies. `TabExplorer.exe`, `_internal\`, and `TabExplorer.zip` are replaced only after unit tests and main-window checks pass. If replacement fails, the build attempts to restore the previous release; check for errors if rollback also fails. Close any running old instance before building. The build also creates `TabEx-components.json`, `TabEx-component-ocr.zip`, and `TabEx-component-documents.zip` under `artifacts\optional-components\`. Upload all three as assets to the matching GitHub Release; users can then enable and download the components they need from **Settings → Tools**. Restart TabEx after installation. The core package runs without Python.
+The core package includes the feature code but not the OCR models/runtime or PDF/Office preview dependencies. `TabExplorer.exe`, `_internal\`, and `TabExplorer.zip` are replaced only after unit tests and main-window checks pass. If replacement fails, the build attempts to restore the previous release; check for errors if rollback also fails. Close any running old instance before building. Users can download dependencies from PyPI through **Settings → Tools**, then restart TabEx. No Python installation or extra GitHub Release assets are required. Components are stored in a `components\` directory next to the EXE and removed on the next launch. Existing components in the old user directory are copied on first launch; the originals are retained for other versions. The EXE directory must be writable.
 
-A one-file EXE extracts the entire application into `%TEMP%\_MEIxxxxxx` at every startup and deletes it on exit, adding startup CPU and antivirus scanning overhead, so it is not the default. Older builds that included OCR were about 340 MB; that size and the old performance measurements do not apply to the newly split minimal core package, which has not yet been measured. To build a one-file EXE, run `python tools\build_release.py --onefile`; only the core app is a single `TabExplorer.exe` with no `_internal` directory or ZIP. Optional component archives are still generated separately.
+A one-file EXE extracts the entire application into `%TEMP%\_MEIxxxxxx` at every startup and deletes it on exit, adding startup CPU and antivirus scanning overhead, so it is not the default. Older builds that included OCR were about 340 MB; that size and the old performance measurements do not apply to the newly split minimal core package, which has not yet been measured. To build a one-file EXE, run `python tools\build_release.py --onefile`; only the core app is a single `TabExplorer.exe` with no `_internal` directory or ZIP.
 
 An earlier design embedded an archive in the EXE, extracted it to a fixed location on first run, and reused it. Security software blocked and removed this “embedded archive, write to disk, relaunch” design on a test machine, so it was abandoned. Whether it is blocked depends on each machine's security policy.
 
@@ -281,7 +281,7 @@ Press `Ctrl+Alt+Z` or choose Workspace & File Tools → Screenshot. Drag to sele
 
 **Offline text recognition**: First enable and install the OCR component from **Settings → Tools**, then restart TabEx. After selecting an area, click `OCR` or press `Ctrl+T` to recognize it locally with RapidOCR and ONNX Runtime. Annotations are included, and Chinese and English are recognized automatically without choosing a language. Multicolumn text is returned row by row with tabs between columns. Results can be recognized again, edited, and copied; the clipboard is not overwritten automatically. Images are processed locally and are not uploaded.
 
-OCR models and runtime are downloaded as a separate optional component. **No Windows OCR language pack is needed.** Installing the component requires an internet connection; recognition works offline afterward. In source mode, enabling it installs the dependencies with pip. Packaged builds download the SHA-256-verified component archive from GitHub Releases. Inference uses the CPU and does not require a graphics card; the component adds disk and runtime memory use. If it is missing, TabEx directs users to Settings rather than downloading it automatically or falling back to the old engine.
+OCR models and runtime are downloaded as a separate optional component. **No Windows OCR language pack is needed.** Installing the component requires access to PyPI; recognition works offline afterward. In source mode, enabling it installs the dependencies with pip. Packaged builds download pinned wheels from PyPI and verify their SHA-256 hashes individually. Inference uses the CPU and does not require a graphics card; the component adds disk and runtime memory use. If it is missing, TabEx directs users to Settings rather than downloading it automatically or falling back to the old engine.
 
 Clear printed text and UI text usually work well. Check small or blurry images, handwriting, and complex tables manually. Text is ordered by detected position; full table structure is not guaranteed. Images over 4096 pixels are scaled down proportionally. Recognition runs in a separate process with a 60-second timeout; closing the results window terminates the current job and releases model memory.
 
@@ -319,7 +319,7 @@ PDF / Office preview requires the optional document preview component, enabled a
 
 Text previews show up to 5 MiB; syntax highlighting is disabled for code over 512 KiB. Excel/Office files are limited to 32 MiB and PDFs to 256 MiB. Oversized files and unsupported formats show the reason.
 
-Basic previews are included in the core app. Install the optional PDF / Office preview component from Settings → Tools when needed. In source mode, enabling it installs dependencies online; packaged builds require the matching component assets to be uploaded to the GitHub Release.
+Basic previews are included in the core app. Install the optional PDF / Office preview component from Settings → Tools when needed. Source mode installs dependencies with pip; packaged builds download and verify pinned dependencies from PyPI.
 
 <a id="shortcuts"></a>
 

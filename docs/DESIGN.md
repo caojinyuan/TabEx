@@ -66,6 +66,11 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 🆕 最近更新
 
+### v4.37 (2026-12-07)
+- **按需组件**：打包版直接从 PyPI 下载并校验锁定的 OCR 和文档预览依赖，无需 Python 或额外发布组件附件。
+- **便携存储**：组件安装在 EXE 同级目录，旧用户目录中的组件首次启动时复制迁移并保留原件；卸载在重启后完成。
+- **验证**：完整测试 628 项通过；隔离打包版验证了组件迁移及重启卸载。版本号更新后尚未重新打包。
+
 ### v4.36 (2026-12-07)
 - **标签分组**：路径栏或文件夹拖到分组标签和组名时，新标签直接加入目标分组；支持分屏和折叠组。
 
@@ -264,7 +269,9 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 运行、安装和构建统一由 [tools/project_python.ps1](../tools/project_python.ps1) 管理解释器。它使用官方 Python NuGet 完整运行时（包含 pip，不是嵌入式精简包），依赖安装在本地运行时内，并隔离系统 Python 的环境变量、用户包和 pip 配置。首次需要访问 `api.nuget.org` 和 Python 包索引；下载的 Python 包缓存于 `.venv/cache/`，再次使用无需重复下载。`.venv/` 已被 Git 忽略，每个开发者从同一固定版本初始化。这里只用 `.venv` 收纳完整 Python，不创建额外虚拟环境，也无需激活。VS Code 调试请选择 `.venv/python-3.13.13/python.exe`。若检测到旧 `.venv/pyvenv.cfg`，脚本会先将旧环境整体备份到 `.venv-legacy-<唯一标识>/`，避免旧配置干扰新解释器；备份不会删除，且已被 Git 忽略。旧 `.python` 不会被删除，也不会被使用。
 
-默认安装的 [requirements.txt](../requirements/requirements.txt) 仅含核心运行依赖。OCR 与 PDF / Office 预览分别使用 [requirements-ocr.txt](../requirements/requirements-ocr.txt) 和 [requirements-preview.txt](../requirements/requirements-preview.txt)，从「设置 → 工具集成」启用后按需安装。正式打包仅将核心运行依赖放入应用；构建另行生成版本匹配的组件 ZIP 和 `TabEx-components.json` 到 `artifacts/optional-components/`。发布时需将三个组件资产上传到对应 GitHub Release。打包版按设置从 Release 下载并校验 SHA-256，安装后重启生效。
+默认安装的 [requirements.txt](../requirements/requirements.txt) 仅含核心运行依赖。OCR 与 PDF / Office 预览分别使用 [requirements-ocr.txt](../requirements/requirements-ocr.txt) 和 [requirements-preview.txt](../requirements/requirements-preview.txt)，从「设置 → 工具集成」启用后按需安装。正式打包保留功能代码，只包含核心运行依赖。打包版从 PyPI 下载 [optional_wheels.py](../tabexplorer/optional_wheels.py) 中锁定的 Windows x64 CPython 3.13 wheel，并逐个校验文件大小和 SHA-256；OCR 模型随 wheel 安装。依赖隔离安装在 EXE 同级的 `components` 目录，重启生效，不要求额外安装 Python 或发布 GitHub 组件附件。首次启动时，旧用户目录已有组件会复制到新位置，保留原件以免影响其他版本；卸载不会再次迁移。指定 `TABEX_COMPONENTS_DIR` 时使用指定目录且不迁移旧组件。EXE 所在目录必须可写。
+
+升级可选依赖时，须用目标解释器分别解析两个 requirements 的完整 wheel 依赖树（包含传递依赖），核对每个 wheel 的 PyPI 文件名、URL、大小及 SHA-256 后更新锁文件，再运行安装及原生功能验证。安装器只部署 wheel 的包文件及 `purelib`/`platlib` 内容，不执行 wheel 的 `.pth`、脚本或安装钩子。
 
 源码模式的组件卸载在确认后通过当前 Python 的 pip 移除对应主要包；可能共用的传递依赖保留，不保证完全回收磁盘空间。此操作可能影响构建依赖和测试，建议重启后再从设置重新安装。打包版则在重启时删除独立组件目录。
 
@@ -698,9 +705,9 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 
 构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`；成功后临时目录清理失败时显示目录和警告，不误报构建失败。`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
 
-核心 EXE / ZIP 仅包含基础功能，不含 OCR 和 PDF / Office 预览运行时。构建另外生成 `artifacts/optional-components/`，其中包括版本匹配的 OCR、文档预览组件 ZIP 和 `TabEx-components.json` 清单；发布时应将三个文件上传到同版本 GitHub Release。打包用户从「设置 → 工具集成」按需下载，SHA-256 校验通过后安装并在重启后加载。源码用户启用组件时由 pip 安装对应独立 requirements 文件。
+核心 EXE / ZIP 不含 OCR 和 PDF / Office 预览运行时。打包用户从「设置 → 工具集成」按需下载 PyPI wheel，SHA-256 校验通过后安装并在重启后加载。源码用户启用组件时由 pip 安装对应独立 requirements 文件。
 
-PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，因此不作为默认产物。此前含 OCR 的旧版约 340 MB，旧版性能数据不代表当前最小核心包；新包体积及性能尚未重新测量。需要时用 `--onefile` 构建单文件核心 EXE，可选组件归档仍单独生成。曾尝试 EXE 内嵌压缩包、首次运行解压到固定目录并复用，该“内嵌包、写盘、再启动”结构在测试机上被安全软件拦截并删除，已放弃。
+PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，因此不作为默认产物。此前含 OCR 的旧版约 340 MB，旧版性能数据不代表当前最小核心包；新包体积及性能尚未重新测量。需要时用 `--onefile` 构建单文件核心 EXE。曾尝试 EXE 内嵌压缩包、首次运行解压到固定目录并复用，该“内嵌包、写盘、再启动”结构在测试机上被安全软件拦截并删除，已放弃。
 
 独立输出验证版，不替换现有程序：
 ```powershell

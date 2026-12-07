@@ -5,21 +5,21 @@ import importlib
 import importlib.machinery
 import json
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
 
+from .optional_wheels import LOCKED_WHEELS
+from .paths import get_app_base_dir
 
-RELEASE_COMPONENT_MANIFEST = (
-    'https://github.com/caojinyuan/TabEx/releases/latest/download/TabEx-components.json'
-)
-RELEASE_COMPONENT_BASE = 'https://github.com/caojinyuan/TabEx/releases/latest/download/'
 MAX_COMPONENT_DOWNLOAD = 1024 * 1024 * 1024
 MAX_COMPONENT_EXPANDED = 2 * 1024 * 1024 * 1024
 MAX_COMPONENT_FILES = 100000
@@ -30,14 +30,12 @@ COMPONENTS = {
         'modules': ('rapidocr', 'onnxruntime', 'cv2', 'numpy'),
         'source_packages': ('rapidocr', 'onnxruntime'),
         'requirements': 'requirements-ocr.txt',
-        'asset': 'TabEx-component-ocr.zip',
     },
     'documents': {
         'name': 'PDF / Office 文档预览',
         'modules': ('pypdf', 'pypdfium2', 'openpyxl', 'xlrd', 'mammoth'),
         'source_packages': ('pypdf', 'pypdfium2', 'openpyxl', 'xlrd', 'mammoth'),
         'requirements': 'requirements-preview.txt',
-        'asset': 'TabEx-component-documents.zip',
     },
 }
 
@@ -50,6 +48,10 @@ def _component_root():
     override = os.environ.get('TABEX_COMPONENTS_DIR')
     if override:
         return Path(override).expanduser().resolve()
+    return Path(get_app_base_dir()) / 'components'
+
+
+def _legacy_component_root():
     local_app_data = os.environ.get('LOCALAPPDATA')
     if local_app_data:
         return Path(local_app_data) / 'TabEx' / 'components'
@@ -89,28 +91,61 @@ def _package_payload_present(site_packages, module_name):
             or any(site_packages.glob(module_name + '.*.pyd')))
 
 
+def _component_payload_present(directory, component_id):
+    try:
+        metadata = json.loads((directory / 'component.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    site_packages = directory / 'site-packages'
+    return (isinstance(metadata, dict) and metadata.get('id') == component_id and site_packages.is_dir()
+            and all(_package_payload_present(site_packages, name)
+                    for name in COMPONENTS[component_id]['modules']))
+
+
 def component_installed(component_id):
     directory = _component_directory(component_id)
     if getattr(sys, 'frozen', False):
-        if _pending_removal_path(component_id).exists():
-            return False
-        try:
-            metadata = json.loads((directory / 'component.json').read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return False
-        if not isinstance(metadata, dict):
-            return False
-        site_packages = directory / 'site-packages'
-        return (metadata.get('id') == component_id and site_packages.is_dir()
-                and all(_package_payload_present(site_packages, name)
-                        for name in COMPONENTS[component_id]['modules']))
+        return (not _pending_removal_path(component_id).exists()
+                and _component_payload_present(directory, component_id))
     return _source_component_available(component_id)
+
+
+def _legacy_migration_marker(component_id):
+    return _component_root() / f'.{component_id}.legacy-migrated'
+
+
+def _migrate_legacy_component(component_id):
+    if os.environ.get('TABEX_COMPONENTS_DIR'):
+        return
+    root = _component_root()
+    destination = root / component_id
+    marker = _legacy_migration_marker(component_id)
+    legacy_root = _legacy_component_root()
+    source = legacy_root / component_id
+    if (marker.exists() or destination.exists() or _pending_removal_path(component_id).exists()
+            or (legacy_root / f'.{component_id}.remove').exists() or not source.is_dir()):
+        return
+    if not _component_payload_present(source, component_id):
+        raise ValueError(f'Legacy {component_id} component is incomplete: {source}')
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f'.{component_id}-migrate-', dir=root) as temporary:
+        staged = Path(temporary) / component_id
+        shutil.copytree(source, staged)
+        if not _component_payload_present(staged, component_id):
+            raise ValueError(f'Copied {component_id} component is incomplete: {staged}')
+        try:
+            os.rename(staged, destination)
+        except FileExistsError:
+            if not _component_payload_present(destination, component_id):
+                raise
+    marker.touch(exist_ok=True)
 
 
 def activate_optional_component_paths():
     """Expose installed frozen-build packages and their native DLL directories."""
     if not getattr(sys, 'frozen', False):
         return
+    migration_errors = {}
     for component_id in COMPONENTS:
         pending_removal = _pending_removal_path(component_id)
         if pending_removal.exists():
@@ -122,6 +157,11 @@ def activate_optional_component_paths():
             except OSError as error:
                 _COMPONENT_ERRORS[component_id] = str(error) or type(error).__name__
                 continue
+        try:
+            _migrate_legacy_component(component_id)
+        except (OSError, ValueError, shutil.Error) as error:
+            migration_errors[component_id] = str(error) or type(error).__name__
+            _COMPONENT_ERRORS[component_id] = migration_errors[component_id]
     for component_id in COMPONENTS:
         if not component_installed(component_id):
             continue
@@ -146,7 +186,7 @@ def activate_optional_component_paths():
         _ACTIVATED_COMPONENT_PATHS.add(component_id)
         if activation_error:
             _COMPONENT_ERRORS[component_id] = activation_error
-        else:
+        elif component_id not in migration_errors:
             _COMPONENT_ERRORS.pop(component_id, None)
         importlib.invalidate_caches()
 
@@ -161,36 +201,12 @@ def _notify(progress, message):
         progress(message)
 
 
-def _read_manifest(progress):
-    from .i18n import tr
-    _notify(progress, tr("正在检查可选组件版本…"))
-    request = urllib.request.Request(
-        RELEASE_COMPONENT_MANIFEST,
-        headers={'User-Agent': f'TabEx/{_app_version()}', 'Accept': 'application/json'},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            data = response.read(1024 * 1024 + 1)
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise ValueError(tr("此版本尚未发布可选功能组件。")) from error
-        raise
-    if len(data) > 1024 * 1024:
-        raise ValueError('Optional component manifest is too large.')
-    manifest = json.loads(data.decode('utf-8'))
-    if not isinstance(manifest, dict) or manifest.get('app_version') != _app_version():
-        raise ValueError('No optional components are published for this TabEx version.')
-    components = manifest.get('components')
-    if not isinstance(components, dict):
-        raise ValueError('Optional component manifest is invalid.')
-    return components
-
-
 def _validate_archive_member(info, destination, expanded_size):
     member_path = PurePosixPath(info.filename)
     if (member_path.is_absolute() or not member_path.parts
             or any(part in ('', '.', '..') for part in member_path.parts)
-            or '\\' in info.filename or any(':' in part for part in member_path.parts)):
+            or '\\' in info.filename or any(':' in part or part.rstrip(' .') != part
+                                             for part in member_path.parts)):
         raise ValueError('Optional component archive contains an unsafe path.')
     mode = info.external_attr >> 16
     if mode & 0o170000 == 0o120000:
@@ -206,28 +222,35 @@ def _validate_archive_member(info, destination, expanded_size):
     return target, expanded_size
 
 
-def _extract_component(archive_path, destination, component_id):
-    destination.mkdir(parents=True, exist_ok=False)
-    expanded_size = 0
+def _extract_wheel(archive_path, site_packages, totals):
     with zipfile.ZipFile(archive_path) as archive:
         members = archive.infolist()
-        if len(members) > MAX_COMPONENT_FILES:
+        totals['files'] += len(members)
+        if totals['files'] > MAX_COMPONENT_FILES:
             raise ValueError('Optional component archive contains too many files.')
         for info in members:
-            target, expanded_size = _validate_archive_member(info, destination, expanded_size)
+            _, totals['expanded'] = _validate_archive_member(info, site_packages, totals['expanded'])
+            parts = PurePosixPath(info.filename).parts
+            if parts[0].endswith('.data'):
+                if len(parts) < 2:
+                    continue
+                if parts[1] in ('scripts', 'data', 'headers'):
+                    continue
+                if parts[1] not in ('purelib', 'platlib'):
+                    raise ValueError('Optional component wheel has an unsupported data scheme.')
+                parts = parts[2:]
+                if not parts:
+                    continue
+            target = site_packages.joinpath(*parts)
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(info) as source, target.open('wb') as output:
+            with archive.open(info) as source, target.open('xb') as output:
                 shutil.copyfileobj(source, output)
-    metadata_path = destination / 'component.json'
-    metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
-    if (not isinstance(metadata, dict) or metadata.get('id') != component_id
-            or metadata.get('app_version') != _app_version()
-            or not (destination / 'site-packages').is_dir()):
-        raise ValueError('Optional component archive metadata is invalid.')
-    site_packages = destination / 'site-packages'
+
+
+def _validate_component_payload(site_packages, component_id):
     if not all(_package_payload_present(site_packages, name)
                for name in COMPONENTS[component_id]['modules']):
         raise ValueError('Optional component archive is missing required packages.')
@@ -239,64 +262,98 @@ def _extract_component(archive_path, destination, component_id):
             raise ValueError('Optional OCR component is missing required offline models.')
 
 
+def _trusted_wheel_url(url):
+    parsed = urllib.parse.urlsplit(url)
+    return (parsed.scheme == 'https' and parsed.netloc == 'files.pythonhosted.org'
+            and not parsed.query and not parsed.fragment)
+
+
+class _WheelRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _trusted_wheel_url(newurl):
+            raise ValueError('Optional component download redirected to an untrusted URL.')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_wheel(request):
+    return urllib.request.build_opener(_WheelRedirectHandler()).open(request, timeout=60)
+
+
 def _install_frozen_component(component_id, progress):
     from .i18n import tr
-    manifest = _read_manifest(progress)
-    component = manifest.get(component_id)
-    expected_asset = COMPONENTS[component_id]['asset']
-    if not isinstance(component, dict) or component.get('asset') != expected_asset:
-        raise ValueError(f'No compatible {COMPONENTS[component_id]["name"]} component is available.')
-    size = component.get('size')
-    digest = component.get('sha256')
-    if (type(size) is not int or size <= 0 or size > MAX_COMPONENT_DOWNLOAD
-            or not isinstance(digest, str) or len(digest) != 64
-            or any(character not in '0123456789abcdef' for character in digest.lower())):
-        raise ValueError('Optional component manifest has invalid package metadata.')
-    request = urllib.request.Request(
-        RELEASE_COMPONENT_BASE + expected_asset,
-        headers={'User-Agent': f'TabEx/{_app_version()}'},
-    )
+    if (sys.platform != 'win32' or sys.implementation.name != 'cpython'
+            or sys.version_info[:2] != (3, 13) or platform.machine().lower() not in ('amd64', 'x86_64')):
+        raise RuntimeError(tr("此可选组件需要 Windows x64 和 CPython 3.13。"))
+    wheels = LOCKED_WHEELS[component_id]
+    total_size = sum(entry[2] for entry in wheels)
+    if not wheels or total_size > MAX_COMPONENT_DOWNLOAD:
+        raise ValueError('Optional component wheel lock is invalid.')
     root = _component_root()
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f'.{component_id}-install-', dir=root) as temporary:
         temporary = Path(temporary)
-        archive_path = temporary / expected_asset
-        component_name = tr(COMPONENTS[component_id]['name'])
-        _notify(progress, tr("正在下载 {}…").format(component_name))
-        hasher = hashlib.sha256()
-        downloaded = 0
-        try:
-            with urllib.request.urlopen(request, timeout=60) as response, archive_path.open('wb') as output:
-                while True:
-                    block = response.read(1024 * 1024)
-                    if not block:
-                        break
-                    downloaded += len(block)
-                    if downloaded > size or downloaded > MAX_COMPONENT_DOWNLOAD:
-                        raise ValueError('Downloaded component exceeds the expected size.')
-                    hasher.update(block)
-                    output.write(block)
-                    _notify(progress, tr("正在下载 {}… {}%").format(component_name, downloaded * 100 // size))
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                raise ValueError(tr("此版本缺少 {} 组件安装包。").format(component_name)) from error
-            raise
-        if downloaded != size or hasher.hexdigest() != digest.lower():
-            raise ValueError('Optional component download failed size or SHA-256 verification.')
-
         staged = temporary / 'staged'
+        site_packages = staged / 'site-packages'
+        site_packages.mkdir(parents=True)
+        component_name = tr(COMPONENTS[component_id]['name'])
+        downloaded = 0
+        totals = {'files': 0, 'expanded': 0}
+        for filename, url, size, digest in wheels:
+            if (not _trusted_wheel_url(url) or url.rsplit('/', 1)[-1] != filename
+                    or Path(filename).name != filename or not filename.endswith('.whl')
+                    or type(size) is not int or size <= 0 or size > MAX_COMPONENT_DOWNLOAD
+                    or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest)):
+                raise ValueError('Optional component wheel lock is invalid.')
+            request = urllib.request.Request(url, headers={'User-Agent': f'TabEx/{_app_version()}'})
+            archive_path = temporary / filename
+            hasher = hashlib.sha256()
+            wheel_size = 0
+            try:
+                with _open_wheel(request) as response, archive_path.open('wb') as output:
+                    while True:
+                        block = response.read(1024 * 1024)
+                        if not block:
+                            break
+                        wheel_size += len(block)
+                        downloaded += len(block)
+                        if wheel_size > size:
+                            raise ValueError(f'Downloaded wheel exceeds expected size: {filename}')
+                        hasher.update(block)
+                        output.write(block)
+                        _notify(progress, tr("正在下载 {}… {}%").format(
+                            component_name, downloaded * 100 // total_size))
+            except urllib.error.URLError as error:
+                raise RuntimeError(tr("从 PyPI 下载 {} 失败：{}").format(filename, error)) from error
+            if wheel_size != size or hasher.hexdigest() != digest:
+                raise ValueError(tr("依赖文件大小或 SHA-256 校验失败：{}").format(filename))
+            _extract_wheel(archive_path, site_packages, totals)
+            archive_path.unlink()
         _notify(progress, tr("正在校验并安装…"))
-        _extract_component(archive_path, staged, component_id)
+        _validate_component_payload(site_packages, component_id)
+        (staged / 'component.json').write_text(json.dumps({
+            'id': component_id, 'app_version': _app_version(), 'source': 'pypi-wheels',
+        }, ensure_ascii=False), encoding='utf-8')
         destination = _component_directory(component_id)
-        backup = temporary / 'previous'
+        backup = root / f'.{component_id}-backup-{uuid.uuid4().hex}'
         if destination.exists():
             os.replace(destination, backup)
         try:
             os.replace(staged, destination)
-        except OSError:
+            _pending_removal_path(component_id).unlink(missing_ok=True)
+        except OSError as error:
             if backup.exists():
-                os.replace(backup, destination)
+                try:
+                    if destination.exists():
+                        shutil.rmtree(destination)
+                    os.replace(backup, destination)
+                except OSError as rollback_error:
+                    raise RuntimeError(f'Component installation failed; previous files remain at {backup}: '
+                                       f'{rollback_error}') from error
+            elif destination.exists():
+                shutil.rmtree(destination)
             raise
+        if backup.exists():
+            shutil.rmtree(backup)
 
 
 def install_component(component_id, progress=None):
@@ -361,6 +418,8 @@ def remove_component(component_id, progress=None):
         return
     root = _component_root()
     root.mkdir(parents=True, exist_ok=True)
+    if not os.environ.get('TABEX_COMPONENTS_DIR'):
+        _legacy_migration_marker(component_id).touch(exist_ok=True)
     pending = _pending_removal_path(component_id)
     temporary = pending.with_name(pending.name + f'.{uuid.uuid4().hex}.tmp')
     try:

@@ -176,13 +176,13 @@ def build_optional_components(root, destination, run=None):
     return manifest_path
 
 
-def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=True):
+def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=False):
     """Build a release.
 
     By default TabExplorer.exe and its _internal folder are placed directly in output (the project
     root unless given), where the program starts without any unpacking, together with
     TabExplorer.zip for sharing. onefile produces only a single EXE (output is that file), which
-    unpacks about 340 MB into the temporary directory on every launch."""
+    unpacks the core application into the temporary directory on every launch."""
     root = Path(root).resolve()
     if onefile:
         output = Path(output).resolve() if output else root / 'TabExplorer.exe'
@@ -208,6 +208,8 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
             '--workpath', str(stage / 'work'), '--specpath', str(stage),
             '--add-data', str(root / 'icons') + ';icons',
             '--collect-submodules', 'pygments.lexers',
+            '--hidden-import', 'xml.dom.minidom',
+            '--hidden-import', 'xml.dom.expatbuilder',
             '--runtime-hook', str(root / 'tools' / 'pyi_rth_ocr.py'),
         ]
         command.extend(arg for package in OPTIONAL_MODULES
@@ -280,13 +282,11 @@ def main():
                        'Check the output and any rollback errors before using the release.'])
         return 1
     if options.onefile:
-        report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}',
-                      f'Optional component packages: {ROOT / "artifacts" / "optional-components"}'])
+        report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}'])
     else:
         report(True, ['Tests, packaging and runtime validation all passed.',
                       f'Program : {output / "TabExplorer.exe"}  (with the _internal folder next to it)',
-                      f'Package : {output / "TabExplorer.zip"}  (share this file)',
-                      f'Optional component packages: {ROOT / "artifacts" / "optional-components"}'])
+                      f'Package : {output / "TabExplorer.zip"}  (share this file)'])
     return 0
 
 

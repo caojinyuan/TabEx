@@ -2,6 +2,7 @@
 
 import unittest
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -100,3 +101,14 @@ class RuntimeBudgetTests(unittest.TestCase):
                     validate([], report, timeout=-1)
                 launch.assert_not_called()
                 self.assertFalse(report.exists())
+
+    def test_validation_isolates_components_from_existing_installation(self):
+        from tools.validate_runtime import validate
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': str(Path(directory) / 'personal')}), \
+                patch('tools.validate_runtime.subprocess.Popen', side_effect=RuntimeError('stop')) as launch:
+            with self.assertRaisesRegex(RuntimeError, 'stop'):
+                validate(['program.exe'], Path(directory) / 'report.json')
+            environment = launch.call_args.kwargs['env']
+            self.assertNotEqual(environment['TABEX_COMPONENTS_DIR'], os.environ['TABEX_COMPONENTS_DIR'])
+            self.assertEqual(Path(environment['TABEX_COMPONENTS_DIR']).name, 'components')

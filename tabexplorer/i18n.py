@@ -814,8 +814,8 @@ _LANG_EN = {
     "手势与快捷键": "Gestures & Hotkeys",
     "工具集成": "Tools",
     "可选功能组件": "Optional Components",
-    "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。":
-        "Install offline OCR or PDF / Office preview only when needed. Restart TabEx after installation. In source mode, uninstalling changes the current Python environment and keeps potentially shared dependencies.",
+    "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；打包版存放在 EXE 同级的 components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。":
+        "Install offline OCR or PDF / Office preview only when needed. Restart TabEx after installation. Packaged components are stored in the components folder next to the EXE. In source mode, uninstalling changes the current Python environment and keeps potentially shared dependencies.",
     "离线 OCR": "Offline OCR",
     "PDF / Office 文档预览": "PDF / Office Preview",
     "启用 {}": "Enable {}",
@@ -855,6 +855,9 @@ _LANG_EN = {
     "此版本尚未发布可选功能组件。": "Optional components have not been published for this release.",
     "此版本缺少 {} 组件安装包。": "This release is missing the {} component package.",
     "正在下载 {}… {}%": "Downloading {}… {}%",
+    "此可选组件需要 Windows x64 和 CPython 3.13。": "This optional component requires Windows x64 and CPython 3.13.",
+    "从 PyPI 下载 {} 失败：{}": "Failed to download {} from PyPI: {}",
+    "依赖文件大小或 SHA-256 校验失败：{}": "Dependency size or SHA-256 verification failed: {}",
     "正在校验并安装…": "Verifying and installing…",
     "正在安装 {}…": "Installing {}…",
     "{} 已安装。": "{} is installed.",

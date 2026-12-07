@@ -29,7 +29,152 @@ def _component_archive(component_id, version='4.34'):
     return output.getvalue()
 
 
+def _wheel(component_id):
+    output = io.BytesIO()
+    from tabexplorer.optional_components import COMPONENTS
+    with zipfile.ZipFile(output, 'w') as archive:
+        for module in COMPONENTS[component_id]['modules']:
+            archive.writestr(f'{module}/__init__.py', '')
+        if component_id == 'ocr':
+            for name in ('PP-OCRv6_det_small.onnx', 'PP-OCRv6_rec_small.onnx',
+                         'ch_ppocr_mobile_v2.0_cls_mobile.onnx'):
+                archive.writestr(f'rapidocr/models/{name}', b'model')
+        archive.writestr('example-1.data/purelib/extra.py', 'extra')
+        archive.writestr('example-1.data/scripts/example.py', 'not installed')
+    return output.getvalue()
+
+
+def _wheel_lock(payload):
+    name = 'example-1-py3-none-any.whl'
+    return [(name, 'https://files.pythonhosted.org/packages/' + name,
+             len(payload), hashlib.sha256(payload).hexdigest())]
+
+
 class OptionalComponentPackagingTests(unittest.TestCase):
+    def test_frozen_components_default_to_executable_directory_and_respect_override(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(sys, 'frozen', True, create=True), \
+                patch.object(sys, 'executable', str(Path(temporary) / 'app' / 'TabExplorer.exe')), \
+                patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': ''}):
+            self.assertEqual(components._component_root(), Path(temporary) / 'app' / 'components')
+            override = Path(temporary) / 'isolated'
+            with patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': str(override)}):
+                self.assertEqual(components._component_root(), override)
+
+    def test_frozen_install_writes_next_to_executable(self):
+        from tabexplorer import optional_components as components
+
+        wheel = _wheel('documents')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / 'app' / 'TabExplorer.exe'
+            executable.parent.mkdir()
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(executable)), \
+                    patch.object(components, '_app_version', return_value='4.36'), \
+                    patch.object(components, 'LOCKED_WHEELS', {'documents': _wheel_lock(wheel)}), \
+                    patch.object(components, '_open_wheel', return_value=io.BytesIO(wheel)), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components.install_component('documents')
+                self.assertTrue(components.component_installed('documents'))
+                self.assertTrue((executable.parent / 'components' / 'documents' / 'component.json').is_file())
+                self.assertFalse((root / 'local' / 'TabEx' / 'components' / 'documents').exists())
+
+    def test_legacy_components_copy_once_and_uninstall_does_not_restore_them(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legacy = root / 'local' / 'TabEx' / 'components' / 'ocr'
+            with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
+                archive.extractall(legacy)
+            executable = root / 'app' / 'TabExplorer.exe'
+            executable.parent.mkdir()
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(executable)), \
+                    patch.object(sys, 'path', list(sys.path)), \
+                    patch.object(components, '_ACTIVATED_COMPONENT_PATHS', set()), \
+                    patch.object(components, '_DLL_DIRECTORY_HANDLES', []), \
+                    patch.object(components, '_COMPONENT_ERRORS', {}), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components.activate_optional_component_paths()
+                installed = executable.parent / 'components' / 'ocr'
+                self.assertTrue(components.component_installed('ocr'))
+                self.assertTrue(legacy.is_dir())
+                self.assertTrue((installed / 'site-packages' / 'rapidocr' / 'models'
+                                 / 'PP-OCRv6_det_small.onnx').is_file())
+                components.remove_component('ocr')
+                components.activate_optional_component_paths()
+                self.assertFalse(installed.exists())
+                self.assertFalse(components.component_installed('ocr'))
+                self.assertTrue(legacy.is_dir())
+                components.activate_optional_component_paths()
+                self.assertFalse(installed.exists())
+
+    def test_legacy_migration_failure_is_reported_and_can_retry(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legacy = root / 'local' / 'TabEx' / 'components' / 'documents'
+            with zipfile.ZipFile(io.BytesIO(_component_archive('documents'))) as archive:
+                archive.extractall(legacy)
+            executable = root / 'app' / 'TabExplorer.exe'
+            executable.parent.mkdir()
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(executable)), \
+                    patch.object(sys, 'path', list(sys.path)), \
+                    patch.object(components, '_ACTIVATED_COMPONENT_PATHS', set()), \
+                    patch.object(components, '_DLL_DIRECTORY_HANDLES', []), \
+                    patch.object(components, '_COMPONENT_ERRORS', {}), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                with patch.object(components.shutil, 'copytree', side_effect=PermissionError('access denied')):
+                    components.activate_optional_component_paths()
+                self.assertIn('access denied', components.component_error('documents'))
+                self.assertFalse(components.component_installed('documents'))
+                self.assertTrue(legacy.is_dir())
+                components.activate_optional_component_paths()
+                self.assertTrue(components.component_installed('documents'))
+                self.assertEqual(components.component_error('documents'), '')
+
+    def test_legacy_pending_removal_and_override_do_not_trigger_migration(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legacy_root = root / 'local' / 'TabEx' / 'components'
+            legacy = legacy_root / 'ocr'
+            with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
+                archive.extractall(legacy)
+            (legacy_root / '.ocr.remove').touch()
+            executable = root / 'app' / 'TabExplorer.exe'
+            executable.parent.mkdir()
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(executable)), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components.activate_optional_component_paths()
+                self.assertFalse((executable.parent / 'components' / 'ocr').exists())
+                (legacy_root / '.ocr.remove').unlink()
+                with patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': str(root / 'override')}):
+                    components.activate_optional_component_paths()
+                self.assertFalse((root / 'override' / 'ocr').exists())
+                self.assertTrue(legacy.exists())
+
+    def test_wheel_lock_covers_all_pinned_requirements(self):
+        from tabexplorer.optional_wheels import LOCKED_WHEELS
+
+        root = Path(__file__).resolve().parents[1] / 'requirements'
+        for component, filename in (('ocr', 'requirements-ocr.txt'), ('documents', 'requirements-preview.txt')):
+            locked = {name.split('-', 2)[0].replace('_', '-').lower(): name.split('-', 2)[1]
+                      for name, _url, _size, _digest in LOCKED_WHEELS[component]}
+            for requirement in (root / filename).read_text(encoding='utf-8').splitlines():
+                requirement = requirement.split('#', 1)[0].strip()
+                if requirement:
+                    name, version = requirement.split('==')
+                    self.assertEqual(locked.get(name.replace('_', '-').lower()), version, requirement)
+
     def test_build_retries_temporary_windows_sharing_violation(self):
         from tools import build_release
 
@@ -169,94 +314,144 @@ class OptionalComponentPackagingTests(unittest.TestCase):
             with patch.object(build_release, 'collect_msvc_runtime', return_value=[]), \
                     patch.object(build_release, 'build_optional_components', side_effect=build_components):
                 build_release.build(root, install=False, run=run, onefile=True,
+                                    include_components=True,
                                     verify=lambda *_args, **_kwargs: {'ok': True, 'frozen': True})
 
             self.assertTrue((root / 'artifacts' / 'optional-components' / 'TabEx-components.json').is_file())
 
+    def test_default_build_does_not_generate_component_archives(self):
+        from tools import build_release
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'tools').mkdir()
+            for name in ('es.exe', 'rg.exe'):
+                (root / 'tools' / name).touch()
+
+            def run(command, **_kwargs):
+                if 'PyInstaller' in command:
+                    dist = Path(command[command.index('--distpath') + 1])
+                    dist.mkdir()
+                    (dist / 'TabExplorer.exe').write_bytes(b'executable')
+
+            with patch.object(build_release, 'collect_msvc_runtime', return_value=[]), \
+                    patch.object(build_release, 'build_optional_components') as build_components:
+                build_release.build(root, install=False, run=run, onefile=True,
+                                    verify=lambda *_args, **_kwargs: {'ok': True, 'frozen': True})
+            build_components.assert_not_called()
+
     def test_component_install_downloads_hash_checks_and_atomically_installs(self):
         from tabexplorer import optional_components as components
 
+        wheel = _wheel('ocr')
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
                 os.environ, TABEX_COMPONENTS_DIR=temporary), patch.object(sys, 'frozen', True, create=True), \
-                patch.object(components, '_app_version', return_value='4.34'):
-            archive = _component_archive('ocr')
-            manifest = json.dumps({
-                'app_version': '4.34',
-                'components': {
-                    'ocr': {
-                        'asset': 'TabEx-component-ocr.zip',
-                        'size': len(archive),
-                        'sha256': hashlib.sha256(archive).hexdigest(),
-                    },
-                },
-            }).encode('utf-8')
-            with patch.object(components.urllib.request, 'urlopen',
-                              side_effect=[io.BytesIO(manifest), io.BytesIO(archive)]):
-                components.install_component('ocr')
+                patch.object(components, '_app_version', return_value='4.34'), \
+                patch.object(components, 'LOCKED_WHEELS', {'ocr': _wheel_lock(wheel)}), \
+                patch.object(components, '_open_wheel', return_value=io.BytesIO(wheel)):
+            components.install_component('ocr')
             self.assertTrue(components.component_installed('ocr'))
             self.assertEqual(
                 (Path(temporary) / 'ocr' / 'site-packages' / 'rapidocr' / 'models'
                  / 'PP-OCRv6_det_small.onnx').read_bytes(),
                 b'model',
             )
+            site = Path(temporary) / 'ocr' / 'site-packages'
+            self.assertTrue((site / 'extra.py').is_file())
+            self.assertFalse((site / 'example.py').exists())
 
     def test_component_download_hash_mismatch_does_not_install_partial_files(self):
         from tabexplorer import optional_components as components
 
-        with tempfile.TemporaryDirectory() as temporary, patch.dict(
-                os.environ, TABEX_COMPONENTS_DIR=temporary), patch.object(sys, 'frozen', True, create=True), \
-                patch.object(components, '_app_version', return_value='4.34'):
-            archive = _component_archive('ocr')
-            manifest = json.dumps({
-                'app_version': '4.34',
-                'components': {
-                    'ocr': {
-                        'asset': 'TabEx-component-ocr.zip',
-                        'size': len(archive),
-                        'sha256': '0' * 64,
-                    },
-                },
-            }).encode('utf-8')
-            with patch.object(components.urllib.request, 'urlopen',
-                              side_effect=[io.BytesIO(manifest), io.BytesIO(archive)]):
-                with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                    components.install_component('ocr')
-            self.assertFalse(components.component_installed('ocr'))
-            self.assertEqual(list(Path(temporary).iterdir()), [])
-
-    def test_missing_release_assets_have_actionable_errors(self):
-        from tabexplorer import optional_components as components
-
-        missing_manifest = components.urllib.error.HTTPError(
-            components.RELEASE_COMPONENT_MANIFEST, 404, 'Not Found', {}, None)
-        with patch.object(components.urllib.request, 'urlopen', side_effect=missing_manifest):
-            with self.assertRaisesRegex(ValueError, '尚未发布'):
-                components._read_manifest(None)
-
+        wheel = _wheel('ocr')
+        lock = _wheel_lock(wheel)
+        lock[0] = (*lock[0][:3], '0' * 64)
         with tempfile.TemporaryDirectory() as temporary, patch.dict(
                 os.environ, TABEX_COMPONENTS_DIR=temporary), patch.object(sys, 'frozen', True, create=True), \
                 patch.object(components, '_app_version', return_value='4.34'), \
-                patch.object(components, '_read_manifest', return_value={
-                    'ocr': {'asset': 'TabEx-component-ocr.zip', 'size': 1, 'sha256': '0' * 64},
-                }):
-            missing_archive = components.urllib.error.HTTPError(
-                components.RELEASE_COMPONENT_BASE + 'TabEx-component-ocr.zip',
-                404, 'Not Found', {}, None)
-            with patch.object(components.urllib.request, 'urlopen', side_effect=missing_archive):
-                with self.assertRaisesRegex(ValueError, '缺少'):
-                    components.install_component('ocr')
+                patch.object(components, 'LOCKED_WHEELS', {'ocr': lock}), \
+                patch.object(components, '_open_wheel', return_value=io.BytesIO(wheel)):
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                components.install_component('ocr')
+            self.assertFalse(components.component_installed('ocr'))
+            self.assertEqual(list(Path(temporary).iterdir()), [])
+
+    def test_network_failure_reports_the_wheel(self):
+        from tabexplorer import optional_components as components
+
+        wheel = _wheel('ocr')
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, TABEX_COMPONENTS_DIR=temporary), patch.object(sys, 'frozen', True, create=True), \
+                patch.object(components, '_app_version', return_value='4.34'), \
+                patch.object(components, 'LOCKED_WHEELS', {'ocr': _wheel_lock(wheel)}), \
+                patch.object(components, '_open_wheel',
+                             side_effect=components.urllib.error.URLError('offline')):
+            with self.assertRaisesRegex(RuntimeError, 'example-1.*offline'):
+                components.install_component('ocr')
 
     def test_archive_path_traversal_is_rejected(self):
         from tabexplorer import optional_components as components
 
-        with tempfile.TemporaryDirectory() as temporary, patch.object(
-                components, '_app_version', return_value='4.34'):
+        with tempfile.TemporaryDirectory() as temporary:
             archive_path = Path(temporary) / 'unsafe.zip'
             with zipfile.ZipFile(archive_path, 'w') as archive:
                 archive.writestr('../escaped.txt', 'bad')
             with self.assertRaisesRegex(ValueError, 'unsafe path'):
-                components._extract_component(archive_path, Path(temporary) / 'staged', 'ocr')
+                components._extract_wheel(archive_path, Path(temporary) / 'staged',
+                                          {'files': 0, 'expanded': 0})
             self.assertFalse((Path(temporary) / 'escaped.txt').exists())
+
+    def test_wheel_rejects_symlink_and_duplicate_files(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'wheel.zip'
+            symlink = zipfile.ZipInfo('link')
+            symlink.external_attr = 0o120777 << 16
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr(symlink, 'target')
+            with self.assertRaisesRegex(ValueError, 'symbolic link'):
+                components._extract_wheel(path, Path(temporary) / 'site', {'files': 0, 'expanded': 0})
+
+            with zipfile.ZipFile(path, 'w') as archive:
+                archive.writestr('file.py', 'one')
+            site = Path(temporary) / 'site'
+            components._extract_wheel(path, site, {'files': 0, 'expanded': 0})
+            with self.assertRaises(FileExistsError):
+                components._extract_wheel(path, site, {'files': 0, 'expanded': 0})
+
+    def test_incompatible_runtime_does_not_download(self):
+        from tabexplorer import optional_components as components
+
+        with patch.object(components.platform, 'machine', return_value='ARM64'), \
+                patch.object(components, '_open_wheel') as download:
+            with self.assertRaisesRegex(RuntimeError, 'Windows x64'):
+                components._install_frozen_component('ocr', None)
+            download.assert_not_called()
+
+    def test_replacement_failure_restores_old_component(self):
+        from tabexplorer import optional_components as components
+
+        wheel = _wheel('documents')
+        replace = os.replace
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(
+                os.environ, TABEX_COMPONENTS_DIR=temporary), patch.object(sys, 'frozen', True, create=True), \
+                patch.object(components, '_app_version', return_value='4.34'), \
+                patch.object(components, 'LOCKED_WHEELS', {'documents': _wheel_lock(wheel)}), \
+                patch.object(components, '_open_wheel', return_value=io.BytesIO(wheel)):
+            destination = Path(temporary) / 'documents'
+            destination.mkdir()
+            (destination / 'old.txt').write_text('old', encoding='utf-8')
+
+            def failing_replace(source, target):
+                if Path(source).name == 'staged':
+                    raise OSError('locked')
+                return replace(source, target)
+
+            with patch.object(components.os, 'replace', side_effect=failing_replace):
+                with self.assertRaisesRegex(OSError, 'locked'):
+                    components.install_component('documents')
+            self.assertEqual((destination / 'old.txt').read_text(encoding='utf-8'), 'old')
 
     def test_uninstall_is_deferred_until_next_startup(self):
         from tabexplorer import optional_components as components

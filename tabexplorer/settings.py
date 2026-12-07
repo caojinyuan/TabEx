@@ -407,7 +407,7 @@ class SettingsDialog(QDialog):
         components_layout.setSpacing(6)
         components_help = QLabel(tr(
             "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；"
-            "源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
+            "打包版存放在 EXE 同级的 components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
         ))
         components_help.setWordWrap(True)
         components_layout.addWidget(components_help)
