@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,7 +49,7 @@ def _component_root():
     override = os.environ.get('TABEX_COMPONENTS_DIR')
     if override:
         return Path(override).expanduser().resolve()
-    return Path(get_app_base_dir()) / 'components'
+    return Path(get_app_base_dir()) / 'TabEx_components'
 
 
 def _legacy_component_root():
@@ -114,16 +115,35 @@ def _legacy_migration_marker(component_id):
     return _component_root() / f'.{component_id}.legacy-migrated'
 
 
+def _rename_migrated_component(source, destination):
+    for attempt in range(40):
+        try:
+            os.rename(source, destination)
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 39:
+                raise
+            time.sleep(min(2.0, 0.25 * (attempt + 1)))
+
+
 def _migrate_legacy_component(component_id):
     if os.environ.get('TABEX_COMPONENTS_DIR'):
         return
     root = _component_root()
     destination = root / component_id
     marker = _legacy_migration_marker(component_id)
-    legacy_root = _legacy_component_root()
+    if marker.exists() or destination.exists() or _pending_removal_path(component_id).exists():
+        return
+    portable_root = Path(get_app_base_dir()) / 'components'
+    if ((portable_root / f'.{component_id}.remove').exists()
+            or ((portable_root / f'.{component_id}.legacy-migrated').exists()
+                and not (portable_root / component_id).exists())):
+        root.mkdir(parents=True, exist_ok=True)
+        marker.touch(exist_ok=True)
+        return
+    legacy_root = portable_root if (portable_root / component_id).is_dir() else _legacy_component_root()
     source = legacy_root / component_id
-    if (marker.exists() or destination.exists() or _pending_removal_path(component_id).exists()
-            or (legacy_root / f'.{component_id}.remove').exists() or not source.is_dir()):
+    if (legacy_root / f'.{component_id}.remove').exists() or not source.is_dir():
         return
     if not _component_payload_present(source, component_id):
         raise ValueError(f'Legacy {component_id} component is incomplete: {source}')
@@ -134,7 +154,7 @@ def _migrate_legacy_component(component_id):
         if not _component_payload_present(staged, component_id):
             raise ValueError(f'Copied {component_id} component is incomplete: {staged}')
         try:
-            os.rename(staged, destination)
+            _rename_migrated_component(staged, destination)
         except FileExistsError:
             if not _component_payload_present(destination, component_id):
                 raise

@@ -798,8 +798,8 @@ _LANG_EN = {
     "在文件区域按住鼠标右键画线即可触发导航操作；关闭后右键恢复为普通右键菜单": "Hold the right mouse button in the file area and draw to trigger navigation; disabling restores the normal right-click menu",
     "← 向左：后退\n→ 向右：前进\n↓ 向下：关闭当前标签页\n↑ 向上：打开新标签页\n↑↓ 上下：刷新\n↓↑ 下上：返回上级目录\n↓→ 下右：恢复关闭的标签页": "← Left: Back\n→ Right: Forward\n↓ Down: Close current tab\n↑ Up: Open new tab\n↑↓ Up-Down: Refresh\n↓↑ Down-Up: Go to parent folder\n↓→ Down-Right: Reopen closed tab",
     "开机启动设置": "Auto-start",
-    "开机自动启动 TabExplorer": "Auto-start TabExplorer at login",
-    "在 Windows 启动时自动运行 TabExplorer.exe": "Run TabExplorer.exe automatically at Windows startup",
+    "开机自动启动 TabEx": "Auto-start TabEx at login",
+    "在 Windows 启动时自动运行 TabEx.exe": "Run TabEx.exe automatically at Windows startup",
     "Git 工具设置": "Git Tools",
     "显示 TortoiseGit 快捷按钮（标题栏）": "Show TortoiseGit buttons (title bar)",
     "在标题栏显示 Git Log 和 Git Commit 快捷按钮": "Show Git Log and Commit buttons in title bar",
@@ -814,8 +814,8 @@ _LANG_EN = {
     "手势与快捷键": "Gestures & Hotkeys",
     "工具集成": "Tools",
     "可选功能组件": "Optional Components",
-    "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；打包版存放在 EXE 同级的 components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。":
-        "Install offline OCR or PDF / Office preview only when needed. Restart TabEx after installation. Packaged components are stored in the components folder next to the EXE. In source mode, uninstalling changes the current Python environment and keeps potentially shared dependencies.",
+    "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；打包版存放在 EXE 同级的 TabEx_components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。":
+        "Install offline OCR or PDF / Office preview only when needed. Restart TabEx after installation. Packaged components are stored in the TabEx_components folder next to the EXE. In source mode, uninstalling changes the current Python environment and keeps potentially shared dependencies.",
     "离线 OCR": "Offline OCR",
     "PDF / Office 文档预览": "PDF / Office Preview",
     "启用 {}": "Enable {}",
@@ -946,7 +946,7 @@ _LANG_EN = {
     "已启用开机自动启动": "Auto-start enabled",
     "已禁用开机自动启动": "Auto-start disabled",
     "设置开机启动失败: {}": "Failed to set auto-start: {}",
-    "未找到 TabExplorer.exe，请确保程序已正确安装": "TabExplorer.exe not found. Please ensure it is installed.",
+    "未找到 TabEx.exe，请确保程序已正确安装": "TabEx.exe not found. Please ensure it is installed.",
     # ── Toast messages ────────────────────────────────────────────────────
     "请至少选择一种搜索类型": "Please select at least one search type",
     "请输入搜索路径": "Please enter a search path",

@@ -1,7 +1,9 @@
 """程序数据目录与路径工具。"""
 
 import os
+import shutil
 import sys
+import tempfile
 
 
 def is_zip_shell_path(path):
@@ -25,16 +27,29 @@ def get_app_data_path(*parts):
 
 def get_app_log_path(*parts):
     """Return a stable log path outside the bundled application resources."""
-    return get_app_data_path('logs', *parts)
+    return get_app_data_path('TabEx_logs', *parts)
 
 
 def get_app_config_path(file_name=''):
     """Resolve a configuration file, migrating a legacy root file without overwriting."""
-    directory = get_app_data_path('config')
+    directory = get_app_data_path('TabEx_config')
     os.makedirs(directory, exist_ok=True)
     if not file_name:
         return directory
     target = os.path.join(directory, file_name)
+    old_config = get_app_data_path('config', file_name)
+    if not os.path.exists(target) and os.path.exists(old_config):
+        with tempfile.TemporaryDirectory(prefix='.migrate-', dir=directory) as temporary:
+            staged = os.path.join(temporary, file_name)
+            if os.path.isdir(old_config):
+                shutil.copytree(old_config, staged)
+            else:
+                shutil.copy2(old_config, staged)
+            try:
+                os.rename(staged, target)
+            except FileExistsError:
+                if not os.path.exists(target):
+                    raise
     legacy = get_app_data_path(file_name)
     if not os.path.exists(target) and os.path.isfile(legacy):
         try:

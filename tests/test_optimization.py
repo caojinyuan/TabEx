@@ -326,8 +326,8 @@ class SessionRestoreWorkTests(unittest.TestCase):
             'auto_update_check': False, 'enable_explorer_monitor': False,
             'enable_title_shortcuts': False, 'hotkeys': {'screenshot': False}, 'named_workspaces': {},
         }
-        (root / 'config').mkdir()
-        (root / 'config' / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+        (root / 'TabEx_config').mkdir()
+        (root / 'TabEx_config' / 'config.json').write_text(json.dumps(config), encoding='utf-8')
         stack.enter_context(patch.object(BookmarkManager, 'save_bookmarks', return_value=True))
         stack.enter_context(patch.object(MainWindow, '_start_shortcut_listener'))
         stack.enter_context(patch.object(MainWindow, '_repair_startup_shortcut'))

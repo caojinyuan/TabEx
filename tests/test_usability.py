@@ -340,7 +340,7 @@ class ContextControlsTests(unittest.TestCase):
         w = self.window
         w._refresh_context_actions()
         w._update_window_title(self.panes[0].current_path)
-        self.assertEqual(w.title_label.text(), f'TabExplorer v{app.APP_VERSION}')
+        self.assertEqual(w.title_label.text(), f'TabEx v{app.APP_VERSION}')
         self.assertEqual(w.windowTitle(), w.title_label.text())
         self.assertFalse(hasattr(w, 'command_center'))
         self.assertIn('Ctrl+P', w.quick_open_action.text())

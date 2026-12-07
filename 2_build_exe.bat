@@ -10,7 +10,7 @@ set VERSION=%VERSION:"=%
 if "%VERSION%"=="" set VERSION=unknown
 
 echo ======================================
-echo  TabExplorer v%VERSION% - build EXE
+echo  TabEx v%VERSION% - build EXE
 echo ======================================
 echo.
 
@@ -34,9 +34,9 @@ color 2F
 echo.
 echo ================================================================
 echo  BUILD SUCCEEDED - tests, packaging and runtime validation passed.
-echo    TabExplorer.exe + _internal\  in this folder (starts without unpacking)
-echo    TabExplorer.zip               share this file; extract anywhere and run
-echo                                  TabExplorer\TabExplorer.exe
+echo    TabEx.exe + TabEx_internal\  in this folder (starts without unpacking)
+echo    TabEx.zip               share this file; extract anywhere and run
+echo                                  TabEx\TabEx.exe
 echo    Runtime report: artifacts\release-runtime.json
 echo  Close the old application before starting this release.
 echo ================================================================

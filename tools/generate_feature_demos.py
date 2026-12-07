@@ -52,8 +52,8 @@ def prepare_fixture(data):
         (folder / 'src' / 'main.py').write_text(
             '# Demo source\nmessage = "TabEx demo match"\nprint(message)\n', encoding='utf-8')
         (folder / 'src' / 'notes.txt').write_text('Example notes.\n', encoding='utf-8')
-    (data / 'config').mkdir()
-    (data / 'config' / 'config.json').write_text(json.dumps({
+    (data / 'TabEx_config').mkdir()
+    (data / 'TabEx_config' / 'config.json').write_text(json.dumps({
         'enable_explorer_monitor': False, 'auto_update_check': False,
         'enable_cache_tabs': True, 'cached_tabs': [{'path': str(data / 'Project-A')}],
         'pinned_tabs': [], 'debug_mode': False, 'theme': 'light', 'language': 'zh',
@@ -117,7 +117,7 @@ def capture(name, output):
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     app = QApplication([])
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName('TabExplorer')
+    app.setApplicationName('TabEx')
     from tabexplorer import theme as _theme
     app.setFont(_theme.ui_font())
     app.setWindowIcon(_build_te_icon())

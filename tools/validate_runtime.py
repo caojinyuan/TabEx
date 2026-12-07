@@ -51,8 +51,8 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
         (data / 'compare-left' / 'only.txt').write_text('only left', encoding='utf-8')
         (data / 'destination').mkdir()
         (data / '.tabex-validation').write_text('isolated', encoding='ascii')
-        (data / 'config').mkdir()
-        (data / 'config' / 'config.json').write_text(json.dumps({
+        (data / 'TabEx_config').mkdir()
+        (data / 'TabEx_config' / 'config.json').write_text(json.dumps({
             'enable_explorer_monitor': False, 'auto_update_check': False,
             'enable_cache_tabs': True, 'cached_tabs': [{'path': str(data)}],
             'pinned_tabs': [], 'debug_mode': False,
@@ -86,12 +86,12 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
                     raise RuntimeError(f'Exit code: {code}\n' + details + '\n'
                                        + output.read(16384).decode('utf-8', errors='replace'))
                 result = json.loads(report.read_text(encoding='utf-8'))
-                sessions = list((data / 'logs' / 'diagnostics').glob('*/session.json'))
+                sessions = list((data / 'TabEx_logs' / 'diagnostics').glob('*/session.json'))
                 states = [json.loads(path.read_text(encoding='utf-8')).get('status') for path in sessions]
                 result['clean_exit'] = bool(states) and all(state == 'closed' for state in states)
                 result['single_instance'] = len(sessions) == 1
                 result['logs_in_data_directory'] = (
-                    (data / 'logs' / 'TabEx_debug_latest.log').is_file()
+                    (data / 'TabEx_logs' / 'TabEx_debug_latest.log').is_file()
                     and not (data / 'TabEx_debug_latest.log').exists()
                     and not (Path(temporary) / 'local' / 'TabEx' / 'logs').exists()
                     and not (Path(temporary) / 'local' / 'TabEx' / 'diagnostics').exists())

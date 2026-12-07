@@ -3,7 +3,7 @@ chcp 65001 > nul
 setlocal
 cd /d "%~dp0"
 echo ======================================
-echo  TabExplorer - install dependencies
+echo  TabEx - install dependencies
 echo ======================================
 echo.
 
@@ -16,7 +16,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo Python and dependencies installed into .venv. Double-click 1_run_TabEx.bat to start TabExplorer.
+echo Python and dependencies installed into .venv. Double-click 1_run_TabEx.bat to start TabEx.
 pause
 exit /b 0
 

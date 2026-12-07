@@ -325,10 +325,10 @@ class SettingsDialog(QDialog):
         # 开机启动设置组
         startup_group = QGroupBox(tr("开机启动设置"))
         startup_layout = QVBoxLayout()
-        self.auto_startup_cb = QCheckBox(tr("开机自动启动 TabExplorer"), self)
+        self.auto_startup_cb = QCheckBox(tr("开机自动启动 TabEx"), self)
         self.auto_startup_cb.setChecked(self._is_auto_startup_enabled())
         self.auto_startup_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.auto_startup_cb.setToolTip(tr("在 Windows 启动时自动运行 TabExplorer.exe"))
+        self.auto_startup_cb.setToolTip(tr("在 Windows 启动时自动运行 TabEx.exe"))
         startup_layout.addWidget(self.auto_startup_cb)
         stale_target = self._startup_target_mismatch()
         if stale_target:
@@ -407,7 +407,7 @@ class SettingsDialog(QDialog):
         components_layout.setSpacing(6)
         components_help = QLabel(tr(
             "按需安装离线 OCR 或 PDF / Office 预览组件。组件安装后需要重启 TabEx；"
-            "打包版存放在 EXE 同级的 components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
+            "打包版存放在 EXE 同级的 TabEx_components 目录；源码模式卸载会修改当前 Python 环境，保留可能共用的依赖。"
         ))
         components_help.setWordWrap(True)
         components_layout.addWidget(components_help)
@@ -847,22 +847,25 @@ class SettingsDialog(QDialog):
 
     def _set_auto_startup(self, enabled):
         """设置开机启动"""
-        from .system import get_startup_shortcut_path, write_startup_shortcut
+        from .system import get_startup_shortcut_path, get_startup_shortcut_paths, write_startup_shortcut
         try:
             shortcut_path = get_startup_shortcut_path()
 
             if enabled:
                 exe_path = self._get_exe_path()
                 if not exe_path or not os.path.exists(exe_path):
-                    show_toast(self.parent(), tr("错误"), tr("未找到 TabExplorer.exe，请确保程序已正确安装"), level="error")
+                    show_toast(self.parent(), tr("错误"), tr("未找到 TabEx.exe，请确保程序已正确安装"), level="error")
                     return False
                 write_startup_shortcut(exe_path, shortcut_path)
                 show_toast(self.parent(), tr("成功"), tr("已启用开机自动启动"), level="success")
                 return True
             else:
-                # 删除快捷方式
-                if os.path.exists(shortcut_path):
-                    os.remove(shortcut_path)
+                removed = False
+                for path in get_startup_shortcut_paths():
+                    if os.path.exists(path):
+                        os.remove(path)
+                        removed = True
+                if removed:
                     show_toast(self.parent(), tr("成功"), tr("已禁用开机自动启动"), level="success")
                 return True
         except Exception as e:
@@ -870,23 +873,19 @@ class SettingsDialog(QDialog):
             return False
     
     def _get_exe_path(self):
-        """获取 TabExplorer.exe 路径"""
+        """获取 TabEx.exe 路径"""
         # 如果是打包的exe，使用sys.executable
         import sys
         if getattr(sys, 'frozen', False):
             return sys.executable
         
-        # 如果是开发环境，尝试查找同目录下的 TabExplorer.exe
+        # 源码运行时优先使用新名称，也兼容旧版 EXE。
         script_dir = get_app_base_dir()
-        exe_path = os.path.join(script_dir, "TabExplorer.exe")
-        if os.path.exists(exe_path):
-            return exe_path
-        
-        # 查找上级目录
-        parent_dir = os.path.dirname(script_dir)
-        exe_path = os.path.join(parent_dir, "TabExplorer.exe")
-        if os.path.exists(exe_path):
-            return exe_path
+        for name in ("TabEx.exe", "TabExplorer.exe"):
+            for directory in (script_dir, os.path.dirname(script_dir)):
+                exe_path = os.path.join(directory, name)
+                if os.path.exists(exe_path):
+                    return exe_path
         
         return None
 

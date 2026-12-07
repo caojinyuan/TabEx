@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-生成 TabExplorer TE 图标
+生成 TabEx TE 图标
 """
 
 from PIL import Image, ImageDraw, ImageFont
 import os
 
-def create_te_icon(filename='TabExplorer.ico', size=256):
+def create_te_icon(filename='TabEx.ico', size=256):
     """
     创建蓝白圆角主题的 TE 图标
     按 256px 基准等比例生成各尺寸
@@ -93,7 +93,7 @@ def create_te_icon(filename='TabExplorer.ico', size=256):
 
 if __name__ == '__main__':
     # 生成图标
-    icon_path = os.path.join(os.path.dirname(__file__), 'TabExplorer.ico')
+    icon_path = os.path.join(os.path.dirname(__file__), 'TabEx.ico')
     create_te_icon(icon_path)
     
     if os.path.exists(icon_path):

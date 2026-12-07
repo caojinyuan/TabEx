@@ -2305,7 +2305,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         """根据当前状态更新窗口标题和自定义标题栏文本。
         当处于恢复状态时，在标题中附加“窗口恢复中”。
         """
-        base_title = f"TabExplorer v{APP_VERSION}"
+        base_title = f"TabEx v{APP_VERSION}"
         # 更新自定义标题栏文本
         if hasattr(self, 'title_label'):
             if self.is_restoring:
@@ -5942,8 +5942,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
                             continue
                         
                         # 只排除明确是我们应用的主窗口，不要误排除路径中包含TabEx的Explorer窗口
-                        # 检查是否以"TabExplorer"开头（软件主窗口）或者窗口句柄是我们的主窗口
-                        if title.startswith("TabExplorer"):
+                        # 只匹配带版本号的程序标题，避免排除名称以 TabEx 开头的文件夹。
+                        if title.startswith(("TabEx v", "TabExplorer v")):
                             debug_print(f"[Explorer Monitor] Skipping our main window: {title}")
                             continue
                         

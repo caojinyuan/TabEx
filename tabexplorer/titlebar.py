@@ -27,7 +27,7 @@ class TitlebarMixin:
         titlebar_layout = QHBoxLayout(titlebar)
         titlebar_layout.setContentsMargins(10, 0, 8, 0)
         titlebar_layout.setSpacing(2)
-        self.title_label = QLabel(f"TabExplorer v{APP_VERSION}", titlebar)
+        self.title_label = QLabel(f"TabEx v{APP_VERSION}", titlebar)
         _theme.bind_style(self.title_label, "QLabel { color: @titlebar-fg; }")
         titlebar_layout.addWidget(self.title_label)
         self.titlebar_drag_space = QWidget(titlebar)

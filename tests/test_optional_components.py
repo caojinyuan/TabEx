@@ -56,9 +56,9 @@ class OptionalComponentPackagingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(sys, 'frozen', True, create=True), \
-                patch.object(sys, 'executable', str(Path(temporary) / 'app' / 'TabExplorer.exe')), \
+                patch.object(sys, 'executable', str(Path(temporary) / 'app' / 'TabEx.exe')), \
                 patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': ''}):
-            self.assertEqual(components._component_root(), Path(temporary) / 'app' / 'components')
+            self.assertEqual(components._component_root(), Path(temporary) / 'app' / 'TabEx_components')
             override = Path(temporary) / 'isolated'
             with patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': str(override)}):
                 self.assertEqual(components._component_root(), override)
@@ -69,7 +69,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
         wheel = _wheel('documents')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            executable = root / 'app' / 'TabExplorer.exe'
+            executable = root / 'app' / 'TabEx.exe'
             executable.parent.mkdir()
             with patch.object(sys, 'frozen', True, create=True), \
                     patch.object(sys, 'executable', str(executable)), \
@@ -79,7 +79,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                     patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
                 components.install_component('documents')
                 self.assertTrue(components.component_installed('documents'))
-                self.assertTrue((executable.parent / 'components' / 'documents' / 'component.json').is_file())
+                self.assertTrue((executable.parent / 'TabEx_components' / 'documents' / 'component.json').is_file())
                 self.assertFalse((root / 'local' / 'TabEx' / 'components' / 'documents').exists())
 
     def test_legacy_components_copy_once_and_uninstall_does_not_restore_them(self):
@@ -90,7 +90,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
             legacy = root / 'local' / 'TabEx' / 'components' / 'ocr'
             with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
                 archive.extractall(legacy)
-            executable = root / 'app' / 'TabExplorer.exe'
+            executable = root / 'app' / 'TabEx.exe'
             executable.parent.mkdir()
             with patch.object(sys, 'frozen', True, create=True), \
                     patch.object(sys, 'executable', str(executable)), \
@@ -100,7 +100,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                     patch.object(components, '_COMPONENT_ERRORS', {}), \
                     patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
                 components.activate_optional_component_paths()
-                installed = executable.parent / 'components' / 'ocr'
+                installed = executable.parent / 'TabEx_components' / 'ocr'
                 self.assertTrue(components.component_installed('ocr'))
                 self.assertTrue(legacy.is_dir())
                 self.assertTrue((installed / 'site-packages' / 'rapidocr' / 'models'
@@ -113,6 +113,57 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                 components.activate_optional_component_paths()
                 self.assertFalse(installed.exists())
 
+    def test_portable_component_takes_priority_and_removal_marker_prevents_resurrection(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / 'app'
+            portable = app / 'components'
+            shared = root / 'local' / 'TabEx' / 'components'
+            for directory in (portable / 'ocr', shared / 'ocr'):
+                with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
+                    archive.extractall(directory)
+            (portable / 'ocr' / 'source.txt').write_text('portable', encoding='utf-8')
+            (shared / 'ocr' / 'source.txt').write_text('shared', encoding='utf-8')
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(app / 'TabEx.exe')), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components._migrate_legacy_component('ocr')
+                current = app / 'TabEx_components' / 'ocr'
+                self.assertEqual((current / 'source.txt').read_text(encoding='utf-8'), 'portable')
+                self.assertTrue((portable / 'ocr').exists())
+
+            other = root / 'another'
+            (other / 'components').mkdir(parents=True)
+            (other / 'components' / '.ocr.remove').touch()
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(other / 'TabEx.exe')), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components._migrate_legacy_component('ocr')
+                (other / 'components' / '.ocr.remove').unlink()
+                components._migrate_legacy_component('ocr')
+                self.assertFalse((other / 'TabEx_components' / 'ocr').exists())
+                self.assertTrue((other / 'TabEx_components' / '.ocr.legacy-migrated').exists())
+
+    def test_portable_uninstall_tombstone_prevents_older_user_component_restoration(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / 'app'
+            portable = app / 'components'
+            portable.mkdir(parents=True)
+            (portable / '.ocr.legacy-migrated').touch()
+            with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
+                archive.extractall(root / 'local' / 'TabEx' / 'components' / 'ocr')
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(app / 'TabEx.exe')), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
+                components._migrate_legacy_component('ocr')
+                self.assertFalse((app / 'TabEx_components' / 'ocr').exists())
+                self.assertTrue((app / 'TabEx_components' / '.ocr.legacy-migrated').exists())
+
     def test_legacy_migration_failure_is_reported_and_can_retry(self):
         from tabexplorer import optional_components as components
 
@@ -121,7 +172,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
             legacy = root / 'local' / 'TabEx' / 'components' / 'documents'
             with zipfile.ZipFile(io.BytesIO(_component_archive('documents'))) as archive:
                 archive.extractall(legacy)
-            executable = root / 'app' / 'TabExplorer.exe'
+            executable = root / 'app' / 'TabEx.exe'
             executable.parent.mkdir()
             with patch.object(sys, 'frozen', True, create=True), \
                     patch.object(sys, 'executable', str(executable)), \
@@ -139,6 +190,35 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                 self.assertTrue(components.component_installed('documents'))
                 self.assertEqual(components.component_error('documents'), '')
 
+    def test_migration_retries_transient_windows_rename_lock(self):
+        from tabexplorer import optional_components as components
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legacy = root / 'app' / 'components' / 'documents'
+            with zipfile.ZipFile(io.BytesIO(_component_archive('documents'))) as archive:
+                archive.extractall(legacy)
+            locked = PermissionError('file in use')
+            locked.winerror = 5
+            rename = os.rename
+            attempts = []
+
+            def rename_once(source, destination):
+                attempts.append(source)
+                if len(attempts) == 1:
+                    raise locked
+                rename(source, destination)
+
+            with patch.object(sys, 'frozen', True, create=True), \
+                    patch.object(sys, 'executable', str(root / 'app' / 'TabEx.exe')), \
+                    patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}), \
+                    patch.object(components.os, 'rename', side_effect=rename_once), \
+                    patch.object(components.time, 'sleep'):
+                components._migrate_legacy_component('documents')
+                self.assertEqual(len(attempts), 2)
+                self.assertTrue(components.component_installed('documents'))
+                self.assertTrue(legacy.is_dir())
+
     def test_legacy_pending_removal_and_override_do_not_trigger_migration(self):
         from tabexplorer import optional_components as components
 
@@ -149,13 +229,13 @@ class OptionalComponentPackagingTests(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(_component_archive('ocr'))) as archive:
                 archive.extractall(legacy)
             (legacy_root / '.ocr.remove').touch()
-            executable = root / 'app' / 'TabExplorer.exe'
+            executable = root / 'app' / 'TabEx.exe'
             executable.parent.mkdir()
             with patch.object(sys, 'frozen', True, create=True), \
                     patch.object(sys, 'executable', str(executable)), \
                     patch.dict(os.environ, {'LOCALAPPDATA': str(root / 'local'), 'TABEX_COMPONENTS_DIR': ''}):
                 components.activate_optional_component_paths()
-                self.assertFalse((executable.parent / 'components' / 'ocr').exists())
+                self.assertFalse((executable.parent / 'TabEx_components' / 'ocr').exists())
                 (legacy_root / '.ocr.remove').unlink()
                 with patch.dict(os.environ, {'TABEX_COMPONENTS_DIR': str(root / 'override')}):
                     components.activate_optional_component_paths()
@@ -305,7 +385,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                 if 'PyInstaller' in command:
                     dist = Path(command[command.index('--distpath') + 1])
                     dist.mkdir()
-                    (dist / 'TabExplorer.exe').write_bytes(b'executable')
+                    (dist / 'TabEx.exe').write_bytes(b'executable')
 
             def build_components(_root, destination, run=None):
                 destination.mkdir()
@@ -332,7 +412,7 @@ class OptionalComponentPackagingTests(unittest.TestCase):
                 if 'PyInstaller' in command:
                     dist = Path(command[command.index('--distpath') + 1])
                     dist.mkdir()
-                    (dist / 'TabExplorer.exe').write_bytes(b'executable')
+                    (dist / 'TabEx.exe').write_bytes(b'executable')
 
             with patch.object(build_release, 'collect_msvc_runtime', return_value=[]), \
                     patch.object(build_release, 'build_optional_components') as build_components:

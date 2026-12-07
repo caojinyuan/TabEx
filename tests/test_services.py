@@ -205,7 +205,7 @@ class AsyncWorkflowTests(unittest.TestCase):
         from tabexplorer.paths import get_app_base_dir, get_app_config_path, get_app_data_path
         base = get_app_base_dir()
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, TABEX_DATA_DIR=directory):
-            self.assertEqual(get_app_config_path('config.json'), os.path.join(directory, 'config', 'config.json'))
+            self.assertEqual(get_app_config_path('config.json'), os.path.join(directory, 'TabEx_config', 'config.json'))
             self.assertEqual(get_app_data_path('chat_history.json'), os.path.join(directory, 'chat_history.json'))
             self.assertEqual(get_app_base_dir(), base)
 
@@ -228,12 +228,12 @@ class ConfigPathTests(unittest.TestCase):
                 original = self.root / name
                 original.write_bytes(b'\xef\xbb\xbf{"value": "unchanged"}\r\n')
                 target = Path(get_app_config_path(name))
-                self.assertEqual(target, self.root / 'config' / name)
+                self.assertEqual(target, self.root / 'TabEx_config' / name)
                 self.assertEqual(target.read_bytes(), b'\xef\xbb\xbf{"value": "unchanged"}\r\n')
                 self.assertFalse(original.exists())
                 self.assertEqual(get_app_config_path(name), str(target))
         self.assertEqual(get_app_data_path('chat_history.json'), str(self.root / 'chat_history.json'))
-        self.assertEqual(get_app_log_path('TabEx_debug_latest.log'), str(self.root / 'logs' / 'TabEx_debug_latest.log'))
+        self.assertEqual(get_app_log_path('TabEx_debug_latest.log'), str(self.root / 'TabEx_logs' / 'TabEx_debug_latest.log'))
         self.assertEqual(get_app_data_path('example'), str(self.root / 'example'))
 
     def test_existing_config_takes_priority_without_overwriting_either_file(self):
@@ -246,6 +246,34 @@ class ConfigPathTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), b'legacy')
             self.assertEqual((directory / name).read_bytes(), b'current')
 
+    def test_previous_config_directory_is_copied_without_overwriting_new_files(self):
+        from tabexplorer.paths import get_app_config_path
+        old = self.root / 'config'
+        old.mkdir()
+        (old / 'config.json').write_bytes(b'old settings')
+        (old / 'bookmarks.json').write_bytes(b'old bookmarks')
+        history = old / 'screenshot_history'
+        history.mkdir()
+        (history / 'capture.png').write_bytes(b'image')
+        new = Path(get_app_config_path())
+        (new / 'config.json').write_bytes(b'new settings')
+        self.assertEqual(Path(get_app_config_path('config.json')).read_bytes(), b'new settings')
+        self.assertEqual(Path(get_app_config_path('bookmarks.json')).read_bytes(), b'old bookmarks')
+        self.assertEqual((Path(get_app_config_path('screenshot_history')) / 'capture.png').read_bytes(), b'image')
+        self.assertEqual((old / 'bookmarks.json').read_bytes(), b'old bookmarks')
+        self.assertTrue((history / 'capture.png').exists())
+
+    def test_previous_config_copy_failure_preserves_legacy_data(self):
+        from tabexplorer import paths
+        old = self.root / 'config' / 'config.json'
+        old.parent.mkdir()
+        old.write_bytes(b'original')
+        with patch.object(paths.shutil, 'copy2', side_effect=PermissionError('locked')):
+            with self.assertRaises(PermissionError):
+                paths.get_app_config_path('config.json')
+        self.assertEqual(old.read_bytes(), b'original')
+        self.assertFalse((self.root / 'TabEx_config' / 'config.json').exists())
+
     def test_migration_failure_is_reported_and_preserves_original(self):
         from tabexplorer import paths
         original = self.root / 'config.json'
@@ -254,11 +282,11 @@ class ConfigPathTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 paths.get_app_config_path('config.json')
         self.assertEqual(original.read_bytes(), b'original')
-        self.assertFalse((self.root / 'config' / 'config.json').exists())
+        self.assertFalse((self.root / 'TabEx_config' / 'config.json').exists())
 
     def test_directory_creation_failure_is_reported(self):
         from tabexplorer.paths import get_app_config_path
-        (self.root / 'config').write_bytes(b'not a directory')
+        (self.root / 'TabEx_config').write_bytes(b'not a directory')
         with self.assertRaises(FileExistsError):
             get_app_config_path('config.json')
 
@@ -268,7 +296,7 @@ class ConfigPathTests(unittest.TestCase):
         environment.pop('TABEX_DATA_DIR')
         source = self.root / 'source'
         (source / 'tabexplorer').mkdir(parents=True)
-        executable = self.root / 'release' / 'TabExplorer.exe'
+        executable = self.root / 'release' / 'TabEx.exe'
         with patch.dict(os.environ, environment, clear=True), \
                 patch.object(paths, '__file__', str(source / 'tabexplorer' / 'paths.py')), \
                 patch.object(sys, 'executable', str(executable)), \
@@ -276,8 +304,8 @@ class ConfigPathTests(unittest.TestCase):
             for frozen, base in ((False, source), (True, executable.parent)):
                 with self.subTest(frozen=frozen), patch.object(sys, 'frozen', frozen, create=True):
                     self.assertEqual(paths.get_app_config_path('config.json'),
-                                     str(base / 'config' / 'config.json'))
-                    self.assertTrue((base / 'config').is_dir())
+                                     str(base / 'TabEx_config' / 'config.json'))
+                    self.assertTrue((base / 'TabEx_config').is_dir())
         self.assertFalse((self.root / 'bundle').exists())
 
     def test_default_consumers_read_and_write_in_config_directory(self):
@@ -299,16 +327,16 @@ class ConfigPathTests(unittest.TestCase):
         self.assertEqual(FrequentDirs().entries, frequent.entries)
         with patch.object(ChatPanel, '_setup_ui'), patch.object(ChatPanel, '_load_history'):
             panel = ChatPanel(host)
-            self.assertEqual(panel.workflow_file, str(self.root / 'config' / 'ai_workflows.json'))
+            self.assertEqual(panel.workflow_file, str(self.root / 'TabEx_config' / 'ai_workflows.json'))
             self.assertEqual(panel.history_file, str(self.root / 'chat_history.json'))
             self.assertTrue(panel.workflow_templates)
             panel.deleteLater()
         qt.processEvents()
-        self.assertEqual({path.name for path in (self.root / 'config').iterdir()}, set(self.names))
+        self.assertEqual({path.name for path in (self.root / 'TabEx_config').iterdir()}, set(self.names))
         for name in self.names:
             self.assertFalse((self.root / name).exists())
         host._app_started_at = time.time()
-        self.assertIn(str(self.root / 'config'), MainWindow.runtime_information(host))
+        self.assertIn(str(self.root / 'TabEx_config'), MainWindow.runtime_information(host))
 
     def test_startup_language_reads_migrated_configuration(self):
         (self.root / 'config.json').write_text('{"language": "en"}', encoding='utf-8')
@@ -317,7 +345,7 @@ class ConfigPathTests(unittest.TestCase):
             cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'en')
-        self.assertTrue((self.root / 'config' / 'config.json').is_file())
+        self.assertTrue((self.root / 'TabEx_config' / 'config.json').is_file())
         self.assertFalse((self.root / 'config.json').exists())
 
 
@@ -504,7 +532,7 @@ class BuildPipelineTests(unittest.TestCase):
         for failure in ('build', 'validation', 'replace'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                executable = root / 'TabExplorer.exe'
+                executable = root / 'TabEx.exe'
                 executable.write_bytes(b'old working executable')
                 (root / 'tools').mkdir()
                 for tool in ('es.exe', 'rg.exe'):
@@ -516,7 +544,7 @@ class BuildPipelineTests(unittest.TestCase):
                             raise subprocess.CalledProcessError(1, command)
                         destination = Path(command[command.index('--distpath') + 1])
                         destination.mkdir()
-                        (destination / 'TabExplorer.exe').write_bytes(b'candidate')
+                        (destination / 'TabEx.exe').write_bytes(b'candidate')
 
                 verify = Mock(return_value={'ok': True, 'frozen': True, 'ocr': {'ok': True}})
                 if failure == 'validation':
@@ -536,7 +564,7 @@ class BuildPipelineTests(unittest.TestCase):
         from tools.build_release import build
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            executable = root / 'TabExplorer.exe'
+            executable = root / 'TabEx.exe'
             executable.write_bytes(b'old')
             (root / 'tools').mkdir()
             for tool in ('es.exe', 'rg.exe'):
@@ -548,7 +576,7 @@ class BuildPipelineTests(unittest.TestCase):
                 if 'PyInstaller' in command:
                     destination = Path(command[command.index('--distpath') + 1])
                     destination.mkdir()
-                    (destination / 'TabExplorer.exe').write_bytes(b'new')
+                    (destination / 'TabEx.exe').write_bytes(b'new')
 
             def verify(*arguments, **keywords):
                 self.assertEqual(executable.read_bytes(), b'old')
@@ -589,7 +617,7 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertEqual(executable.read_bytes(), b'new')
 
     def test_default_build_places_exe_and_internal_in_output_and_makes_zip(self):
-        """默认把 EXE 和 _internal 直接放进输出目录并生成 zip；只替换这两项，不碰用户数据和其他文件。"""
+        """默认把 EXE 和 TabEx_internal 直接放进输出目录并生成 zip；只替换这两项，不碰用户数据和其他文件。"""
         import zipfile
         from tools.build_release import build, promote_files
         with tempfile.TemporaryDirectory() as directory:
@@ -598,30 +626,33 @@ class BuildPipelineTests(unittest.TestCase):
             for tool in ('es.exe', 'rg.exe'):
                 (root / 'tools' / tool).write_bytes(b'tool')
             output = root
-            (root / 'config').mkdir()
-            (root / 'config' / 'config.json').write_text('mine', encoding='utf-8')
+            (root / 'TabEx_config').mkdir()
+            (root / 'TabEx_config' / 'config.json').write_text('mine', encoding='utf-8')
             (root / 'TabEx.py').write_text('source', encoding='utf-8')
             (root / 'tabexplorer').mkdir()
             (root / 'tabexplorer' / 'app.py').write_text('package', encoding='utf-8')
-            (root / 'TabExplorer.exe').write_bytes(b'old')
+            (root / 'TabEx.exe').write_bytes(b'old')
+            (root / 'TabEx_internal').mkdir()
+            (root / 'TabEx_internal' / 'old.dll').write_bytes(b'old library')
+            (root / 'TabExplorer.exe').write_bytes(b'previous product')
             (root / '_internal').mkdir()
-            (root / '_internal' / 'old.dll').write_bytes(b'old library')
+            (root / '_internal' / 'previous.dll').write_bytes(b'previous library')
             commands = []
 
             def run(command, **keywords):
                 commands.append(command)
                 if 'PyInstaller' in command:
-                    destination = Path(command[command.index('--distpath') + 1]) / 'TabExplorer'
-                    (destination / '_internal').mkdir(parents=True)
-                    (destination / 'TabExplorer.exe').write_bytes(b'new')
-                    (destination / '_internal' / 'library.dll').write_bytes(b'library')
+                    destination = Path(command[command.index('--distpath') + 1]) / 'TabEx'
+                    (destination / 'TabEx_internal').mkdir(parents=True)
+                    (destination / 'TabEx.exe').write_bytes(b'new')
+                    (destination / 'TabEx_internal' / 'library.dll').write_bytes(b'library')
 
             checked = []
 
             def verify(command, *arguments, **keywords):
                 checked.append(command)
-                self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'old')
-                self.assertFalse((root / 'TabExplorer.zip').exists())
+                self.assertEqual((root / 'TabEx.exe').read_bytes(), b'old')
+                self.assertFalse((root / 'TabEx.zip').exists())
                 return {'ok': True, 'frozen': True, 'ocr': {'ok': True}}
 
             with patch('tools.build_release.collect_msvc_runtime', return_value=[]):
@@ -629,24 +660,27 @@ class BuildPipelineTests(unittest.TestCase):
                                        include_components=False), output)
             self.assertIn('--onedir', commands[1])
             self.assertNotIn('--onefile', commands[1])
-            self.assertTrue(checked[0][0].endswith(r'TabExplorer\TabExplorer.exe'))
-            self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'new')
-            self.assertEqual((root / '_internal' / 'library.dll').read_bytes(), b'library')
-            self.assertFalse((root / '_internal' / 'old.dll').exists())
-            self.assertEqual((root / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+            self.assertEqual(commands[1][commands[1].index('--contents-directory') + 1], 'TabEx_internal')
+            self.assertTrue(checked[0][0].endswith(r'TabEx\TabEx.exe'))
+            self.assertEqual((root / 'TabEx.exe').read_bytes(), b'new')
+            self.assertEqual((root / 'TabEx_internal' / 'library.dll').read_bytes(), b'library')
+            self.assertFalse((root / 'TabEx_internal' / 'old.dll').exists())
+            self.assertEqual((root / 'TabEx_config' / 'config.json').read_text(encoding='utf-8'), 'mine')
             self.assertEqual((root / 'TabEx.py').read_text(encoding='utf-8'), 'source')
+            self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'previous product')
+            self.assertEqual((root / '_internal' / 'previous.dll').read_bytes(), b'previous library')
             self.assertEqual((root / 'tabexplorer' / 'app.py').read_text(encoding='utf-8'), 'package')
             self.assertEqual([path.name for path in root.glob('.tabex-build-*')], [])
-            with zipfile.ZipFile(root / 'TabExplorer.zip') as package:
+            with zipfile.ZipFile(root / 'TabEx.zip') as package:
                 self.assertEqual(sorted(package.namelist()),
-                                 ['TabExplorer/TabExplorer.exe', 'TabExplorer/_internal/',
-                                  'TabExplorer/_internal/library.dll'])
-                self.assertEqual(package.read('TabExplorer/TabExplorer.exe'), b'new')
+                                 ['TabEx/TabEx.exe', 'TabEx/TabEx_internal/',
+                                  'TabEx/TabEx_internal/library.dll'])
+                self.assertEqual(package.read('TabEx/TabEx.exe'), b'new')
 
             candidate = root / 'candidate'
-            (candidate / '_internal').mkdir(parents=True)
-            (candidate / 'TabExplorer.exe').write_bytes(b'broken')
-            (candidate / '_internal' / 'broken.dll').write_bytes(b'broken')
+            (candidate / 'TabEx_internal').mkdir(parents=True)
+            (candidate / 'TabEx.exe').write_bytes(b'broken')
+            (candidate / 'TabEx_internal' / 'broken.dll').write_bytes(b'broken')
             replace = os.replace
             installs = []
 
@@ -661,10 +695,10 @@ class BuildPipelineTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     promote_files(candidate, root, root / 'backup')
             self.assertEqual(len(installs), 2)
-            self.assertEqual((root / 'TabExplorer.exe').read_bytes(), b'new')
-            self.assertEqual((root / '_internal' / 'library.dll').read_bytes(), b'library')
-            self.assertFalse((root / '_internal' / 'broken.dll').exists())
-            self.assertEqual((root / 'config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+            self.assertEqual((root / 'TabEx.exe').read_bytes(), b'new')
+            self.assertEqual((root / 'TabEx_internal' / 'library.dll').read_bytes(), b'library')
+            self.assertFalse((root / 'TabEx_internal' / 'broken.dll').exists())
+            self.assertEqual((root / 'TabEx_config' / 'config.json').read_text(encoding='utf-8'), 'mine')
 
     def test_cleanup_failure_warns_without_hiding_build_result(self):
         import contextlib
@@ -681,7 +715,7 @@ class BuildPipelineTests(unittest.TestCase):
                 if 'PyInstaller' in command:
                     destination = Path(command[command.index('--distpath') + 1])
                     destination.mkdir()
-                    (destination / 'TabExplorer.exe').write_bytes(b'new')
+                    (destination / 'TabEx.exe').write_bytes(b'new')
 
             remove = shutil.rmtree
 
@@ -722,24 +756,24 @@ class BuildPipelineTests(unittest.TestCase):
             output = root / 'output'
             candidate = root / 'candidate'
             for directory, content in ((output, b'old'), (candidate, b'new')):
-                (directory / '_internal').mkdir(parents=True)
-                (directory / '_internal' / 'lib.dll').write_bytes(content)
-                (directory / 'TabExplorer.exe').write_bytes(content)
-                (directory / 'TabExplorer.zip').write_bytes(content)
+                (directory / 'TabEx_internal').mkdir(parents=True)
+                (directory / 'TabEx_internal' / 'lib.dll').write_bytes(content)
+                (directory / 'TabEx.exe').write_bytes(content)
+                (directory / 'TabEx.zip').write_bytes(content)
 
             replace = os.replace
 
             def fail_archive(source, destination):
-                if Path(source) == candidate / 'TabExplorer.zip':
+                if Path(source) == candidate / 'TabEx.zip':
                     raise PermissionError('archive in use')
                 return replace(source, destination)
 
             with patch('os.replace', side_effect=fail_archive):
                 with self.assertRaisesRegex(PermissionError, 'archive in use'):
                     promote_files(candidate, output, root / 'backup')
-            self.assertEqual((output / 'TabExplorer.exe').read_bytes(), b'old')
-            self.assertEqual((output / '_internal' / 'lib.dll').read_bytes(), b'old')
-            self.assertEqual((output / 'TabExplorer.zip').read_bytes(), b'old')
+            self.assertEqual((output / 'TabEx.exe').read_bytes(), b'old')
+            self.assertEqual((output / 'TabEx_internal' / 'lib.dll').read_bytes(), b'old')
+            self.assertEqual((output / 'TabEx.zip').read_bytes(), b'old')
 
     def test_build_reports_clear_success_and_failure(self):
         """构建结束时输出醒目的成功/失败横幅。"""
@@ -762,7 +796,7 @@ class BuildPipelineTests(unittest.TestCase):
             with contextlib.redirect_stdout(buffer):
                 self.assertEqual(build_release.main(), 0)
             self.assertIn('BUILD SUCCEEDED', buffer.getvalue())
-            self.assertIn('TabExplorer.zip', buffer.getvalue())
+            self.assertIn('TabEx.zip', buffer.getvalue())
 
     def test_core_build_does_not_require_optional_ocr(self):
         from tools.build_release import build
@@ -772,14 +806,14 @@ class BuildPipelineTests(unittest.TestCase):
             for name in ('es.exe', 'rg.exe'):
                 (root / 'tools' / name).touch()
             (root / 'TabEx.py').write_text('APP_VERSION = "test"\n', encoding='utf-8')
-            executable = root / 'TabExplorer.exe'
+            executable = root / 'TabEx.exe'
             executable.write_bytes(b'old')
 
             def run(command, **keywords):
                 if 'PyInstaller' in command:
                     destination = Path(command[command.index('--distpath') + 1])
                     destination.mkdir()
-                    (destination / 'TabExplorer.exe').write_bytes(b'candidate')
+                    (destination / 'TabEx.exe').write_bytes(b'candidate')
 
             result = {'ok': True, 'frozen': True, 'ocr': {'ok': False}}
             with patch('tools.build_release.collect_msvc_runtime', return_value=[]):

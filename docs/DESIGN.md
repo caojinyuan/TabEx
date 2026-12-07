@@ -31,7 +31,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 | 构建与验证 | [build_release.py](../tools/build_release.py)、[validate_runtime.py](../tools/validate_runtime.py) | 隔离个人数据；回归与原生验证通过后才替换构建输出 |
 
 数据目录与资源目录分离：源码运行默认使用项目目录，打包运行默认使用 EXE 所在目录。
-`config/` 保存配置，`logs/` 保存日志；`TABEX_DATA_DIR` 可用于隔离运行数据。
+`TabEx_config/` 保存配置，`TabEx_logs/` 保存日志；`TABEX_DATA_DIR` 可用于隔离运行数据。
 内置工具放在 `tools/`，依赖清单放在 `requirements/`，打包资源不作为持久化数据目录。
 
 ### 数据保护与导航设计
@@ -48,7 +48,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 📥 下载
 
-**最新版本**: 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 页面下载 `TabExplorer.zip`，解压后运行 `TabExplorer\TabExplorer.exe`
+**发布版**: 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载。新构建的包为 `TabEx.zip`，已发布的 v4.37 等旧版本仍使用 `TabExplorer.zip` 或 `TabExplorer.exe`。
 
 下载即用，无需安装 Python 环境！
 
@@ -65,6 +65,11 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 <a id="changes"></a>
 
 ## 🆕 最近更新
+
+### v4.38 (2026-12-07)
+- **统一命名**：程序和发布包改为 `TabEx.exe`、`TabEx.zip`，运行目录使用 `TabEx_internal`、`TabEx_config`、`TabEx_logs` 和 `TabEx_components`。
+- **兼容升级**：保留旧程序文件，兼容旧配置、截图历史、组件和开机启动；大型组件迁移遇到临时目录锁时有限重试。
+- **验证**：版本号更新前完整测试 636 项通过，隔离打包版验证了旧组件迁移及 OCR 识别；更新版本号后尚未重新打包。
 
 ### v4.37 (2026-12-07)
 - **按需组件**：打包版直接从 PyPI 下载并校验锁定的 OCR 和文档预览依赖，无需 Python 或额外发布组件附件。
@@ -244,32 +249,32 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 ## 🛠️ 运行环境
 
 **从可执行文件运行**（推荐）：
-1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载 `TabExplorer.zip`（旧版本为单文件 `TabExplorer.exe`）
-2. 解压后双击 `TabExplorer\TabExplorer.exe`；整个 `TabExplorer` 文件夹要放在一起
-3. 程序会在 `TabExplorer.exe` 同目录的 `config/` 中读写配置文件（源码运行时位于项目根目录的 `config/`）：
-  - `config/config.json`：应用设置、固定标签、标题栏快捷方式、会话缓存、常用搜索；AI API 密钥以 Windows DPAPI 加密保存为 `api_key_protected`，只有当前 Windows 用户能解密
-  - `config/bookmarks.json`：书签数据
-  - `config/frequent_dirs.json`：常用目录的访问次数与最近访问时间
-  - `config/ai_workflows.json`：AI 快捷工作流模板
+1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载发布包（新构建为 `TabEx.zip`，旧版为 `TabExplorer.zip` 或 `TabExplorer.exe`）
+2. 解压后，新构建双击 `TabEx\TabEx.exe`，旧版使用其原有名称；整个程序文件夹要放在一起
+3. 程序会在 `TabEx.exe` 同目录的 `TabEx_config/` 中读写配置文件（源码运行时位于项目根目录的 `TabEx_config/`）：
+  - `TabEx_config/config.json`：应用设置、固定标签、标题栏快捷方式、会话缓存、常用搜索；AI API 密钥以 Windows DPAPI 加密保存为 `api_key_protected`，只有当前 Windows 用户能解密
+  - `TabEx_config/bookmarks.json`：书签数据
+  - `TabEx_config/frequent_dirs.json`：常用目录的访问次数与最近访问时间
+  - `TabEx_config/ai_workflows.json`：AI 快捷工作流模板
   - 数据文件无法解析或根结构错误时，原文件在原目录保留为 `文件名.broken-日期-时间-唯一后缀`，可手动修复后改回原名；读取受阻或备份失败时不写回默认内容，须修复文件或权限后重启
-4. 日志统一保存在程序同目录的 `logs/` 中：
-  - `logs/TabEx_debug_latest.log`：最新调试日志
-  - `logs/diagnostics/`：按会话保存的崩溃调用栈、事件、状态和资源趋势
+4. 日志统一保存在程序同目录的 `TabEx_logs/` 中：
+  - `TabEx_logs/TabEx_debug_latest.log`：最新调试日志
+  - `TabEx_logs/diagnostics/`：按会话保存的崩溃调用栈、事件、状态和资源趋势
 5. `chat_history.json`（AI 聊天历史）的位置不变，仍保存在程序同目录。
 
-升级时请先退出旧程序。读取配置时，若 `config/` 中缺少对应文件，会自动迁入根目录的旧文件，内容不变；若新旧位置同时存在，则使用 `config/` 中的版本，不覆盖或删除根目录旧文件。设置 `TABEX_DATA_DIR` 时，配置目录为该数据目录下的 `config/`，不会读取或迁移程序目录的个人配置。旧版 EXE 仍使用旧路径，需重新打包后才支持此布局。
+升级时请先退出旧程序。读取配置时优先使用 `TabEx_config/`；对应文件或截图历史缺失时从旧 `config/` 复制并保留原件，再兼容迁入根目录旧文件。旧 `logs/` 的诊断会话会迁移，旧调试日志会复制。设置 `TABEX_DATA_DIR` 时，只在该数据目录内迁移，不读取或迁移程序目录的个人配置。旧版 EXE 仍使用旧路径，需重新打包后才支持此布局。
 
 **从源码运行**（Windows x64，无需预装 Python）：
 1. 双击 `0_install_requirements.bat`：首次运行会下载固定版本 Python 3.13.13 x64，校验 SHA-512 后将完整运行时放到项目 `.venv/python-3.13.13/`，并安装依赖，不影响系统 Python，无需管理员权限
 2. 双击 `1_run_TabEx.bat` 启动程序（仅使用项目本地 Python，不回退到系统 Python 或旧 `.venv/Scripts`）
-3. 若使用 AI 功能，确保 `requests` 已安装并在 `config/config.json` 或设置界面中填写 AI 服务配置
+3. 若使用 AI 功能，确保 `requests` 已安装并在 `TabEx_config/config.json` 或设置界面中填写 AI 服务配置
 4. VS Code 中选择 F5 配置 **TabEx (project Python 3.13.13)**。仓库的 [launch.json](../.vscode/launch.json) 明确指定项目解释器，并使用 `-E -s -X utf8` 隔离 Python 环境变量、用户包和文本编码；不会回退到旧解释器。首次缺少运行时或依赖时先执行安装脚本。正在运行的旧调试进程需要手动停止后重新启动。
 
 通过“工具 → 关于 TabEx”可核对实际版本、源码/EXE 模式、启动时间、Python 版本、可执行文件路径、配置目录和实际日志目录；信息可选择复制，不会自动上传。
 
 运行、安装和构建统一由 [tools/project_python.ps1](../tools/project_python.ps1) 管理解释器。它使用官方 Python NuGet 完整运行时（包含 pip，不是嵌入式精简包），依赖安装在本地运行时内，并隔离系统 Python 的环境变量、用户包和 pip 配置。首次需要访问 `api.nuget.org` 和 Python 包索引；下载的 Python 包缓存于 `.venv/cache/`，再次使用无需重复下载。`.venv/` 已被 Git 忽略，每个开发者从同一固定版本初始化。这里只用 `.venv` 收纳完整 Python，不创建额外虚拟环境，也无需激活。VS Code 调试请选择 `.venv/python-3.13.13/python.exe`。若检测到旧 `.venv/pyvenv.cfg`，脚本会先将旧环境整体备份到 `.venv-legacy-<唯一标识>/`，避免旧配置干扰新解释器；备份不会删除，且已被 Git 忽略。旧 `.python` 不会被删除，也不会被使用。
 
-默认安装的 [requirements.txt](../requirements/requirements.txt) 仅含核心运行依赖。OCR 与 PDF / Office 预览分别使用 [requirements-ocr.txt](../requirements/requirements-ocr.txt) 和 [requirements-preview.txt](../requirements/requirements-preview.txt)，从「设置 → 工具集成」启用后按需安装。正式打包保留功能代码，只包含核心运行依赖。打包版从 PyPI 下载 [optional_wheels.py](../tabexplorer/optional_wheels.py) 中锁定的 Windows x64 CPython 3.13 wheel，并逐个校验文件大小和 SHA-256；OCR 模型随 wheel 安装。依赖隔离安装在 EXE 同级的 `components` 目录，重启生效，不要求额外安装 Python 或发布 GitHub 组件附件。首次启动时，旧用户目录已有组件会复制到新位置，保留原件以免影响其他版本；卸载不会再次迁移。指定 `TABEX_COMPONENTS_DIR` 时使用指定目录且不迁移旧组件。EXE 所在目录必须可写。
+默认安装的 [requirements.txt](../requirements/requirements.txt) 仅含核心运行依赖。OCR 与 PDF / Office 预览分别使用 [requirements-ocr.txt](../requirements/requirements-ocr.txt) 和 [requirements-preview.txt](../requirements/requirements-preview.txt)，从「设置 → 工具集成」启用后按需安装。正式打包保留功能代码，只包含核心运行依赖。打包版从 PyPI 下载 [optional_wheels.py](../tabexplorer/optional_wheels.py) 中锁定的 Windows x64 CPython 3.13 wheel，并逐个校验文件大小和 SHA-256；OCR 模型随 wheel 安装。依赖隔离安装在 EXE 同级的 `TabEx_components` 目录，重启生效，不要求额外安装 Python 或发布 GitHub 组件附件。首次启动时优先复制同级旧 `components` 中的组件，其次复制旧用户目录中的组件，保留原件；卸载标记会阻止再次迁移。指定 `TABEX_COMPONENTS_DIR` 时使用指定目录且不迁移旧组件。EXE 所在目录必须可写。
 
 升级可选依赖时，须用目标解释器分别解析两个 requirements 的完整 wheel 依赖树（包含传递依赖），核对每个 wheel 的 PyPI 文件名、URL、大小及 SHA-256 后更新锁文件，再运行安装及原生功能验证。安装器只部署 wheel 的包文件及 `purelib`/`platlib` 内容，不执行 wheel 的 `.pth`、脚本或安装钩子。
 
@@ -283,7 +288,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 默认快捷键表见[项目首页](../README.md#shortcuts)。
 
-在 `设置 → 手势与快捷键` 中可为每个命令改键：点击按键框后直接按下新组合，`×` 清空按键即停用，“恢复默认按键”一键还原。按键须包含 `Ctrl` 或 `Alt`（`F1`–`F24` 可单独使用）；保存时拒绝重复分配、占用 Explorer 文件操作键（如 `Ctrl+C/V/X/A/Z/Y`、`F2`、`Alt+Enter`）以及与 `Ctrl+1…9` 冲突的组合。`Ctrl+1…9` 只能整体启用或关闭。绑定保存在 `config/config.json` 的 `hotkey_bindings`，标题栏按钮提示和相关轻提示会显示当前按键。
+在 `设置 → 手势与快捷键` 中可为每个命令改键：点击按键框后直接按下新组合，`×` 清空按键即停用，“恢复默认按键”一键还原。按键须包含 `Ctrl` 或 `Alt`（`F1`–`F24` 可单独使用）；保存时拒绝重复分配、占用 Explorer 文件操作键（如 `Ctrl+C/V/X/A/Z/Y`、`F2`、`Alt+Enter`）以及与 `Ctrl+1…9` 冲突的组合。`Ctrl+1…9` 只能整体启用或关闭。绑定保存在 `TabEx_config/config.json` 的 `hotkey_bindings`，标题栏按钮提示和相关轻提示会显示当前按键。
 
 快捷键由独立线程上的低级键盘钩子在按下时触发，不再每 60 ms 轮询按键状态；不拦截按键，只在本程序窗口位于前台时响应，按住不放不会重复触发。组合键按修饰键精确匹配：多按或少按 `Ctrl`、`Shift`、`Alt` 都不会触发，因此 Alt 组合键不再被 `Ctrl+Alt`（AltGr）触发，`F3`/`F4`/`F5` 带其他修饰键时留给 Explorer。`Ctrl+Shift+数字` 仍是 Explorer 的视图切换。钩子安装失败时自动退回原轮询方式。
 
@@ -347,8 +352,8 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 记录保存在 `frequent_dirs.json`，最多 500 条，访问总数过多时整体衰减，让近期常用目录靠前；快捷键可在设置中改键或停用
 
 ### Everything 搜索（推荐）
-1. 只需安装并启动 [Everything](https://www.voidtools.com/) 并等待索引完成；命令行工具 `es.exe` 已内置在工程的 `tools/` 目录并会被打包进 `TabExplorer.exe`，无需单独下载或在设置中指定路径
-2. 在 TabExplorer 中按 `Ctrl+F` 打开搜索，勾选"使用 Everything"即可享受毫秒级搜索；Everything 不支持搜索文件内容（只搜索文件名），启用后“搜索文件内容”不可用，需搜内容请取消勾选，结果中的文件夹显示为 📁 和“文件夹”类型
+1. 只需安装并启动 [Everything](https://www.voidtools.com/) 并等待索引完成；命令行工具 `es.exe` 已内置在工程的 `tools/` 目录并会被打包进 `TabEx.exe`，无需单独下载或在设置中指定路径
+2. 在 TabEx 中按 `Ctrl+F` 打开搜索，勾选"使用 Everything"即可享受毫秒级搜索；Everything 不支持搜索文件内容（只搜索文件名），启用后“搜索文件内容”不可用，需搜内容请取消勾选，结果中的文件夹显示为 📁 和“文件夹”类型
 
 ### 流式内容搜索与匹配预览
 - 取消勾选 Everything 并勾选“搜索文件内容”。只搜内容时，直接消费 ripgrep 结果，不重复遍历目录；同时勾选文件名时合并两种结果，同一文件只显示一次。
@@ -362,7 +367,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 配置窗口自动在后台检测每个程序，显示“已就绪”“未安装或未找到”“路径失效”以及解析后的实际路径；修改路径后可重新检测。未找到的工具在完成检测后会显示不可用原因，安装或修复路径后请再次检测。
 - “打开官方下载页”只打开 WinMerge / VS Code 官方网页，不下载或安装软件。“预览启动参数”显示独立参数列表和工作目录，不执行程序；缺少单选、双选、分屏或匹配行上下文时明确解释原因。
 - **尚未安装 WinMerge**：从 [WinMerge 官方下载页](https://winmerge.org/downloads/) 获取 x64 安装包；没有管理员权限可选 Per-user Installer，或下载 ZIP 便携版并解压。打开配置窗口，分别选中两个 WinMerge 预设，通过“程序”右侧的文件夹按钮选择安装或解压目录中的 `WinMergeU.exe`，其余参数保持默认，确认保存。不安装 WinMerge 也可以继续使用 TabEx 自带的“目录差异比较”。
-- **找不到配置入口**：按 `Ctrl+Shift+P` 搜索“配置外部工具”，或进入“设置 → 工具集成”。旧进程不会自动加载新代码；退出旧进程后使用 [1_run_TabEx.bat](../1_run_TabEx.bat) 启动新版源码。旧 `TabExplorer.exe` 必须经 [2_build_exe.bat](../2_build_exe.bat) 重新构建才包含新入口。
+- **找不到配置入口**：按 `Ctrl+Shift+P` 搜索“配置外部工具”，或进入“设置 → 工具集成”。旧进程不会自动加载新代码；退出旧进程后使用 [1_run_TabEx.bat](../1_run_TabEx.bat) 启动新版源码。旧 `TabEx.exe` 必须经 [2_build_exe.bat](../2_build_exe.bat) 重新构建才包含新入口。
 - 每行填写一个参数，**路径无需加引号**；多个选中项各自成为一个参数，空格、中文和 `&` 不会被当作命令分隔符。程序必须是 EXE；脚本通过对应解释器及独立参数调用。工作目录默认 `{cwd}`。
 
 | 占位符 | 含义 |
@@ -413,7 +418,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 
 ### 文件预览
 - 图片首次按视口等比缩小，窗口改变时重新适配；双击或工具按钮切换实际像素。较大图片初次解码仍限长边 3000 像素，仅选择 100% 时后台加载原始尺寸，沿用像素上限。
-- 文件列表选中项目后按空格，通过独立的 TabExplorer 进程打开只读预览；Esc 或空格关闭，输入框和控件中的空格不关闭窗口。预览使用当前主题。
+- 文件列表选中项目后按空格，通过独立的 TabEx 进程打开只读预览；Esc 或空格关闭，输入框和控件中的空格不关闭窗口。预览使用当前主题。
 - 按文件类型选择只读视图，不加载 QuickLook 插件。代码可高亮、显示行号和切换换行；Markdown 只加载文档目录内的本地图片。保留常见图片、文件夹和 ZIP/JAR/APK/WHL、TAR 列表预览。
 - BIN/ROM/EEPROM 等二进制镜像每页按需定位并读取 4096 字节，以 16 字节一行显示偏移、HEX、ASCII。支持本页搜索和十六进制偏移跳转，不为稀疏地址分配整块内存。
 - Motorola S-record（S19/S28/S37/SREC/MOT 等）及 Intel HEX（HEX/IHEX/IHX）按记录显示源行、地址或参数、数据和校验结果；解析 Intel 扩展地址记录。最多取前 256 KiB、1000 行，标记坏行并继续；仅统计预览范围，不重建或写入固件。
@@ -466,7 +471,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 
 ### 界面语言与开机启动
 - **界面语言**：在设置窗口底部“语言 / Language”中选择中文或 English，保存在 `config.json` 的 `language`（`zh` / `en`）。保存后新打开的菜单、对话框和提示立即使用新语言，部分已显示的界面需重启后切换。所有经 `tr()` 显示的界面文字都有英文，回归测试会拦下缺少英文或占位符不一致的文字
-- **开机启动**：在 `设置 → 常规 → 开机启动设置` 勾选后，在当前用户的启动文件夹（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`）创建指向 `TabExplorer.exe` 的 `TabExplorer.lnk`，取消勾选即删除。源码运行时需在程序目录或其上级目录存在 `TabExplorer.exe`，否则提示失败。EXE 移动位置后，若快捷方式指向的旧程序已不存在，启动约 5 秒后自动改为当前位置；旧程序仍存在时不自动改动，设置窗口会提示当前指向，保持勾选并点“确定”即改为当前程序
+- **开机启动**：在 `设置 → 常规 → 开机启动设置` 勾选后，在当前用户的启动文件夹（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`）创建指向 `TabEx.exe` 的 `TabEx.lnk`；兼容已有 `TabExplorer.lnk`，取消勾选时删除两种快捷方式。源码运行时优先查找 `TabEx.exe`，也兼容旧版 `TabExplorer.exe`。EXE 移动位置后，若快捷方式指向的旧程序已不存在，启动约 5 秒后自动改为当前位置；旧程序仍存在时不自动改动，设置窗口会提示当前指向，保持勾选并点“确定”即改为当前程序
 
 ### 网络位置断线提示
 - 打开 UNC 路径或映射网络盘失败、超过 20 秒无响应，或在已断开的共享中打开子文件夹失败时，标签顶部显示提示条：路径、系统给出的原因（如“找不到网络路径”“用户名或密码不正确”）和处理建议；提示条保留到导航成功或手动关闭，不再是一闪而过的通知
@@ -508,7 +513,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 支持将目录直接拖入 AI 面板：自动生成目录结构预览；若输入框为空会自动发起目录结构分析
 - 拖拽文件到 AI 面板时，若输入框为空会自动发起文件分析；若输入框已有内容则仅展示内容，避免打断手动提问
 - AI 面板提供快捷工作流按钮：`目录巡检`、`代码审阅`、`变更说明`，点击后会自动注入预设提示词并启动多步分析
-- 快捷工作流模板存放在独立文件 `config/ai_workflows.json`（不占用 `config/config.json`），可按需自定义模板内容
+- 快捷工作流模板存放在独立文件 `TabEx_config/ai_workflows.json`（不占用 `TabEx_config/config.json`），可按需自定义模板内容
 
 ### 检查更新
 - 手动检查：工具菜单 `检查更新...`，或设置窗口底部的“立即检查”；会明确提示“已是最新版本”、新版本或失败原因，点击“查看更新”在浏览器打开发布页。只提示，不下载、不安装
@@ -552,7 +557,7 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 快照里的本地目录已移动或暂不可访问时保留标签，显示重试提示；可以直接在地址栏改去有效目录。
 - 启动恢复或打开已保存的工作区时，先恢复标签顺序、分组和选中项，只为每个可见面板加载当前目录。后台标签在首次切换到它时才创建资源管理器视图、查询 Git 状态并开始目录监视；未访问的标签仍会随会话保存。TortoiseGit 图标覆盖保持启用，无需更改系统设置。
 - 可在设置中启用/禁用（默认开启）
-- 打包版与源码版都会将会话缓存持久化到各自程序目录下的 `config/config.json`
+- 打包版与源码版都会将会话缓存持久化到各自程序目录下的 `TabEx_config/config.json`
 
 ### 书签管理
 - 支持文件夹层级组织
@@ -605,14 +610,14 @@ AI 的 `PATCH_FILE` 和 `WRITE_FILE` 在写入前展示差异；预览后发现�
 - 每 10 秒保存一次状态快照，包括内存、线程数、保留中的 Qt 线程类别、标签数量、搜索窗口数量和最近 50 个文件任务的计数与进度。未处理 Python 异常仅保留类型及调用位置，不记录异常消息、局部变量或源码行。
 - 资源趋势：启动后及每 10 分钟向 `resources.jsonl` 追加一条资源计数（内存、线程数及按名称分组的线程、标签与休眠标签、运行中的后台线程和文件任务、搜索窗口及通知数量），不含路径。与异常事件分开轮转，长时间运行不会挤掉崩溃记录。该记录取代旧版需要在设置中开启的资源快照日志。
 - 启动前保留上一份调试日志中指定诊断类别的片段；每次启动使用独立会话目录，避免覆盖上次错误。正常退出记录 `closed`，捕获异常记录 `error`，Qt 致命错误记录 `fatal`；仅有 `running` 且无结束时间不等于确认崩溃，也可能是强制退出或另一个仍运行的实例。
-- 日志默认保存在程序目录的 `logs/`，诊断会话位于其中的 `diagnostics/`；不可写时依次回退到 `%LOCALAPPDATA%\TabEx\logs`、`%TEMP%\TabEx\logs`，调试日志与诊断记录始终使用同一选定目录。“关于 TabEx”可查看实际位置。所有位置均不可写则报告错误并继续启动，诊断导出不可用。
+- 日志默认保存在程序目录的 `TabEx_logs/`，诊断会话位于其中的 `diagnostics/`；不可写时依次回退到 `%LOCALAPPDATA%\TabEx\logs`、`%TEMP%\TabEx\logs`，调试日志与诊断记录始终使用同一选定目录。“关于 TabEx”可查看实际位置。所有位置均不可写则报告错误并继续启动，诊断导出不可用。
 - 旧版 `%LOCALAPPDATA%\TabEx\diagnostics`、`%TEMP%\TabEx\diagnostics` 和备用日志目录中的非活跃会话会迁入当前诊断目录；跨盘迁移先完整复制再删除原会话，不覆盖同名目标或移动仍活跃的会话。迁移失败保留原文件并记录错误。启动时清理超出最近 5 次的非活跃会话，不删除仍在运行实例的记录。
-- 设置 `TABEX_DATA_DIR` 时，调试和诊断日志仅写入该目录下的 `logs/`；不迁移用户目录的旧会话，也不回退到共享日志目录。根目录的旧调试日志仅在新目录缺少对应文件时迁入；启动前仍会保留指定诊断类别的片段，然后重置本次调试日志。
+- 设置 `TABEX_DATA_DIR` 时，调试和诊断日志仅写入该目录下的 `TabEx_logs/`；不迁移用户目录的旧会话，也不回退到共享日志目录。根目录的旧调试日志仅在新目录缺少对应文件时迁入；启动前仍会保留指定诊断类别的片段，然后重置本次调试日志。
 - ZIP 包含清单、最近最多 5 个会话的状态/事件/调用栈以及筛选后的当前调试日志和最多 3 份轮转备份，每个文件最多取尾部 256 KiB；轮转备份使用与当前日志相同的标签白名单和脱敏规则。事件日志和资源趋势各自达到 256 KiB 后轮转，各保留一个备份。包内 `session.json` 记录版本及运行模式，`snapshot.json` 记录任务状态，`events.jsonl` 记录事件，`resources.jsonl` 记录资源趋势，`fault.log` 保存可用的线程栈；部分文件可能因没有对应记录而缺失。
 - 不收集配置、书签、聊天历史、浏览文件内容、完整环境变量或内存转储。导出时替换路径、URL、邮箱及常见凭据字段；自动脱敏不是绝对保密保证，分享前请检查 ZIP 内容。原生调用栈在本地可能含路径，不应直接分享原始诊断目录。
 - 原生故障使用 `faulthandler` 尽力捕获；若外部调试器已启用该处理器，则不覆盖它，并在会话中标明 `external-handler`，仍支持 Qt 致命错误的显式线程栈记录。强制结束、断电及部分原生崩溃可能没有调用栈，不能保证仅靠诊断包就定位所有问题。
 
-诊断核心在 [tabexplorer/diagnostics.py](../tabexplorer/diagnostics.py)，仅使用 Python 标准库，无新增运行依赖。源码更新后重启生效；EXE 运行模式不关闭诊断，但已有 EXE 必须重新打包才能包含新版日志布局。EXE 日志优先使用可执行文件旁的 `logs/`，不使用单文件包的临时解压目录。
+诊断核心在 [tabexplorer/diagnostics.py](../tabexplorer/diagnostics.py)，仅使用 Python 标准库，无新增运行依赖。源码更新后重启生效；EXE 运行模式不关闭诊断，但已有 EXE 必须重新打包才能包含新版日志布局。EXE 日志优先使用可执行文件旁的 `TabEx_logs/`，不使用单文件包的临时解压目录。
 
 <a id="tests"></a>
 
@@ -700,8 +705,8 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 
 默认直接在项目根目录（`2_build_exe.bat` 所在目录）放入：
 
-- `TabExplorer.exe` 和 `_internal\`：程序本体，启动时不再解压；构建只替换这两项，不动 `config\`、`logs\`、源码等其他文件。**不要把输出建成名为 `TabExplorer` 的子目录**：它在 Windows 上与源码包 `tabexplorer\` 同名（不区分大小写），会把源码包当旧输出替换掉，并把目录名改成大写而导致 Python 找不到包；这正是改为平铺的原因之一。
-- `TabExplorer.zip`：压缩包（内含顶层 `TabExplorer\` 目录），用于分享，对方解压一次即可。
+- `TabEx.exe` 和 `TabEx_internal\`：程序本体，启动时不再解压；构建不动 `TabEx_config\`、`TabEx_logs\`、源码等其他文件，也不会自动删除旧 `TabExplorer.exe` 和 `_internal\`。
+- `TabEx.zip`：压缩包（内含顶层 `TabEx\` 目录），用于分享，对方解压一次即可。
 
 构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`；成功后临时目录清理失败时显示目录和警告，不误报构建失败。`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
 
@@ -713,17 +718,17 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 ```powershell
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts
 ```
-生成 `artifacts\TabExplorer.exe`、`artifacts\_internal\` 和 `artifacts\TabExplorer.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabExplorer-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
+生成 `artifacts\TabEx.exe`、`artifacts\TabEx_internal\` 和 `artifacts\TabEx.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabEx-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
 
 ### 原生与性能验收
 ```powershell
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\validate_runtime.py --seconds 10 --tabs 10
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\validate_runtime.py --scenario lifecycle --cycles 50 --seconds 5 --report artifacts\lifecycle.json
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\validate_runtime.py --scenario lifecycle --cycles 50 --seconds 14400 --report artifacts\soak-4h.json
-.\.venv\python-3.13.13\python.exe -s -X utf8 tools\validate_runtime.py --exe artifacts\TabExplorer-validated.exe --seconds 10 --tabs 10 --report artifacts\packaged.json
+.\.venv\python-3.13.13\python.exe -s -X utf8 tools\validate_runtime.py --exe artifacts\TabEx-validated.exe --seconds 10 --tabs 10 --report artifacts\packaged.json
 ```
 
-验证器使用临时 `TABEX_DATA_DIR` 和 `LOCALAPPDATA`，配置与日志分别写入临时数据目录的 `config/` 和 `logs/`，不加载个人配置、书签、聊天记录或历史诊断，也不开启外部 Explorer 监听。数据目录与资源目录独立，不修改用户配置。测试会短暂显示真实原生窗口，不要手工操作该窗口。报告包括首个视图就绪耗时、Qt 心跳 P95/P99/最大延迟、内存、句柄、线程和标签计数，以及单实例、导航和正常退出结果。截图是人工检查材料，不等于自动视觉正确性判定。
+验证器使用临时 `TABEX_DATA_DIR` 和 `LOCALAPPDATA`，配置与日志分别写入临时数据目录的 `TabEx_config/` 和 `TabEx_logs/`，不加载个人配置、书签、聊天记录或历史诊断，也不开启外部 Explorer 监听。数据目录与资源目录独立，不修改用户配置。测试会短暂显示真实原生窗口，不要手工操作该窗口。报告包括首个视图就绪耗时、Qt 心跳 P95/P99/最大延迟、内存、句柄、线程和标签计数，以及单实例、导航和正常退出结果。截图是人工检查材料，不等于自动视觉正确性判定。
 
 默认 `smoke` 场景保留原来的启动/标签/导航/单实例/退出检查。`--scenario lifecycle` 增加原生分屏双向连续导航、关闭分屏、标签休眠/唤醒/关闭、搜索取消/关闭/重开、排队复制取消后续作、来源文件缺失后的重试、临时输出清理、最小化恢复。复制结果按字节验证；删除仅针对验证目录中的已知临时输出。重试确认由验证器在隔离窗口中自动点击，不改变正式运行时的确认行为。
 
@@ -761,8 +766,8 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 - `TabEx.py` - 启动入口，包含版本号 `APP_VERSION`（唯一来源，打包脚本与检查更新都读取这一行）
 - `tools/es.exe` - Everything 命令行工具（voidtools ES，MIT），搜索时直接调用，打包时嵌入 EXE
 - `tools/rg.exe` - ripgrep 15.2.0（MIT/Unlicense），“搜索文件内容”优先使用它扫描，失败时自动回退到 Python 扫描；打包时嵌入 EXE，许可证文本在 `third_party_licenses/`
-- `config/` - 本地配置目录，包含应用设置、书签、常用目录和 AI 工作流模板；不随仓库或 EXE 分发
-- `logs/` - 本地调试日志与崩溃诊断会话；不随仓库或 EXE 分发
+- `TabEx_config/` - 本地配置目录，包含应用设置、书签、常用目录和 AI 工作流模板；不随仓库或 EXE 分发
+- `TabEx_logs/` - 本地调试日志与崩溃诊断会话；不随仓库或 EXE 分发
 - `tabexplorer/frequent.py` - 常用目录记录（frecency 排序、`frequent_dirs.json`）与跳转窗口
 - `tabexplorer/` - 功能模块（按依赖从底层到上层）：
   - `paths.py`（数据目录与路径工具）、`i18n.py`（界面翻译）、`constants.py`（全局常量）
@@ -785,6 +790,6 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 - `1_run_TabEx.bat` - 源码运行脚本
 - `2_build_exe.bat` - PyInstaller 打包脚本（仅使用项目本地 Python）
 - [icons/generate_icon.py](../icons/generate_icon.py) - 应用图标生成脚本（需要 Pillow：`pip install pillow`）；在项目根目录运行 `python icons/generate_icon.py`
-- [icons/TabExplorer.ico](../icons/TabExplorer.ico) - 应用图标，生成脚本输出到此位置，打包时直接使用
+- [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标，生成脚本输出到此位置，打包时直接使用
 
-> `config/` 中的四个 JSON 配置文件、根目录的 `chat_history.json` 及损坏时保留的 `*.broken-*` 备份均为运行时自动生成的本地数据文件，已在 `.gitignore` 中忽略，不随仓库分发。
+> `TabEx_config/` 中的四个 JSON 配置文件、根目录的 `chat_history.json` 及损坏时保留的 `*.broken-*` 备份均为运行时自动生成的本地数据文件，已在 `.gitignore` 中忽略，不随仓库分发。

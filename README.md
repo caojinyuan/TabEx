@@ -4,7 +4,7 @@
 
 面向 **Windows x64** 的多标签页文件浏览器，类似 Clover。保留原生 Windows 文件视图，并提供标签管理、左右分屏、搜索和常用工具。
 
-**当前版本：v4.37**。OCR 和文档预览依赖支持按需下载，组件保存在程序旁。详见[更新记录](docs/DESIGN.md#changes)。
+**当前版本：v4.38**。统一 TabEx 程序及目录命名，并兼容旧配置和按需组件。详见[更新记录](docs/DESIGN.md#changes)。
 
 [下载发布版](https://github.com/caojinyuan/TabEx/releases/latest) · [功能动图](#demos) · [快速开始](#quickstart) · [使用说明](#usage) · [快捷键](#shortcuts) · [设计文档](docs/DESIGN.md)
 
@@ -163,7 +163,7 @@
 - ✅ **全面拖拽支持** - 文件夹拖拽到标签栏、目录树任意位置打开
 - ✅ **多线程后台拷贝/删除** - 文件拷贝与删除支持后台多线程执行，减少界面阻塞；支持随时取消当前任务
 - ✅ **单实例模式** - 右键菜单打开文件夹时在已有窗口新建标签页
-- ✅ **开机启动** - 设置中勾选后，登录 Windows 时自动运行 TabExplorer.exe；EXE 移动位置后自动更新启动快捷方式
+- ✅ **开机启动** - 设置中勾选后，登录 Windows 时自动运行 TabEx.exe；EXE 移动位置后自动更新启动快捷方式
 - ✅ **性能优化** - 大文件夹异步加载、分割器拖动节流、响应式布局；后台标签闲置后自动休眠，释放文件视图资源
 - Git 覆盖图标在用户输入空闲且系统 CPU 较低时低优先级预加载，最多一个后台任务；完成后请求异步重绘，不主动执行可能卡顿的全视图刷新。图标可能延迟显示，Shell 或第三方扩展仍可能阻塞，不能保证完全不影响系统。
 - 会话恢复时仅加载可见标签的原生视图；其他标签首次切换时才加载，可能出现等待。可在设置“标签页设置”中开启**后台预热（实验，默认关闭）**：仅在你没有操作且系统空闲（5 秒无输入、整机 CPU 不高于 35%）时，用一个限速（约占全系统 CPU 1%）的独立进程依次浏览尚未打开、位于本地磁盘的标签目录，每次一个、每次启动最多 12 个，让系统缓存提前就绪。它不接管标签自己的视图，一有操作就停止，被打断后会退避并最多重试 3 次。**该功能的实际加速效果尚未证明**（无法模拟开机后的冷缓存），预热本身也会占用少量后台 CPU。
@@ -178,8 +178,8 @@
 
 ### 运行发布版（推荐）
 
-1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载 `TabExplorer.zip`（旧版本发布的是单文件 `TabExplorer.exe`，仍可直接运行）。
-2. 解压到便于长期使用、可写入配置和日志的目录，双击其中的 `TabExplorer\TabExplorer.exe`，无需安装 Python。整个 `TabExplorer` 文件夹要放在一起，不能只拿走那个 EXE。
+1. 从 [Releases](https://github.com/caojinyuan/TabEx/releases/latest) 下载发布包。新构建的包名为 `TabEx.zip`；已发布的 v4.37 等旧版使用 `TabExplorer.zip` 或 `TabExplorer.exe`。
+2. 解压到便于长期使用、可写入配置和日志的目录；新构建双击 `TabEx\TabEx.exe`，无需安装 Python。整个程序文件夹要放在一起，不能只拿走那个 EXE；旧版使用其原有名称。
 
 ### 从源码运行
 
@@ -197,14 +197,16 @@
 
 构建在项目根目录（`2_build_exe.bat` 所在目录）直接放入：
 
-- `TabExplorer.exe` 和 `_internal\`：程序本体，启动时**不再解压**，双击 `TabExplorer.exe` 即可；两者必须放在一起。构建只替换这两项，不动目录里的 `config\`、`logs\`、源码等其他文件。
-- `TabExplorer.zip`：用于分享的压缩包，对方解压得到 `TabExplorer\` 文件夹（内含 `TabExplorer.exe` 和 `_internal\`），解压一次后每次启动都一样轻。
+- `TabEx.exe` 和 `TabEx_internal\`：程序本体，启动时**不再解压**，双击 `TabEx.exe` 即可；两者必须放在一起。构建只替换这两项，不动目录里的 `TabEx_config\`、`TabEx_logs\`、源码等其他文件。
+- `TabEx.zip`：用于分享的压缩包，对方解压得到 `TabEx\` 文件夹（内含 `TabEx.exe` 和 `TabEx_internal\`），解压一次后每次启动都一样轻。
 
 构建结束时会输出 `BUILD SUCCEEDED` 及产物位置，或 `BUILD FAILED` 和失败信息；失败时请检查输出和回滚错误。构建已成功但旧文件被占用而无法清理时，会显示临时目录路径和警告；关闭占用程序后可手动删除该目录。`2_build_exe.bat` 最后还会用绿色（成功）或红色（失败）窗口再提示一次。
 
-核心包包含功能代码，但不包含 OCR 模型/运行时或 PDF / Office 预览依赖。单元测试和主窗口检查通过后才替换 `TabExplorer.exe`、`_internal\` 和 `TabExplorer.zip`；替换中途出错时会尝试还原旧版本，如还原也失败须检查错误信息。替换前请先退出正在运行的旧程序。用户可在「设置 → 工具集成」从 PyPI 按需下载安装依赖，安装后重启生效；无需安装 Python，也无需发布额外的 GitHub Release 附件。组件存储在 EXE 同级的 `components\` 目录，卸载在下次启动时完成。首次启动会复制旧用户目录中已安装的组件，旧目录保留不变，供其他版本使用；EXE 所在目录需要可写。
+核心包包含功能代码，但不包含 OCR 模型/运行时或 PDF / Office 预览依赖。单元测试和主窗口检查通过后才替换 `TabEx.exe`、`TabEx_internal\` 和 `TabEx.zip`；替换中途出错时会尝试还原旧版本，如还原也失败须检查错误信息。替换前请先退出正在运行的旧程序。构建不会自动删除旧的 `TabExplorer.exe`、`_internal\` 和 `TabExplorer.zip`。用户可在「设置 → 工具集成」从 PyPI 按需下载安装依赖，安装后重启生效；无需安装 Python，也无需发布额外的 GitHub Release 附件。组件存储在 EXE 同级的 `TabEx_components\` 目录，卸载在下次启动时完成。首次启动会优先复制同级旧 `components\` 中的组件，其次复制旧用户目录中的组件，旧目录保留不变；EXE 所在目录需要可写。
 
-单文件 EXE 每次启动都要把整个程序解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，首次启动还会增加 CPU 和杀毒软件扫描开销，因此不作为默认产物。此前包含 OCR 的旧版构建约 340 MB；这个体积和旧版性能实测不适用于现在拆分后的最小核心包，尚未对新包重新测量。需要单文件时运行 `python tools\build_release.py --onefile`，核心程序只生成 `TabExplorer.exe`（不含 `_internal` 和 zip）。
+首次复制大型旧组件可能使窗口出现较慢，具体时间取决于磁盘和系统文件占用；遇到临时文件锁时会有限重试。
+
+单文件 EXE 每次启动都要把整个程序解压到 `%TEMP%\_MEIxxxxxx` 并在退出时删除，首次启动还会增加 CPU 和杀毒软件扫描开销，因此不作为默认产物。此前包含 OCR 的旧版构建约 340 MB；这个体积和旧版性能实测不适用于现在拆分后的最小核心包，尚未对新包重新测量。需要单文件时运行 `python tools\build_release.py --onefile`，核心程序只生成 `TabEx.exe`（不含 `TabEx_internal` 和 zip）。
 
 曾尝试让 EXE 内嵌压缩包、首次运行解压到固定目录并复用，但这种“内嵌包、写盘、再启动”的结构在测试机上被安全软件拦截并删除，已放弃；是否被拦取决于各机器的安全策略。
 
@@ -358,12 +360,12 @@ PDF / Office 预览需先在「设置 → 工具集成」启用并安装文档�
 
 ## 配置与日志
 
-- `config/config.json`：应用设置与会话；`config/bookmarks.json`：书签。
-- `config/frequent_dirs.json`、`config/ai_workflows.json`：常用目录与 AI 工作流。
-- `logs/`：调试日志和崩溃诊断记录；`chat_history.json`：程序目录中的聊天历史。
+- `TabEx_config/config.json`：应用设置与会话；`TabEx_config/bookmarks.json`：书签。
+- `TabEx_config/frequent_dirs.json`、`TabEx_config/ai_workflows.json`：常用目录与 AI 工作流。
+- `TabEx_logs/`：调试日志和崩溃诊断记录；`chat_history.json`：程序目录中的聊天历史。
 - 默认以源码项目目录或 EXE 所在目录为基准；“工具 → 关于 TabEx”可查看实际配置与日志位置。
 
-**兼容旧配置**：优先使用 `config/` 中的文件；对应文件缺失时，自动迁入根目录的旧文件。两处都有时不覆盖根目录旧文件。手动修改、迁移或备份配置前，请先退出程序。
+**兼容旧配置**：优先使用 `TabEx_config/` 中的文件；缺失时从旧 `config/` 复制对应配置和截图历史，保留原件，再兼容迁入根目录的旧文件。旧 `logs/` 的诊断会话会迁移到 `TabEx_logs/`。手动修改、迁移或备份前，请先退出程序。
 
 ## 常见问题与反馈
 

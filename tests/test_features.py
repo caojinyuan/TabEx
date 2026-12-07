@@ -79,6 +79,31 @@ class SecurityTests(unittest.TestCase):
 
 
 class StartupShortcutTests(unittest.TestCase):
+    def test_legacy_startup_shortcut_remains_enabled_and_new_name_takes_priority(self):
+        from tabexplorer.system import get_startup_shortcut_path, get_startup_shortcut_paths
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, APPDATA=directory):
+            current, legacy = map(Path, get_startup_shortcut_paths())
+            current.parent.mkdir(parents=True)
+            self.assertEqual(Path(get_startup_shortcut_path()), current)
+            legacy.touch()
+            self.assertEqual(Path(get_startup_shortcut_path()), legacy)
+            current.touch()
+            self.assertEqual(Path(get_startup_shortcut_path()), current)
+
+    def test_disabling_startup_removes_both_shortcut_names(self):
+        from tabexplorer.settings import SettingsDialog
+        from tabexplorer.system import get_startup_shortcut_paths
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, APPDATA=directory):
+            current, legacy = map(Path, get_startup_shortcut_paths())
+            current.parent.mkdir(parents=True)
+            current.touch()
+            legacy.touch()
+            host = types.SimpleNamespace(parent=lambda: None)
+            with patch('tabexplorer.settings.show_toast'):
+                self.assertTrue(SettingsDialog._set_auto_startup(host, False))
+            self.assertFalse(current.exists())
+            self.assertFalse(legacy.exists())
+
     def test_stale_startup_shortcut_is_retargeted_only_when_old_target_missing(self):
         """快捷方式指向的程序已不存在时改为当前程序；旧目标仍存在时不抢占。"""
         from tabexplorer.system import read_shortcut_target, repair_stale_startup_shortcut, write_startup_shortcut

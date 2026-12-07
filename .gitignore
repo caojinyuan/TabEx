@@ -7,6 +7,9 @@ __pycache__/
 TabExplorer.exe
 /_internal/
 /TabExplorer.zip
+TabEx.exe
+/TabEx_internal/
+/TabEx.zip
 artifacts/
 .tabex-build-*/
 
@@ -17,12 +20,16 @@ QuickLook.extracting/
 
 # Configuration
 /config/
+/components/
+/TabEx_config/
+/TabEx_components/
 *.json
 !.vscode/launch.json
 !.vscode/settings.json
 
 # Application logs and diagnostic sessions
 /logs/
+/TabEx_logs/
 
 # Backup files
 *.bak

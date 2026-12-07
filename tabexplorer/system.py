@@ -425,14 +425,21 @@ def create_http_session(allow_insecure=False):
 
 
 # ==================== 开机启动快捷方式 ====================
-STARTUP_SHORTCUT_NAME = "TabExplorer.lnk"
+STARTUP_SHORTCUT_NAME = "TabEx.lnk"
+LEGACY_STARTUP_SHORTCUT_NAME = "TabExplorer.lnk"
 
 
-def get_startup_shortcut_path():
+def get_startup_shortcut_paths():
     startup_folder = os.path.join(
         os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'
     )
-    return os.path.join(startup_folder, STARTUP_SHORTCUT_NAME)
+    return tuple(os.path.join(startup_folder, name)
+                 for name in (STARTUP_SHORTCUT_NAME, LEGACY_STARTUP_SHORTCUT_NAME))
+
+
+def get_startup_shortcut_path():
+    current, legacy = get_startup_shortcut_paths()
+    return legacy if not os.path.exists(current) and os.path.exists(legacy) else current
 
 
 def read_shortcut_target(shortcut_path):

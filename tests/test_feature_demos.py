@@ -55,7 +55,7 @@ class DemoFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)
             prepare_fixture(data)
-            config = json.loads((data / 'config' / 'config.json').read_text(encoding='utf-8'))
+            config = json.loads((data / 'TabEx_config' / 'config.json').read_text(encoding='utf-8'))
             self.assertFalse(config['enable_explorer_monitor'])
             self.assertFalse(config['auto_update_check'])
             self.assertFalse(config['hotkeys']['screenshot'])

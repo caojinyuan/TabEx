@@ -26,7 +26,7 @@ def _start_diagnostics():
     from .diagnostics import Diagnostics
     import tempfile
     directories = [get_app_log_path()]
-    legacy_directories = []
+    legacy_directories = [get_app_data_path('logs', 'diagnostics')]
     if not os.environ.get('TABEX_DATA_DIR'):
         for base in (os.environ.get('LOCALAPPDATA'), tempfile.gettempdir()):
             if base:
@@ -47,10 +47,14 @@ def _start_diagnostics():
             continue
         _diagnostics = service
         _DEBUG_LOG_PATH = os.path.join(directory, "TabEx_debug_latest.log")
-        previous_debug = get_app_data_path("TabEx_debug_latest.log")
+        old_debug = get_app_data_path('logs', 'TabEx_debug_latest.log')
+        previous_debug = old_debug if os.path.isfile(old_debug) else get_app_data_path("TabEx_debug_latest.log")
         if os.path.isfile(previous_debug) and not os.path.exists(_DEBUG_LOG_PATH):
             try:
-                shutil.move(previous_debug, _DEBUG_LOG_PATH)
+                if previous_debug == old_debug:
+                    shutil.copy2(previous_debug, _DEBUG_LOG_PATH)
+                else:
+                    shutil.move(previous_debug, _DEBUG_LOG_PATH)
             except OSError as error:
                 service.record('log_migration_failed', str(error))
                 print(f"[Diagnostics] Cannot migrate previous debug log: {error}", file=sys.stderr)

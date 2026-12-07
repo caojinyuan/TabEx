@@ -1004,7 +1004,7 @@ class ScreenshotHistoryStore:
     def __init__(self, directory=None, config=None):
         if directory is None:
             from .paths import get_app_config_path
-            directory = os.path.join(get_app_config_path(), 'screenshot_history')
+            directory = get_app_config_path('screenshot_history')
         self.directory = os.path.abspath(directory)
         self.config = config if config is not None else {}
 

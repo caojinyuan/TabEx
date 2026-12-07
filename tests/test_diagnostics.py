@@ -490,9 +490,9 @@ class QtDiagnosticsTests(unittest.TestCase):
     def test_packaged_mode_uses_executable_directory_and_records_mode(self):
         """模拟 frozen 标记确认 EXE 使用稳定日志目录，诊断注明打包模式；不代替实机打包测试。"""
         with patch.object(self.module.sys, 'frozen', True, create=True), \
-                patch.object(self.module.sys, 'executable', str(self.root / 'TabExplorer.exe')):
+                patch.object(self.module.sys, 'executable', str(self.root / 'TabEx.exe')):
             self.assertEqual(Path(self.module.get_app_log_path('TabEx_debug_latest.log')),
-                             self.root / 'logs' / 'TabEx_debug_latest.log')
+                             self.root / 'TabEx_logs' / 'TabEx_debug_latest.log')
             packaged = Diagnostics(self.root / 'packaged', self.module.APP_VERSION)
         self.addCleanup(packaged.close)
         self.assertTrue(packaged.state['frozen'])
@@ -515,7 +515,7 @@ class LogDirectoryTests(unittest.TestCase):
         self.stack.enter_context(patch('tempfile.gettempdir', return_value=str(self.root / 'temp')))
         self.stack.enter_context(patch('tabexplorer.paths.get_app_base_dir', return_value=str(self.root)))
         self.stack.enter_context(patch.object(debuglog, '_diagnostics', None))
-        self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_PATH', str(self.root / 'logs' / 'TabEx_debug_latest.log')))
+        self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_PATH', str(self.root / 'TabEx_logs' / 'TabEx_debug_latest.log')))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_READY', False))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_ERROR', ''))
         self.addCleanup(self.close_diagnostics)
@@ -530,9 +530,9 @@ class LogDirectoryTests(unittest.TestCase):
         original.write_bytes(b'[ClosedTabs] previous-session\r\n')
         self.debuglog._start_diagnostics()
         service = self.debuglog._diagnostics
-        self.assertEqual(service.directory, self.root / 'logs' / 'diagnostics')
+        self.assertEqual(service.directory, self.root / 'TabEx_logs' / 'diagnostics')
         debug = Path(self.debuglog._DEBUG_LOG_PATH)
-        self.assertEqual(debug.parent, self.root / 'logs')
+        self.assertEqual(debug.parent, self.root / 'TabEx_logs')
         self.assertEqual(debug.read_bytes(), b'[ClosedTabs] previous-session\r\n')
         self.assertFalse(original.exists())
         self.debuglog._init_debug_log_file()
@@ -556,6 +556,20 @@ class LogDirectoryTests(unittest.TestCase):
         self.debuglog._start_diagnostics()
         self.assertEqual(original.read_bytes(), b'legacy')
         self.assertEqual(target.read_bytes(), b'current')
+
+    def test_previous_log_directory_is_migrated(self):
+        old = self.root / 'logs'
+        old.mkdir()
+        (old / 'TabEx_debug_latest.log').write_bytes(b'[ClosedTabs] old debug')
+        session = old / 'diagnostics' / '20261029-000000-12345678'
+        session.mkdir(parents=True)
+        (session / 'session.json').write_text('{"ended": "2026-10-30"}', encoding='utf-8')
+        (session / 'fault.log').write_bytes(b'old fault')
+        self.debuglog._start_diagnostics()
+        self.assertEqual(Path(self.debuglog._DEBUG_LOG_PATH).read_bytes(), b'[ClosedTabs] old debug')
+        self.assertTrue((old / 'TabEx_debug_latest.log').exists())
+        self.assertEqual((self.debuglog._diagnostics.directory / session.name / 'fault.log').read_bytes(),
+                         b'old fault')
 
     def test_failed_debug_migration_preserves_original_and_reports_error(self):
         original = self.root / 'TabEx_debug_latest.log'

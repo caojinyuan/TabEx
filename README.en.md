@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.37.** Download OCR and document preview dependencies on demand and keep components next to the app. See the [changelog](docs/DESIGN.md#changes).
+**Current version: v4.38.** Unified TabEx application and directory names, with compatibility for existing settings and optional components. See the [changelog](docs/DESIGN.md#changes).
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -163,7 +163,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Drag and drop** - Drop folders or breadcrumb paths on the tab bar to open them in new tabs; dropping on a tab group adds them to that group. Folders can also be dropped in the directory tree.
 - ✅ **Multithreaded background copy/delete** - File copy and delete run in the background to reduce UI blocking and can be cancelled.
 - ✅ **Single-instance mode** - Opening a folder from the context menu creates a tab in the existing window.
-- ✅ **Start with Windows** - Enable in Settings to run `TabExplorer.exe` at sign-in. If the EXE moves, the startup shortcut is updated.
+- ✅ **Start with Windows** - Enable in Settings to run `TabEx.exe` at sign-in. If the EXE moves, the startup shortcut is updated.
 - ✅ **Performance optimizations** - Large folders load asynchronously, splitter dragging is throttled, and layouts are responsive. Idle background tabs automatically release file-view resources.
 - Git overlay icons are preloaded at low priority while the user is idle and CPU usage is low, with at most one background task. The UI is repainted asynchronously afterward; a potentially slow full-view refresh is not triggered. Icons may appear later, and Shell or third-party extensions may still block, so a completely impact-free experience cannot be guaranteed.
 - On session restore, only visible tabs load their native views. Other tabs load the first time you switch to them and may take a moment. Optionally enable **Background warm-up (experimental, off by default)** under Settings → Tab settings. When you have been idle for five seconds and total CPU usage is at most 35%, a separate process slowly visits local folders for unopened tabs to warm the system cache (one at a time, up to 12 per launch, using about 1% of total CPU). It stops as soon as you interact, backs off after interruption, and retries at most three times. **Its actual speed benefit has not been proven**, as cold startup caches cannot be reliably simulated; warm-up itself uses a small amount of background CPU.
@@ -178,8 +178,8 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 
 ### Run the release build (recommended)
 
-1. Download `TabExplorer.zip` from [Releases](https://github.com/caojinyuan/TabEx/releases/latest). Older releases provide a standalone `TabExplorer.exe`, which can still be run directly.
-2. Extract it to a writable folder where configuration and logs can remain. Double-click `TabExplorer\TabExplorer.exe`; Python is not required. Keep the entire `TabExplorer` folder together.
+1. Download a package from [Releases](https://github.com/caojinyuan/TabEx/releases/latest). New builds produce `TabEx.zip`; previously published releases such as v4.37 use `TabExplorer.zip` or `TabExplorer.exe`.
+2. Extract it to a writable folder where configuration and logs can remain. For new builds, double-click `TabEx\TabEx.exe`; Python is not required. Keep the whole application folder together. Older releases retain their original names.
 
 ### Run from source
 
@@ -197,14 +197,16 @@ Run [2_build_exe.bat](2_build_exe.bat) (or `python tools\build_release.py`). The
 
 The build writes these outputs directly into the project root (the directory containing `2_build_exe.bat`):
 
-- `TabExplorer.exe` and `_internal\`: the application. Startup no longer extracts files; run `TabExplorer.exe` directly, keeping it beside `_internal\`. A build replaces only these two items and leaves `config\`, `logs\`, source files, and other contents untouched.
-- `TabExplorer.zip`: the shareable archive. After extraction, it contains a `TabExplorer\` folder with `TabExplorer.exe` and `_internal\`. Extract once; subsequent launches are equally lightweight.
+- `TabEx.exe` and `TabEx_internal\`: the application. Startup no longer extracts files; run `TabEx.exe` directly, keeping it beside `TabEx_internal\`. A build replaces only these two items and leaves `TabEx_config\`, `TabEx_logs\`, source files, and other contents untouched.
+- `TabEx.zip`: the shareable archive. After extraction, it contains a `TabEx\` folder with `TabEx.exe` and `TabEx_internal\`. Extract once; subsequent launches are equally lightweight.
 
 The build reports `BUILD SUCCEEDED` and output paths on success, or `BUILD FAILED` and the error on failure; check the output and any rollback errors. If the build succeeds but old files cannot be cleaned up, it warns with the staging directory path. Close programs using those files before removing that directory manually. `2_build_exe.bat` also shows a green success or red failure window at the end.
 
-The core package includes the feature code but not the OCR models/runtime or PDF/Office preview dependencies. `TabExplorer.exe`, `_internal\`, and `TabExplorer.zip` are replaced only after unit tests and main-window checks pass. If replacement fails, the build attempts to restore the previous release; check for errors if rollback also fails. Close any running old instance before building. Users can download dependencies from PyPI through **Settings → Tools**, then restart TabEx. No Python installation or extra GitHub Release assets are required. Components are stored in a `components\` directory next to the EXE and removed on the next launch. Existing components in the old user directory are copied on first launch; the originals are retained for other versions. The EXE directory must be writable.
+The core package includes the feature code but not the OCR models/runtime or PDF/Office preview dependencies. `TabEx.exe`, `TabEx_internal\`, and `TabEx.zip` are replaced only after unit tests and main-window checks pass. If replacement fails, the build attempts to restore the previous release; check for errors if rollback also fails. Close any running old instance before building. The build does not automatically delete the old `TabExplorer.exe`, `_internal\`, or `TabExplorer.zip`. Users can download dependencies from PyPI through **Settings → Tools**, then restart TabEx. No Python installation or extra GitHub Release assets are required. Components are stored in `TabEx_components\` next to the EXE and removed on the next launch. Previously installed components are copied first from the old sibling `components\` directory, then from the old user directory; originals are retained. The EXE directory must be writable.
 
-A one-file EXE extracts the entire application into `%TEMP%\_MEIxxxxxx` at every startup and deletes it on exit, adding startup CPU and antivirus scanning overhead, so it is not the default. Older builds that included OCR were about 340 MB; that size and the old performance measurements do not apply to the newly split minimal core package, which has not yet been measured. To build a one-file EXE, run `python tools\build_release.py --onefile`; only the core app is a single `TabExplorer.exe` with no `_internal` directory or ZIP.
+The first launch may take longer while large legacy components are copied; timing depends on disk speed and file locks, which are retried for a limited time.
+
+A one-file EXE extracts the entire application into `%TEMP%\_MEIxxxxxx` at every startup and deletes it on exit, adding startup CPU and antivirus scanning overhead, so it is not the default. Older builds that included OCR were about 340 MB; that size and the old performance measurements do not apply to the newly split minimal core package, which has not yet been measured. To build a one-file EXE, run `python tools\build_release.py --onefile`; only the core app is a single `TabEx.exe` with no `TabEx_internal` directory or ZIP.
 
 An earlier design embedded an archive in the EXE, extracted it to a fixed location on first run, and reused it. Security software blocked and removed this “embedded archive, write to disk, relaunch” design on a test machine, so it was abandoned. Whether it is blocked depends on each machine's security policy.
 
@@ -357,12 +359,12 @@ These are the default shortcuts. Change, disable, or restore them in Settings �
 
 ## Configuration and logs
 
-- `config/config.json`: app settings and session; `config/bookmarks.json`: bookmarks.
-- `config/frequent_dirs.json`, `config/ai_workflows.json`: frequent folders and AI workflows.
-- `logs/`: debug logs and crash diagnostics; `chat_history.json`: chat history in the application folder.
+- `TabEx_config/config.json`: app settings and session; `TabEx_config/bookmarks.json`: bookmarks.
+- `TabEx_config/frequent_dirs.json`, `TabEx_config/ai_workflows.json`: frequent folders and AI workflows.
+- `TabEx_logs/`: debug logs and crash diagnostics; `chat_history.json`: chat history in the application folder.
 - Paths are relative to the source project folder or the EXE location by default. Choose Tools → About TabEx to see the actual configuration and log paths.
 
-**Legacy configuration compatibility**: Files in `config/` take priority. If a corresponding file is missing, the old file in the project root is migrated automatically. If both exist, the old root-level file is not overwritten. Exit the app before manually editing, migrating, or backing up configuration.
+**Legacy configuration compatibility**: Files in `TabEx_config/` take priority. Missing configuration files and screenshot history are copied from the old `config/`, leaving the originals intact; older root-level files are also migrated when needed. Diagnostic sessions from the old `logs/` are migrated to `TabEx_logs/`. Exit the app before manually editing, migrating, or backing up data.
 
 ## FAQ and feedback
 

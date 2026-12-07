@@ -61,9 +61,9 @@ def collect_msvc_runtime(directory=None):
 
 
 def promote_files(candidate, output, backup):
-    """Replace the items of a build (TabExplorer.exe and _internal) inside output, restoring them on failure.
+    """Replace the items of a build (TabEx.exe and TabEx_internal) inside output, restoring them on failure.
 
-    Everything else in output, such as the user's config/ and logs/ that the program keeps next to
+    Everything else in output, such as the user's TabEx_config/ and TabEx_logs/ kept next to
     its EXE, is left alone. backup must be an unused path on the same drive."""
     backup.mkdir(parents=True)
     attempted = []
@@ -179,13 +179,13 @@ def build_optional_components(root, destination, run=None):
 def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=False):
     """Build a release.
 
-    By default TabExplorer.exe and its _internal folder are placed directly in output (the project
+    By default TabEx.exe and its TabEx_internal folder are placed directly in output (the project
     root unless given), where the program starts without any unpacking, together with
-    TabExplorer.zip for sharing. onefile produces only a single EXE (output is that file), which
+    TabEx.zip for sharing. onefile produces only a single EXE (output is that file), which
     unpacks the core application into the temporary directory on every launch."""
     root = Path(root).resolve()
     if onefile:
-        output = Path(output).resolve() if output else root / 'TabExplorer.exe'
+        output = Path(output).resolve() if output else root / 'TabEx.exe'
     else:
         output = Path(output).resolve() if output else root
     run = run or subprocess.run
@@ -204,7 +204,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
     with _build_staging(root) as stage:
         command = python + [
             '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile' if onefile else '--onedir', '--windowed',
-            '--name', 'TabExplorer', '--distpath', str(stage / 'dist'),
+            '--name', 'TabEx', '--distpath', str(stage / 'dist'),
             '--workpath', str(stage / 'work'), '--specpath', str(stage),
             '--add-data', str(root / 'icons') + ';icons',
             '--collect-submodules', 'pygments.lexers',
@@ -212,18 +212,20 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
             '--hidden-import', 'xml.dom.expatbuilder',
             '--runtime-hook', str(root / 'tools' / 'pyi_rth_ocr.py'),
         ]
+        if not onefile:
+            command.extend(['--contents-directory', 'TabEx_internal'])
         command.extend(arg for package in OPTIONAL_MODULES
                        for arg in ('--exclude-module', package))
         command.extend(('--copy-metadata', 'pygments'))
         command.extend(arg for source, destination in runtime_binaries
                        for arg in ('--add-binary', str(source) + ';' + destination))
         command.extend(arg for tool in bundled_tools for arg in ('--add-data', str(tool) + ';tools'))
-        icon = root / 'icons' / 'TabExplorer.ico'
+        icon = root / 'icons' / 'TabEx.ico'
         if icon.exists():
             command.extend(['--icon', str(icon)])
         run(command + [str(root / 'TabEx.py')], cwd=root, check=True)
-        candidate = stage / 'dist' / 'TabExplorer'
-        executable = candidate.with_suffix('.exe') if onefile else candidate / 'TabExplorer.exe'
+        candidate = stage / 'dist' / 'TabEx'
+        executable = candidate.with_suffix('.exe') if onefile else candidate / 'TabEx.exe'
         if not executable.is_file():
             raise FileNotFoundError(executable)
         component_candidates = None
@@ -233,7 +235,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
         candidate_archive = None
         if not onefile:
             # Zip before validation so the package holds exactly the files that were built.
-            candidate_archive = create_archive(candidate, stage / 'package.zip', 'TabExplorer')
+            candidate_archive = create_archive(candidate, stage / 'package.zip', 'TabEx')
         report = root / 'artifacts' / 'release-runtime.json'
         result = verify([str(executable)], report, seconds=10, tabs=10)
         if not result.get('ok') or not result.get('frozen'):
@@ -247,7 +249,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
             os.replace(executable, output)
         else:
             output.mkdir(parents=True, exist_ok=True)
-            os.replace(candidate_archive, candidate / 'TabExplorer.zip')
+            os.replace(candidate_archive, candidate / 'TabEx.zip')
             promote_files(candidate, output, stage / 'previous')
     return output
 
@@ -264,9 +266,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--skip-install', action='store_true')
     parser.add_argument('--output', type=Path,
-                        help='folder for TabExplorer.exe, _internal and TabExplorer.zip (the EXE file with --onefile)')
+                        help='folder for TabEx.exe, TabEx_internal and TabEx.zip (the EXE file with --onefile)')
     parser.add_argument('--onefile', action='store_true',
-                        help='single EXE that unpacks to the temp directory on every launch (no _internal, no zip)')
+                        help='single EXE that unpacks to the temp directory on every launch (no TabEx_internal, no zip)')
     options = parser.parse_args()
     try:
         output = build(install=not options.skip_install, output=options.output, onefile=options.onefile)
@@ -285,8 +287,8 @@ def main():
         report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}'])
     else:
         report(True, ['Tests, packaging and runtime validation all passed.',
-                      f'Program : {output / "TabExplorer.exe"}  (with the _internal folder next to it)',
-                      f'Package : {output / "TabExplorer.zip"}  (share this file)'])
+                      f'Program : {output / "TabEx.exe"}  (with the TabEx_internal folder next to it)',
+                      f'Package : {output / "TabEx.zip"}  (share this file)'])
     return 0
 
 

@@ -122,8 +122,8 @@ class OcrTests(unittest.TestCase):
         hook = Path(__file__).resolve().parents[1] / 'tools' / 'pyi_rth_ocr.py'
         original_import = builtins.__import__
 
-        for arguments, expected_calls in ((['TabExplorer.exe'], 0),
-                                          (['TabExplorer.exe', '--multiprocessing-fork'], 1)):
+        for arguments, expected_calls in ((['TabEx.exe'], 0),
+                                          (['TabEx.exe', '--multiprocessing-fork'], 1)):
             native_imports = []
 
             def track(name, *args, **kwargs):

@@ -41,8 +41,8 @@ def main():
         if try_send_to_existing_instance(path_to_open, coordinator):
             sys.exit(0)
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, 'TabExplorer is already starting or not responding. Please retry.',
-                                        'TabExplorer', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, 'TabEx is already starting or not responding. Please retry.',
+                                        'TabEx', 0x10)
         sys.exit(1)
     import atexit
     atexit.register(coordinator.close)
@@ -65,7 +65,7 @@ def main():
     
     # 启动新实例
     app = QApplication(sys.argv)
-    app.setApplicationName("TabExplorer")
+    app.setApplicationName("TabEx")
     
     # 获取屏幕DPI和缩放因子
     screen = app.primaryScreen()
