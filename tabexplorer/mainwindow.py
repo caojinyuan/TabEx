@@ -71,7 +71,7 @@ from .shell_warmup import ShellWarmup
 from .netstatus import is_network_path
 from .explorer_tab import FileExplorerTab
 from .tabbar import (
-    CustomMenuBar, CustomTabBar, DragDropTabWidget, _tab_display_labels, tab_group_runs, tab_is_available, TabListDialog,
+    CustomMenuBar, CustomTabBar, DragDropTabWidget, _tab_display_labels, tab_group_runs, tab_is_available,
 )
 from .chat import ChatPanel
 from .settings import SettingsDialog
@@ -1486,11 +1486,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
             if getattr(bar, '_multi_row', False):
                 bar._schedule_row_layout()
 
-    def show_tab_list(self):
-        dialog = TabListDialog(self)
-        dialog.exec_()
-        dialog.deleteLater()
-
     def _normalize_path_for_compare(self, path):
         """将路径标准化用于比较（Windows 不区分大小写）。"""
         if not path:
@@ -1574,6 +1569,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def _refresh_context_actions(self):
         split = bool(getattr(self, '_split_active', False))
         pane = self.get_active_pane() if hasattr(self, 'content_stack') else None
+        if hasattr(self, '_update_git_status_display'):
+            self._update_git_status_display()
         path = str(getattr(pane, 'current_path', '') or '')
         local = bool(path) and not path.startswith(('shell:', '::'))
         side = tr('右侧') if split and pane is self._get_split_pane() else tr('左侧')
@@ -1629,7 +1626,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                     if action is not self.command_palette_action]
         for name, label in (
                 ('add_tab_button', '新建标签页'), ('reopen_tab_button', '恢复关闭的标签页'),
-                ('tab_list_button', '查找标签'), ('search_button', '搜索当前文件夹'),
+                ('search_button', '搜索当前文件夹'),
                 ('back_button', '后退'), ('forward_button', '前进'), ('split_view_btn', '分屏对比'),
                 ('insert_group_btn', '插入分组'), ('bookmark_button', '书签管理'),
                 ('cmd_button', '打开命令提示符'), ('powershell_button', '打开 PowerShell'),
@@ -2302,17 +2299,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
             pass
 
     def _update_window_title(self, current_path: str = None):
-        """根据当前状态更新窗口标题和自定义标题栏文本。
+        """根据当前状态更新窗口标题。
         当处于恢复状态时，在标题中附加“窗口恢复中”。
         """
         base_title = f"TabEx v{APP_VERSION}"
-        # 更新自定义标题栏文本
-        if hasattr(self, 'title_label'):
-            if self.is_restoring:
-                self.title_label.setText(tr("{} - 窗口恢复中").format(base_title))
-            else:
-                self.title_label.setText(base_title)
-
         title = base_title
         if self.is_restoring:
             title = tr("{} - 窗口恢复中").format(title)
@@ -2341,8 +2331,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
             # 大量 IExplorerBrowser 同时创建/导航导致的 CPU 洪峰。
             tab = FileExplorerTab(self, path, is_shell=is_shell, select_file=select_file,
                                   defer_nav=(not activate))
-            if hasattr(tab, 'set_bottom_statusbar_visible'):
-                tab.set_bottom_statusbar_visible(self.config.get("show_bottom_statusbar", True))
         except Exception as e:
             debug_print(f"[MainWindow] Failed to create embedded explorer tab for '{path}': {e}")
             try:
@@ -2875,29 +2863,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 if hasattr(pane, 'rebuild_shell_view'):
                     pane.rebuild_shell_view()
 
-    def _manual_statusbar_reflow_refresh(self):
-        """底部状态栏双击触发：模拟一次 resize 级别的 UI 重排，并重新武装当前标签刷新。
-
-        这个入口用于手动兜底“路径栏偶发不更新，但手动调整窗口大小后恢复”的情况。
-        它不做导航，只强制当前标签路径栏重建、重排布局，并用 1px 临时 resize 触发 Qt/
-        shell 宿主的几何刷新；最大化状态下不改窗口大小，只做布局刷新。
-        """
-        try:
-            self._reactivate_current_tab_refresh(rebuild_pathbar=True)
-            tab = self.get_current_tab_widget()
-            if tab and hasattr(tab, '_manual_pathbar_rebuild'):
-                tab._manual_pathbar_rebuild()
-
-            self.updateGeometry()
-            self.update()
-            if not self.isMaximized() and not self.isMinimized():
-                old_size = self.size()
-                self.resize(old_size.width() + 1, old_size.height())
-                QTimer.singleShot(0, lambda s=old_size: self.resize(s))
-            debug_print("[StatusBar] Manual reflow refresh triggered")
-        except Exception as e:
-            debug_print(f"[StatusBar] manual reflow failed: {e}")
-    
     def setup_shortcuts(self):
         """设置全局快捷键（现在使用轮询方式，不再使用QShortcut）"""
         # QShortcut 被 QAxWidget 拦截，所以现在使用定时器轮询方式
@@ -3175,11 +3140,13 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.show_file_tasks()
 
     def calculate_selected_folder_size(self):
-        """后台统计选中项（未选中时为当前目录）的大小并显示在状态栏；统计中再次执行则取消。"""
+        """后台统计选中项（未选中时为当前目录）的大小；统计中再次执行则取消。"""
         running = getattr(self, '_folder_size_worker', None)
         if running is not None and running.isRunning():
             running.requestInterruption()
             self._folder_size_worker = None
+            self.folder_size_label.hide()
+            self.folder_size_label.clear()
             show_toast(self, tr("文件夹大小"), tr("已取消计算"), level="info")
             return
         pane = self.get_active_pane()
@@ -3197,20 +3164,20 @@ class MainWindow(QMainWindow, TitlebarMixin):
             label = tr("{} 等 {} 项").format(label, len(paths))
 
         def set_status(text):
-            bar = getattr(pane, 'status_bar', None)
-            try:
-                if bar is not None:
-                    bar.setText(text)
-            except RuntimeError:
-                pass  # 标签已关闭
+            if getattr(self, '_folder_size_worker', None) is worker:
+                self.folder_size_label.setText(text)
+                self.folder_size_label.setToolTip(text)
+                self.folder_size_label.show()
 
         def completed(files, folders, size, errors):
-            if getattr(self, '_folder_size_worker', None) is worker:
-                self._folder_size_worker = None
+            if getattr(self, '_folder_size_worker', None) is not worker:
+                return
+            self._folder_size_worker = None
+            self.folder_size_label.hide()
+            self.folder_size_label.clear()
             text = tr("“{}”：{}（{} 个文件，{} 个文件夹）").format(label, format_file_size(size), files, folders)
             if errors:
                 text += tr("，{} 项无法读取").format(len(errors))
-            set_status(text)
             show_toast(self, tr("文件夹大小"), text, level="warning" if errors else "info")
 
         worker = FolderSizeWorker(paths, self)
@@ -3576,11 +3543,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 text = _toolbar_hotkey_tooltip(self, name)
                 button.setToolTip(text)
                 button.setAccessibleName(text)
-        for _tabs, stack in self._all_groups():
-            for index in range(stack.count()):
-                button = getattr(stack.widget(index), 'cancel_file_op_btn', None)
-                if button is not None:
-                    button.setToolTip(_hotkey_hint(self.config, tr("取消当前后台复制/删除"), 'cancel_file_op'))
         self._refresh_context_actions()
 
     def preview_batch_rename(self):
@@ -4237,7 +4199,26 @@ class MainWindow(QMainWindow, TitlebarMixin):
             box.setText(tr("选中的文件将永久删除，不进入回收站，无法撤销。是否继续？"))
             box.setDetailedText('\n'.join(paths))
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-            box.setDefaultButton(QMessageBox.No)
+            box.button(QMessageBox.Yes).setText(tr("是"))
+            box.button(QMessageBox.No).setText(tr("否"))
+            box.setDefaultButton(QMessageBox.Yes)
+            box.setEscapeButton(QMessageBox.No)
+            details_button = next(button for button in box.buttons()
+                                  if box.buttonRole(button) == QMessageBox.ActionRole)
+            details_button.setText(tr("显示详情..."))
+            details_open = False
+            # Qt updates the details button text after emitting clicked.
+            details_timer = QTimer(details_button)
+            details_timer.setSingleShot(True)
+            details_timer.timeout.connect(
+                lambda: details_button.setText(tr("隐藏详情...") if details_open else tr("显示详情...")))
+
+            def update_details_text():
+                nonlocal details_open
+                details_open = not details_open
+                details_timer.start(0)
+
+            details_button.clicked.connect(update_details_text)
             confirmed = box.exec_() == QMessageBox.Yes
             box.deleteLater()
             if confirmed:
@@ -4941,10 +4922,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._shell_warmup = ShellWarmup(self)
         self._shell_warmup.apply()
 
-        # 状态栏右侧 CPU/内存占用显示（默认关闭，可在设置中开启）
+        # 顶部 CPU/内存占用显示（默认关闭，可在设置中开启）
         self._resource_usage_timer = QTimer(self)
         self._resource_usage_timer.timeout.connect(self._update_resource_usage_display)
-        self.apply_bottom_statusbar_config()
         self.apply_resource_usage_config()
 
         
@@ -5106,12 +5086,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
             )
 
     def apply_resource_usage_config(self):
-        """根据配置开启/关闭状态栏右侧 CPU/内存占用显示。"""
+        """根据配置开启/关闭顶部 CPU/内存占用显示。"""
         timer = getattr(self, '_resource_usage_timer', None)
         if timer is None:
             return
-        enabled = self.config.get("show_resource_usage_in_statusbar", False) and \
-            self.config.get("show_bottom_statusbar", True)
+        enabled = self.config.get("show_resource_usage_in_statusbar", False)
         if enabled:
             if not timer.isActive():
                 timer.start(2000)  # 每2秒刷新一次，足够直观又低开销
@@ -5119,54 +5098,62 @@ class MainWindow(QMainWindow, TitlebarMixin):
         else:
             if timer.isActive():
                 timer.stop()
-            # 隐藏所有标签上的资源标签
-            for i in range(self.tab_widget.count()):
-                tab = self.get_tab_widget(i)
-                lbl = getattr(tab, 'resource_label', None) if tab else None
-                if lbl:
-                    lbl.hide()
-                    lbl.setText("")
-
-    def apply_bottom_statusbar_config(self):
-        """根据配置显示/隐藏所有标签页底部状态栏。"""
-        visible = bool(self.config.get("show_bottom_statusbar", True))
-        for _tw, cs in self._all_groups():
-            if cs is None:
-                continue
-            for i in range(cs.count()):
-                tab = cs.widget(i)
-                if tab and hasattr(tab, 'set_bottom_statusbar_visible'):
-                    tab.set_bottom_statusbar_visible(visible)
+            self.resource_label.hide()
+            self.cpu_usage_label.clear()
+            self.memory_usage_label.clear()
+            self.memory_usage_label.setToolTip('')
 
     def _update_resource_usage_display(self):
-        """显示整机 CPU/内存占用到当前活动标签的资源标签上，占用过高时变色预警。"""
-        if (not self.config.get("show_resource_usage_in_statusbar", False) or
-                not self.config.get("show_bottom_statusbar", True)):
+        """在顶部显示整机 CPU/内存占用，占用过高时变色预警。"""
+        if not self.config.get("show_resource_usage_in_statusbar", False):
             return
+
+        background = _theme.color('resource-chip-bg')
 
         def _color(pct):
             if pct >= RESOURCE_CRIT_PERCENT:
-                return _theme.status_color("#d32f2f")  # 红：危急
-            if pct >= RESOURCE_WARN_PERCENT:
-                return _theme.status_color("#e67700")  # 橙：偏高
-            return _theme.color('statusbar-fg')       # 常态
+                value = _theme.fg("#d32f2f")
+            elif pct >= RESOURCE_WARN_PERCENT:
+                value = _theme.fg("#e67700")
+            else:
+                value = _theme.color('titlebar-fg')
+            return _theme.titlebar_text(value, background)
 
         cpu = get_system_cpu_percent()
         mem = get_system_memory_status()
-        cpu_html = (f"<span style='color:{_color(cpu)}'>CPU {cpu:.0f}%</span>"
-                    if cpu is not None else f"<span style='color:{_color(0)}'>CPU --</span>")
+        cpu_text = f"{cpu:.0f}%" if cpu is not None else "--"
+        self.cpu_usage_label.setText(f"<span style='color:{_color(cpu if cpu is not None else 0)}'>CPU {cpu_text}</span>")
         if mem is not None:
             used_mb, total_mb, pct = mem
-            mem_html = (f"<span style='color:{_color(pct)}'>{tr('内存')} "
-                        f"{used_mb/1024:.1f}/{total_mb/1024:.1f} GB ({pct}%)</span>")
+            self.memory_usage_label.setText(f"<span style='color:{_color(pct)}'>{tr('内存')} {pct}%</span>")
+            self.memory_usage_label.setToolTip(
+                f"{tr('内存')}: {used_mb/1024:.1f} / {total_mb/1024:.1f} GB ({pct}%)")
+            self.memory_usage_label.show()
         else:
-            mem_html = ""
-        text = f"{cpu_html}&nbsp;&nbsp;&nbsp;{mem_html}".strip()
-        tab = self.get_current_tab_widget()
-        lbl = getattr(tab, 'resource_label', None) if tab else None
-        if lbl and getattr(tab, '_bottom_statusbar_visible', True):
-            lbl.setText(text)
-            lbl.show()
+            self.memory_usage_label.clear()
+            self.memory_usage_label.setToolTip('')
+            self.memory_usage_label.hide()
+        self.resource_label.show()
+
+    def _update_git_status_display(self):
+        """只显示当前活动面板、当前路径对应的 Git 缓存。"""
+        label = getattr(self, 'git_status_label', None)
+        if label is None:
+            return
+        pane = self.get_active_pane() if hasattr(self, 'content_stack') else None
+        path = getattr(pane, 'current_path', '') if pane else ''
+        cache = getattr(pane, '_git_status_cache', None) if pane else None
+        summary = cache.get('result') if cache and cache.get('path') == path else None
+        label.setText(summary or '')
+        if summary:
+            from PyQt5.QtGui import QTextDocument
+            document = QTextDocument()
+            document.setHtml(summary)
+            label.setToolTip(document.toPlainText())
+            label.show()
+        else:
+            label.setToolTip('')
+            label.hide()
 
     def _restore_last_active_tab(self):
         return SessionController(self)._restore_last_active_tab()

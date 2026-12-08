@@ -7,6 +7,7 @@ from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
 
 from . import theme as _theme
+from .constants import APP_VERSION
 from .paths import get_app_base_dir
 from .i18n import _set_app_language, tr
 from .debuglog import set_debug_mode, set_explorer_monitor_debug
@@ -99,13 +100,17 @@ class SettingsDialog(QDialog):
         main_layout.setSpacing(12)
 
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
-        from PyQt5.QtWidgets import QTabWidget, QWidget
+        from PyQt5.QtWidgets import QFrame, QScrollArea, QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
         self._component_workers = {}
 
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
         general_layout.setSpacing(6)
+        general_scroll = QScrollArea()
+        general_scroll.setFrameShape(QFrame.NoFrame)
+        general_scroll.setWidgetResizable(True)
+        general_scroll.setWidget(general_page)
 
         input_page = QWidget()
         input_layout = QVBoxLayout(input_page)
@@ -168,17 +173,12 @@ class SettingsDialog(QDialog):
         self.monitor_cb.setChecked(config.get("enable_explorer_monitor", True))
         self.monitor_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         monitor_layout.addWidget(self.monitor_cb)
-        # 状态栏右侧 CPU/内存占用显示
-        self.resource_usage_cb = QCheckBox(tr("状态栏显示 CPU/内存占用"), self)
+        # 顶部 CPU/内存占用显示
+        self.resource_usage_cb = QCheckBox(tr("顶部显示 CPU/内存占用"), self)
         self.resource_usage_cb.setChecked(config.get("show_resource_usage_in_statusbar", False))
         self.resource_usage_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.resource_usage_cb.setToolTip(tr("在状态栏右侧实时显示整机 CPU 与内存占用，每2秒刷新"))
+        self.resource_usage_cb.setToolTip(tr("在界面左上角显示整机 CPU 与内存占用，每2秒刷新"))
         monitor_layout.addWidget(self.resource_usage_cb)
-        self.bottom_statusbar_cb = QCheckBox(tr("显示底部状态栏（状态/CPU信息）"), self)
-        self.bottom_statusbar_cb.setChecked(config.get("show_bottom_statusbar", True))
-        self.bottom_statusbar_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.bottom_statusbar_cb.setToolTip(tr("显示或隐藏每个标签页底部的状态栏（含状态文本、取消按钮和CPU/内存信息）"))
-        monitor_layout.addWidget(self.bottom_statusbar_cb)
         # 监听间隔设置
         interval_layout = QHBoxLayout()
         interval_layout.addWidget(QLabel(tr("监听间隔（秒）:")))
@@ -745,7 +745,7 @@ class SettingsDialog(QDialog):
         advanced_layout.addStretch(1)
 
         # 组装分页
-        self.settings_tabs.addTab(general_page, tr("常规"))
+        self.settings_tabs.addTab(general_scroll, tr("常规"))
         self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
         self.settings_tabs.addTab(tools_page, tr("工具集成"))
         self.settings_tabs.addTab(ai_page, tr("AI 助手"))
@@ -783,14 +783,16 @@ class SettingsDialog(QDialog):
         self.theme_combo.setToolTip(tr("跟随系统：随 Windows “应用模式”的浅色/深色设置自动切换"))
         lang_row.addWidget(self.theme_combo)
         lang_row.addStretch(1)
-        bottom_layout.addLayout(lang_row)
+        general_layout.insertLayout(general_layout.count() - 1, lang_row)
         
         # 检查更新链接：只显示“打开发布页”，不显示含作者账号的仓库地址
         update_link = QLabel()
-        update_link.setText('{}: <a href="{}">{}</a>'.format(tr("检查更新"), UPDATE_RELEASES_PAGE, tr("打开发布页")))
+        update_link.setText('{}: {} <a href="{}">{}</a>'.format(
+            tr("检查更新"), tr("当前版本：v{}").format(APP_VERSION), UPDATE_RELEASES_PAGE, tr("打开发布页")))
         update_link.setOpenExternalLinks(True)
         update_link.setStyleSheet("QLabel { padding: 10px; font-size: 10pt; }")
         update_link.setTextFormat(Qt.RichText)
+        update_link.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         update_link.setToolTip(tr("点击链接在浏览器中打开 GitHub Releases 页面"))
         update_link.setWordWrap(True)
         update_row = QHBoxLayout()
@@ -799,10 +801,10 @@ class SettingsDialog(QDialog):
         self.check_update_button.setToolTip(tr("查询 GitHub 上的最新发布版本，只提示不下载"))
         self.check_update_button.clicked.connect(self._check_updates_now)
         update_row.addWidget(self.check_update_button)
-        bottom_layout.addLayout(update_row)
+        general_layout.insertLayout(general_layout.count() - 1, update_row)
         self.auto_update_cb = QCheckBox(tr("自动检查新版本（每天最多一次，只提示不下载）"), self)
         self.auto_update_cb.setChecked(bool(config.get("auto_update_check", False)))
-        bottom_layout.addWidget(self.auto_update_cb)
+        general_layout.insertWidget(general_layout.count() - 1, self.auto_update_cb)
         
         # 按钮区域
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
@@ -1241,7 +1243,6 @@ class SettingsDialog(QDialog):
             self.parent().config["debug_mode"] = self.debug_mode_cb.isChecked()
             self.parent().config["explorer_monitor_debug"] = self.explorer_monitor_debug_cb.isChecked()
             self.parent().config["file_op_max_workers"] = self.file_op_workers_spin.value()
-            self.parent().config["show_bottom_statusbar"] = self.bottom_statusbar_cb.isChecked()
             self.parent().config["show_resource_usage_in_statusbar"] = self.resource_usage_cb.isChecked()
             self.parent().config["show_tab_group_markers"] = self.show_tab_group_markers_cb.isChecked()
             self.parent().config["multi_row_tabs"] = self.multi_row_tabs_cb.isChecked()
@@ -1296,8 +1297,6 @@ class SettingsDialog(QDialog):
             # 应用设置
             set_debug_mode(self.parent().config.get("debug_mode", False))
             set_explorer_monitor_debug(self.parent().config.get("explorer_monitor_debug", False))
-            if hasattr(self.parent(), 'apply_bottom_statusbar_config'):
-                self.parent().apply_bottom_statusbar_config()
             if hasattr(self.parent(), 'apply_resource_usage_config'):
                 self.parent().apply_resource_usage_config()
             if hasattr(self.parent(), 'apply_tab_group_markers_config'):

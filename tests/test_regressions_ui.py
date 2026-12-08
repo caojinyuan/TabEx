@@ -766,7 +766,7 @@ class InterfaceTests(unittest.TestCase):
                             'open_tortoisegit_commit_current_tab', 'open_git_bash_current_tab',
                             'open_cmd_current_tab', 'open_powershell_current_tab', 'open_calculator',
                             'go_back_current_tab', 'go_forward_current_tab', 'add_new_tab', 'reopen_closed_tab',
-                            'show_tab_list', 'show_search_dialog', 'show_file_tasks', 'show_directory_compare',
+                            'show_search_dialog', 'show_file_tasks', 'show_directory_compare',
                             'preview_batch_rename', 'save_named_workspace', 'open_named_workspace',
                             'copy_selection_to_other_pane', 'move_selection_to_other_pane',
                             'undo_last_file_operation', 'calculate_selected_folder_size',
@@ -805,7 +805,7 @@ class InterfaceTests(unittest.TestCase):
                         buttons = [getattr(host, name) for name in (
                             'git_log_button', 'git_commit_button', 'cmd_button',
                             'powershell_button', 'git_bash_button', 'calculator_button', 'back_button', 'forward_button',
-                            'add_tab_button', 'reopen_tab_button', 'tab_list_button', 'search_button',
+                            'add_tab_button', 'reopen_tab_button', 'search_button',
                             'workspace_tools_button', 'file_tasks_button', 'insert_group_btn', 'split_view_btn',
                             'bookmark_button', 'settings_button', 'ai_chat_btn')]
                         for button in buttons:
@@ -1057,41 +1057,6 @@ class InterfaceTests(unittest.TestCase):
                 finally:
                     button.deleteLater()
 
-    def test_tab_list_filters_and_resolves_moved_tab_by_identity(self):
-        """标签列表按路径筛选；标签移到另一组后仍按对象身份跳转，Enter 可执行。"""
-        from PyQt5.QtTest import QTest
-        from PyQt5.QtWidgets import QWidget, QTabWidget, QStackedWidget
-        module = self.module
-
-        class Host(QWidget):
-            _refresh_tab_labels = module.MainWindow._refresh_tab_labels
-
-        owner = Host()
-        self.addCleanup(owner.deleteLater)
-        groups = [(QTabWidget(owner), QStackedWidget(owner)) for _index in range(2)]
-        owner.content_stack = groups[0][1]
-        owner._all_groups = lambda: groups
-        owner.set_active_pane_to_group = Mock()
-        panes = []
-        for path in (r'C:\alpha\src', r'C:\beta\src'):
-            pane = QWidget()
-            pane.current_path = path
-            groups[0][1].addWidget(pane)
-            groups[0][0].addTab(QWidget(), 'src')
-            panes.append(pane)
-        dialog = module.TabListDialog(owner)
-        self.addCleanup(dialog.deleteLater)
-        dialog.filter_input.setText('beta src')
-        self.assertTrue(dialog.table.topLevelItem(0).isHidden())
-        self.assertFalse(dialog.table.topLevelItem(1).isHidden())
-        groups[0][1].removeWidget(panes[1])
-        groups[0][0].removeTab(1)
-        groups[1][1].addWidget(panes[1])
-        groups[1][0].addTab(QWidget(), 'src')
-        QTest.keyClick(dialog.filter_input, Qt.Key_Return)
-        owner.set_active_pane_to_group.assert_called_once_with(groups[1][0])
-        self.assertEqual(dialog.result(), QDialog.Accepted)
-
     def test_tab_close_button_keeps_geometry_on_hover(self):
         """关闭按钮使用图标并固定预留区域，悬停不改变标签矩形或按钮对象。"""
         from PyQt5.QtTest import QTest
@@ -1134,7 +1099,7 @@ class InterfaceTests(unittest.TestCase):
         bar.close()
 
     def test_git_summary_starts_with_repository_name(self):
-        """状态栏 Git 摘要以仓库文件夹名开头，再接分支与改动统计；仓库名和分支名加粗并用主题强调色，& 等字符按 HTML 转义。"""
+        """Git 摘要以仓库文件夹名开头，再接分支与改动统计；名称强调并转义 HTML。"""
         import subprocess
         output = types.SimpleNamespace(returncode=0, stdout='## main...origin/main\n M a.py\n?? b.txt\n')
         worker = self.module.GitStatusWorker(r'C:\code\R&D\src', r'C:\code\R&D', 'git')
@@ -1144,11 +1109,28 @@ class InterfaceTests(unittest.TestCase):
             worker.run()
         self.assertEqual(run.call_args.args[0][:3], ['git', '--no-optional-locks', 'status'])
         summary = results[0][2]
-        name = '<span style="color:' + self.module.color('statusbar-emphasis-fg') + ';font-weight:bold">{}</span>'
+        from tabexplorer import theme
+        name = '<span style="color:' + theme.titlebar_text(theme.color('link-fg')) + ';font-weight:bold">{}</span>'
         self.assertTrue(summary.startswith(
             self.module.tr('仓库: {}').format(name.format('R&amp;D')) + ' | '
             + self.module.tr('分支: {}').format(name.format('main'))))
-        self.assertIn(self.module.tr('未跟踪(待Add)'), summary)
+        self.assertIn(self.module.tr('未跟踪'), summary)
+        self.assertNotIn('(Add)', summary)
+
+        from tabexplorer import i18n
+        language = i18n._app_language
+        try:
+            i18n._set_app_language('en')
+            results.clear()
+            with patch.object(subprocess, 'run', return_value=output):
+                worker.run()
+            summary = results[0][2]
+            self.assertIn('Staged', summary)
+            self.assertIn('Modified', summary)
+            self.assertIn('Untracked', summary)
+            self.assertNotIn('Pending Add', summary)
+        finally:
+            i18n._set_app_language(language)
 
     def test_split_indicator_tracks_active_side_without_resizing(self):
         """切换左右操作侧只切换标签与地址栏强调；关闭分屏后恢复单侧样式，尺寸不变。"""

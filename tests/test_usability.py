@@ -335,36 +335,222 @@ class ContextControlsTests(unittest.TestCase):
         callback.assert_called_once()
         self.assertEqual(self.window.config['recent_commands'][0], app.tr('目录差异比较...'))
 
-    def test_titlebar_shows_version_not_path_and_keeps_quick_open_shortcut(self):
-        """标题栏只显示版本；快速打开仍可从菜单和快捷键使用。"""
+    def test_titlebar_hides_app_name_and_keeps_quick_open_shortcut(self):
+        """主界面不显示标题文字；窗口标题和快速打开快捷键仍可用。"""
         w = self.window
         w._refresh_context_actions()
         w._update_window_title(self.panes[0].current_path)
-        self.assertEqual(w.title_label.text(), f'TabEx v{app.APP_VERSION}')
-        self.assertEqual(w.windowTitle(), w.title_label.text())
+        self.assertFalse(hasattr(w, 'title_label'))
+        self.assertEqual(w.windowTitle(), f'TabEx v{app.APP_VERSION}')
+        w.is_restoring = True
+        w._update_window_title()
+        self.assertEqual(w.windowTitle(), app.tr('{} - 窗口恢复中').format(f'TabEx v{app.APP_VERSION}'))
+        w.is_restoring = False
         self.assertFalse(hasattr(w, 'command_center'))
         self.assertIn('Ctrl+P', w.quick_open_action.text())
 
-    def test_titlebar_overflow_keeps_tools_accessible(self):
+    def test_titlebar_resources_and_active_pane_git_status(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+
         w = self.window
-        w.title_label.setFont(QFont('Segoe UI', 9))
+        w.resize(1800, 650)
+        left, right = self.panes
+        left.current_path = r'C:\left'
+        left._git_status_cache = {'path': left.current_path, 'result': '<b>left repo</b>'}
+        right.current_path = r'D:\right'
+        right._git_status_cache = {'path': right.current_path, 'result': '<b>right repo</b>'}
+        w._activate_split_layout()
+        w.set_active_pane_to_group(w.tab_widget)
+        self.qt.processEvents()
+        self.assertEqual(w.git_status_label.text(), '<b>left repo</b>')
+        self.assertTrue(w.resource_label.isHidden())
+        left_without_resources = w.git_status_label.geometry().left()
+
+        self.config['show_bottom_statusbar'] = False
+        self.config['show_resource_usage_in_statusbar'] = True
+        with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=42), \
+                patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, 50)):
+            w.apply_resource_usage_config()
+        self.qt.processEvents()
+        self.assertFalse(w.resource_label.isHidden())
+        self.assertIn('CPU 42%', w.cpu_usage_label.text())
+        self.assertIn('内存 50%', w.memory_usage_label.text())
+        self.assertIn('4.0 / 8.0 GB', w.memory_usage_label.toolTip())
+        self.assertLess(w.cpu_usage_label.height(), w.resource_label.height())
+        self.assertLess(w.resource_label.geometry().right(), w.git_status_label.geometry().left())
+        self.assertGreater(w.git_status_label.geometry().left(), left_without_resources)
+
+        w.set_active_pane_to_group(w.split_tab_widget)
+        self.assertEqual(w.git_status_label.text(), '<b>right repo</b>')
+        left.main_window = w
+        left._request_git_status_async = Mock()
+        FileExplorerTab.update_explorer_status(left)
+        self.assertEqual(w.git_status_label.text(), '<b>right repo</b>')
+        left._request_git_status_async.assert_called_once_with(left.current_path)
+
+        right.current_path = 'shell:MyComputerFolder'
+        w._refresh_context_actions()
+        self.assertTrue(w.git_status_label.isHidden())
+        right.current_path = r'D:\right'
+        w._refresh_context_actions()
+        self.assertEqual(w.git_status_label.toolTip(), 'right repo')
+        self.config['show_resource_usage_in_statusbar'] = False
+        w.apply_resource_usage_config()
+        self.qt.processEvents()
+        self.assertTrue(w.resource_label.isHidden())
+        self.assertFalse(w._resource_usage_timer.isActive())
+        self.assertEqual(w.git_status_label.geometry().left(), left_without_resources)
+
+    def test_resource_chips_track_thresholds_and_unavailable_data(self):
+        from tabexplorer import theme
+
+        w = self.window
+        self.config['show_resource_usage_in_statusbar'] = True
+        original_theme = theme.current_theme_id()
+        self.addCleanup(theme.set_theme, original_theme)
+        theme.set_theme('light')
+        background = theme.color('resource-chip-bg')
+        for value, expected in ((74, theme.color('titlebar-fg')),
+                                (75, theme.fg('#e67700')),
+                                (90, theme.fg('#d32f2f'))):
+            with self.subTest(value=value), \
+                    patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=value), \
+                    patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, value)):
+                w.apply_resource_usage_config()
+                color = theme.titlebar_text(expected, background)
+                self.assertIn(color, w.cpu_usage_label.text())
+                self.assertIn(color, w.memory_usage_label.text())
+                self.assertIn(f'CPU {value}%', w.cpu_usage_label.text())
+                self.assertIn(f'内存 {value}%', w.memory_usage_label.text())
+                self.assertIn('4.0 / 8.0 GB', w.memory_usage_label.toolTip())
+        with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=None), \
+                patch('tabexplorer.mainwindow.get_system_memory_status', return_value=None):
+            w.apply_resource_usage_config()
+        self.assertIn('CPU --', w.cpu_usage_label.text())
+        self.assertTrue(w.memory_usage_label.isHidden())
+        self.assertEqual(w.memory_usage_label.toolTip(), '')
+        from tabexplorer import i18n
+        original_language = i18n._app_language
+        try:
+            i18n._set_app_language('en')
+            with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=27), \
+                    patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, 50)):
+                w.apply_resource_usage_config()
+            self.assertFalse(w.memory_usage_label.isHidden())
+            self.assertIn('Mem 50%', w.memory_usage_label.text())
+            self.assertIn('Mem: 4.0 / 8.0 GB (50%)', w.memory_usage_label.toolTip())
+        finally:
+            i18n._set_app_language(original_language)
+
+    def test_explorer_layout_has_no_bottom_statusbar(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+
+        class FakeBrowser(QWidget):
+            def __init__(self, parent):
+                super().__init__(parent)
+                self.dynamicCall = Mock()
+                for name in ('NavigateComplete2', 'navigationStarted', 'navigationFinished', 'navigationFailed'):
+                    setattr(self, name, Mock())
+
+        tab = FileExplorerTab(self.window, r'C:\work', defer_nav=True)
+        self.addCleanup(tab.deleteLater)
+        with patch('tabexplorer.explorer_tab._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.explorer_tab.IExplorerBrowserWidget', FakeBrowser), \
+                patch('tabexplorer.explorer_tab.detect_notepad_plus_plus', return_value=None):
+            tab.setup_ui()
+        self.assertFalse(hasattr(tab, 'status_bar'))
+        self.assertFalse(hasattr(tab, 'cancel_file_op_btn'))
+        self.assertFalse(hasattr(tab, 'resource_label'))
+        self.assertEqual(tab.blank.height(), 0)
+
+    def test_folder_size_progress_and_cancel_use_titlebar(self):
+        from PyQt5.QtCore import QObject, pyqtSignal
+
+        class FakeWorker(QObject):
+            progress = pyqtSignal(int, object)
+            completed = pyqtSignal(int, int, object, list)
+
+            def __init__(self, paths, parent):
+                super().__init__(parent)
+                self.interrupted = False
+
+            def start(self):
+                pass
+
+            def isRunning(self):
+                return True
+
+            def requestInterruption(self):
+                self.interrupted = True
+
+        w = self.window
+        with patch('tabexplorer.mainwindow.FolderSizeWorker', FakeWorker), \
+                patch('tabexplorer.mainwindow._retain_thread_until_finished'), \
+                patch('tabexplorer.mainwindow.show_toast') as toast:
+            w.calculate_selected_folder_size()
+            first = w._folder_size_worker
+            self.assertFalse(w.folder_size_label.isHidden())
+            first.progress.emit(12, 4096)
+            self.assertIn('12', w.folder_size_label.text())
+            w.calculate_selected_folder_size()
+            self.assertTrue(first.interrupted)
+            self.assertTrue(w.folder_size_label.isHidden())
+            w.calculate_selected_folder_size()
+            second = w._folder_size_worker
+            first.completed.emit(1, 1, 5, [])
+            self.assertIs(w._folder_size_worker, second)
+            self.assertFalse(w.folder_size_label.isHidden())
+            second.completed.emit(2, 1, 100, [])
+            self.assertTrue(w.folder_size_label.isHidden())
+            self.assertIsNone(w._folder_size_worker)
+            self.assertEqual(toast.call_count, 2)
+
+    def test_tab_list_removed_without_removing_search(self):
+        w = self.window
+        self.assertFalse(hasattr(w, 'tab_list_button'))
+        commands = [label for label, _action in w._palette_commands(w)]
+        self.assertNotIn(app.tr('查找标签'), commands)
+        self.assertTrue(any(label.startswith(app.tr('搜索当前文件夹')) for label in commands))
+        self.assertTrue(w.search_button.isEnabled())
+        self.assertIn('Ctrl+P', w.quick_open_action.text())
+
+    def test_titlebar_overflow_prioritizes_rightmost_controls(self):
+        w = self.window
+        self.config['show_resource_usage_in_statusbar'] = True
+        with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=42), \
+                patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, 50)):
+            w.apply_resource_usage_config()
+        pane = self.panes[0]
+        pane._git_status_cache = {'path': pane.current_path, 'result': '<b>' + 'long repository ' * 60 + '</b>'}
+        w._update_git_status_display()
         w.resize(400, 650)
         self.qt.processEvents()
+        self.assertIn('long repository', w.git_status_label.toolTip())
         scroll = w.toolbar_scroll.horizontalScrollBar()
         self.assertGreater(scroll.maximum(), 0)
-        self.assertTrue(w.toolbar_scroll_right.isVisible())
-        self.assertEqual(w.title_label.width(), w.title_label.sizeHint().width())
-        while scroll.value() < scroll.maximum():
-            before = scroll.value()
-            w.toolbar_scroll_right.click()
-            self.qt.processEvents()
-            self.assertGreater(scroll.value(), before)
+        self.assertEqual(scroll.value(), scroll.maximum())
+        self.assertFalse(hasattr(w, 'toolbar_scroll_left'))
+        self.assertFalse(hasattr(w, 'toolbar_scroll_right'))
         position = w.settings_button.mapTo(w.toolbar_scroll.viewport(), w.settings_button.rect().center())
         self.assertTrue(w.toolbar_scroll.viewport().rect().contains(position))
+        w.folder_size_label.setText('very long folder progress ' * 20)
+        w.folder_size_label.show()
+        self.qt.processEvents()
+        self.assertEqual(scroll.value(), scroll.maximum())
+        self.assertTrue(w.toolbar_scroll.viewport().rect().contains(
+            w.settings_button.mapTo(w.toolbar_scroll.viewport(), w.settings_button.rect().center())))
+        w.ai_chat_btn.show()
+        self.qt.processEvents()
+        self.assertEqual(scroll.value(), scroll.maximum())
+        self.assertTrue(w.toolbar_scroll.viewport().rect().contains(
+            w.ai_chat_btn.mapTo(w.toolbar_scroll.viewport(), w.ai_chat_btn.rect().center())))
+        w.folder_size_label.hide()
+        self.qt.processEvents()
+        self.assertEqual(scroll.value(), scroll.maximum())
         w.resize(1800, 650)
         self.qt.processEvents()
+        self.assertLessEqual(w.git_status_label.width(), w.git_status_label.maximumWidth())
         self.assertEqual(scroll.maximum(), 0)
-        self.assertFalse(w.toolbar_scroll_right.isVisible())
 
     def test_native_titlebar_hit_testing_and_maximized_geometry(self):
         w = self.window
@@ -388,8 +574,8 @@ class ContextControlsTests(unittest.TestCase):
                 x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
                 packed = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
                 self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, packed), expected)
-            label = w.title_label.mapTo(w, w.title_label.rect().center())
-            x, y = origin[0] + round(label.x() * scale), origin[1] + round(label.y() * scale)
+            drag_space = w.titlebar_drag_space.mapTo(w, w.titlebar_drag_space.rect().center())
+            x, y = origin[0] + round(drag_space.x() * scale), origin[1] + round(drag_space.y() * scale)
             packed = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
             self.assertEqual(native.user32.SendMessageW(native.hwnd, 0x0084, 0, packed), 2)
 

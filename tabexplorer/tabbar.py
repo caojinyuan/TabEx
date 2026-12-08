@@ -1,4 +1,4 @@
-"""标签栏、标签列表与拖放标签控件。"""
+"""标签栏与拖放标签控件。"""
 
 import os
 from time import monotonic
@@ -6,8 +6,7 @@ from time import monotonic
 from PyQt5.QtCore import QEasingCurve, QEvent, QPoint, QRect, QSize, Qt, QTimer, QVariantAnimation, pyqtSignal
 from PyQt5.QtGui import QCursor, QDragEnterEvent, QDropEvent
 from PyQt5.QtWidgets import (
-    QDialog, QHeaderView, QLineEdit, QMenuBar, QTabBar, QTabWidget, QToolButton, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout, QStyle, QStyleOptionTab, QStylePainter, QToolTip,
+    QMenuBar, QTabBar, QTabWidget, QToolButton, QStyle, QStyleOptionTab, QStylePainter, QToolTip,
 )
 
 from . import theme as _theme
@@ -286,87 +285,6 @@ def _tab_display_labels(paths):
             label += f' [{seen[normalized[index]]}]'
         labels.append(label)
     return labels
-
-
-class TabListDialog(QDialog):
-    def __init__(self, owner):
-        super().__init__(owner)
-        self.owner = owner
-        self.setWindowTitle(tr('查找标签'))
-        self.resize(720, 400)
-        layout = QVBoxLayout(self)
-        self.filter_input = QLineEdit(self)
-        self.filter_input.setPlaceholderText(tr('名称或路径'))
-        self.filter_input.setClearButtonEnabled(True)
-        layout.addWidget(self.filter_input)
-        self.table = QTreeWidget(self)
-        self.table.setHeaderLabels([tr('标签'), tr('路径'), tr('位置')])
-        self.table.setRootIsDecorated(False)
-        self.table.setUniformRowHeights(True)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionMode(QTreeWidget.SingleSelection)
-        self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 180)
-        self.table.setColumnWidth(2, 70)
-        layout.addWidget(self.table)
-        self.entries = []
-        owner._refresh_tab_labels()
-        for side, (tabs, stack) in enumerate(owner._all_groups()):
-            for index in range(min(tabs.count(), stack.count())):
-                pane = stack.widget(index)
-                path = str(getattr(pane, 'current_path', '') or '')
-                item = QTreeWidgetItem([tabs.tabText(index), path, tr('左侧') if side == 0 else tr('右侧')])
-                item.setIcon(0, tabs.tabIcon(index))
-                item.setToolTip(1, path)
-                item.setData(0, Qt.UserRole, len(self.entries))
-                self.entries.append(pane)
-                self.table.addTopLevelItem(item)
-        self.filter_input.textChanged.connect(self.filter_tabs)
-        self.filter_input.returnPressed.connect(self.activate_selected)
-        self.filter_input.installEventFilter(self)
-        self.table.itemActivated.connect(self.activate_selected)
-        self.filter_tabs('')
-        self.filter_input.setFocus()
-
-    def filter_tabs(self, text):
-        words = text.casefold().split()
-        first = None
-        for index in range(self.table.topLevelItemCount()):
-            item = self.table.topLevelItem(index)
-            value = ' '.join(item.text(column) for column in range(3)).casefold()
-            visible = all(word in value for word in words)
-            item.setHidden(not visible)
-            if visible and first is None:
-                first = item
-        self.table.setCurrentItem(first)
-
-    def eventFilter(self, watched, event):
-        if watched is self.filter_input and event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Down, Qt.Key_Up):
-            visible = [self.table.topLevelItem(index) for index in range(self.table.topLevelItemCount())
-                       if not self.table.topLevelItem(index).isHidden()]
-            if visible:
-                selected = self.table.currentItem()
-                index = visible.index(selected) if selected in visible else 0
-                index = max(0, min(len(visible) - 1, index + (1 if event.key() == Qt.Key_Down else -1)))
-                self.table.setCurrentItem(visible[index])
-                self.table.scrollToItem(visible[index])
-            return True
-        return super().eventFilter(watched, event)
-
-    def activate_selected(self, *args):
-        item = self.table.currentItem()
-        if item is None or item.isHidden():
-            return
-        target = self.entries[item.data(0, Qt.UserRole)]
-        for tabs, stack in self.owner._all_groups():
-            for index in range(stack.count()):
-                if stack.widget(index) is target:
-                    tabs.setCurrentIndex(index)
-                    self.owner.set_active_pane_to_group(tabs)
-                    self.accept()
-                    return
-        item.setHidden(True)
-        self.table.setCurrentItem(None)
 
 
 class CustomTabBar(QTabBar):
@@ -810,7 +728,7 @@ class CustomTabBar(QTabBar):
             name = str(getattr(head, 'tab_group_name', '') or '').strip()
             collapsed = bool(getattr(head, 'tab_group_collapsed', False))
             if collapsed and start < current <= end:
-                # 折叠组中的隐藏标签被选中（快捷键、查找标签等）时自动展开
+                # 折叠组中的隐藏标签被选中时自动展开
                 collapsed = False
             for index in range(start, end + 1):
                 grouped.add(index)

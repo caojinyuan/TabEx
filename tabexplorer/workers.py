@@ -92,7 +92,7 @@ class GitStatusWorker(QThread):
     def run(self):
         try:
             result = subprocess.run(
-                # 状态栏仅读状态，不写回索引触发 TortoiseGit 等文件监听器。
+                # 仅读状态，不写回索引触发 TortoiseGit 等文件监听器。
                 [self.git_exe, '--no-optional-locks', 'status', '--porcelain=v1', '-b', '--untracked-files=normal'],
                 cwd=self.repo_root,
                 capture_output=True, text=True, timeout=3,
@@ -125,7 +125,7 @@ class GitStatusWorker(QThread):
             is_clean = (staged == 0 and modified == 0 and untracked == 0)
             repo_root = os.path.normpath(self.repo_root)
             repo_name = os.path.basename(repo_root) or repo_root  # 仓库在盘符根目录时显示盘符
-            name_color = _theme.color('statusbar-emphasis-fg')
+            name_color = _theme.titlebar_text(_theme.color('link-fg'))
 
             def _name(text):
                 return f'<span style="color:{name_color};font-weight:bold">{html.escape(text)}</span>'
@@ -134,17 +134,17 @@ class GitStatusWorker(QThread):
             if branch:
                 parts.append(tr("分支: {}").format(_name(branch)))
             if is_clean:
-                parts.append(f'<span style="color:{_theme.status_color("#2e7d32")};font-weight:bold">{tr("✔ 无更改")}</span>')
+                parts.append(f'<span style="color:{_theme.titlebar_text(_theme.fg("#2e7d32"))};font-weight:bold">{tr("✔ 无更改")}</span>')
             else:
                 def _color(label, value, color_pos, color_zero='#2e7d32'):
-                    color = _theme.status_color(color_pos if value > 0 else color_zero)
+                    color = _theme.titlebar_text(_theme.fg(color_pos if value > 0 else color_zero))
                     return f'<span style="color:{color}">{label} {value}</span>'
                 status_parts = [
-                    _color(tr("暂存(Add)"), staged, "#d32f2f"),
-                    _color(tr("修改(Commit)"), modified, "#d32f2f"),
-                    _color(tr("未跟踪(待Add)"), untracked, "#f9a825"),
+                    _color(tr("暂存"), staged, "#d32f2f"),
+                    _color(tr("修改"), modified, "#d32f2f"),
+                    _color(tr("未跟踪"), untracked, "#f9a825"),
                 ]
-                parts.append('  '.join(status_parts))
+                parts.append(' '.join(status_parts))
             summary = ' | '.join(parts)
             self.completed.emit(self.dir_path, self.repo_root, summary)
         except Exception:

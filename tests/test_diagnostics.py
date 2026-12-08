@@ -427,91 +427,44 @@ class QtDiagnosticsTests(unittest.TestCase):
 
         tab = SimpleNamespace(current_path=r'C:\work', _get_ieb_selection_count=Mock(return_value=2),
                               _get_ieb_selected_paths=Mock(return_value=[r'C:\work\one']),
-                              confirm_delete_selected_paths=Mock())
+                              _run_file_batch_op=Mock())
         with patch('tabexplorer.explorer_tab.show_toast') as toast:
             self.assertTrue(FileExplorerTab.recycle_selected_from_shell(tab))
             toast.assert_called_once()
-        tab.confirm_delete_selected_paths.assert_not_called()
+        tab._run_file_batch_op.assert_not_called()
         tab._get_ieb_selected_paths.return_value = [r'C:\work\one', r'C:\work\two']
         self.assertTrue(FileExplorerTab.recycle_selected_from_shell(tab))
-        tab.confirm_delete_selected_paths.assert_called_once_with(
-            [r'C:\work\one', r'C:\work\two'], op_type='shell_delete')
+        tab._run_file_batch_op.assert_called_once_with(
+            'shell_delete', [r'C:\work\one', r'C:\work\two'])
         tab.current_path = 'shell:RecycleBinFolder'
         self.assertFalse(FileExplorerTab.recycle_selected_from_shell(tab))
 
-    def test_recycle_confirmation_has_localized_buttons_and_no_details(self):
+    def test_recycle_starts_without_confirmation_and_keeps_busy_guard(self):
         from types import MethodType
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtWidgets import QDialogButtonBox, QMessageBox, QPushButton, QWidget
-        from tabexplorer.explorer_tab import FileExplorerTab
-
-        for language, yes_text, no_text in (('zh', '是', '否'), ('en', 'Yes', 'No')):
-            for choice in (QMessageBox.Yes, QMessageBox.No):
-                with self.subTest(language=language, choice=choice), \
-                        patch('tabexplorer.i18n._app_language', language), \
-                        patch.object(QMessageBox, 'open'):
-                    host = QWidget()
-                    host._run_file_batch_op = Mock()
-                    host._on_delete_confirm_finished = MethodType(
-                        FileExplorerTab._on_delete_confirm_finished, host)
-                    FileExplorerTab.confirm_delete_selected_paths(host, [r'C:\work\item'], 'shell_delete')
-                    box = host.findChild(QMessageBox)
-                    yes, no = box.button(QMessageBox.Yes), box.button(QMessageBox.No)
-                    self.assertEqual((yes.text(), no.text()), (yes_text, no_text))
-                    self.assertIs(box.defaultButton(), yes)
-                    self.assertIs(box.escapeButton(), no)
-                    self.assertEqual(box.detailedText(), '')
-                    self.assertEqual(len(box.findChildren(QPushButton)), 2)
-                    self.assertEqual(box.findChild(QDialogButtonBox).layout().spacing(), 20)
-                    self.assertEqual(int(box.windowFlags() & Qt.WindowContextHelpButtonHint), 0)
-                    self.assertNotEqual(int(box.windowFlags() & Qt.WindowCloseButtonHint), 0)
-                    self.assertEqual(box.windowModality(), Qt.WindowModal)
-                    self.assertIn('margin: 0 4px', box.styleSheet())
-                    self.assertIn('border: 1px solid', box.styleSheet())
-                    box.button(choice).click()
-                    if choice == QMessageBox.Yes:
-                        host._run_file_batch_op.assert_called_once_with('shell_delete', [r'C:\work\item'])
-                    else:
-                        host._run_file_batch_op.assert_not_called()
-                    host.close()
-                    host.deleteLater()
-
-    def test_recycle_confirmation_enter_accepts_and_escape_cancels(self):
-        from types import MethodType
-        from PyQt5.QtCore import Qt
-        from PyQt5.QtTest import QTest
         from PyQt5.QtWidgets import QMessageBox, QWidget
         from tabexplorer.explorer_tab import FileExplorerTab
 
-        original_open = QMessageBox.open
-
-        def open_hidden(box):
-            box.setAttribute(Qt.WA_DontShowOnScreen, True)
-            original_open(box)
-
-        cases = ((Qt.Key_Return, False), (Qt.Key_Enter, False),
-                 (Qt.Key_Escape, False), (Qt.Key_Return, True))
-        for key, focus_no in cases:
-            with self.subTest(key=key, focus_no=focus_no), patch.object(QMessageBox, 'open', open_hidden):
-                host = QWidget()
-                host.setAttribute(Qt.WA_DontShowOnScreen, True)
-                host._run_file_batch_op = Mock()
-                host._on_delete_confirm_finished = MethodType(
-                    FileExplorerTab._on_delete_confirm_finished, host)
-                FileExplorerTab.confirm_delete_selected_paths(host, [r'C:\work\item'], 'shell_delete')
-                box = host.findChild(QMessageBox)
-                self.assertIs(box.focusWidget(), box.button(QMessageBox.Yes))
-                target = box
-                if focus_no:
-                    target = box.button(QMessageBox.No)
-                    target.setFocus(Qt.OtherFocusReason)
-                QTest.keyClick(target, key)
-                if key == Qt.Key_Escape or focus_no:
-                    host._run_file_batch_op.assert_not_called()
-                else:
-                    host._run_file_batch_op.assert_called_once_with('shell_delete', [r'C:\work\item'])
-                host.close()
-                host.deleteLater()
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        host.current_path = r'C:\work'
+        host._get_ieb_selection_count = Mock(return_value=1)
+        host._get_ieb_selected_paths = Mock(return_value=[r'C:\work\item'])
+        host._run_file_batch_op = MethodType(FileExplorerTab._run_file_batch_op, host)
+        host.main_window = Mock(config={})
+        panel = host.main_window.get_file_task_panel.return_value
+        with patch.object(QMessageBox, 'open') as confirm, \
+                patch('tabexplorer.explorer_tab.show_toast') as toast:
+            self.assertTrue(FileExplorerTab.recycle_selected_from_shell(host))
+            panel.start_task.assert_called_once_with(
+                'shell_delete', [r'C:\work\item'], None, 0, tab=host, conflict_actions=None)
+            confirm.assert_not_called()
+            panel.start_task.reset_mock()
+            toast.reset_mock()
+            host._file_op_worker = Mock()
+            host._file_op_worker.isRunning.return_value = True
+            self.assertTrue(FileExplorerTab.recycle_selected_from_shell(host))
+            panel.start_task.assert_not_called()
+            toast.assert_called_once()
 
     def test_shell_delete_probe_records_enabled_state_and_stops(self):
         import ctypes

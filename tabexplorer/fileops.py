@@ -708,7 +708,6 @@ class FileTaskPanel(QDialog):
         worker.completed.connect(self.task_completed)
         worker.finished.connect(self.thread_finished)
         if tab is not None:
-            worker.progress.connect(tab._on_file_batch_op_progress)
             worker.completed.connect(tab._on_file_batch_op_finished)
             tab._file_op_worker = worker
         self.timer.start()

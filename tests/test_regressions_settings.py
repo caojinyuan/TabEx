@@ -419,7 +419,7 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertIs(config['auto_update_check'], False)
 
     def test_settings_update_link_hides_repository_address(self):
-        """设置窗口的“检查更新”只显示“打开发布页”链接文字，链接仍指向发布页；窗口内任何文字和提示都不出现仓库地址或作者账号。
+        """设置窗口显示当前版本与发布页链接，窗口内任何文字和提示都不出现仓库地址或作者账号。
 
         场景：中英文界面各打开一次设置窗口，把富文本转成实际显示的文字后检查。
         """
@@ -434,7 +434,9 @@ class HotkeyAndUpdateTests(unittest.TestCase):
             document.setHtml(text)
             return document.toPlainText()
 
-        for language, link_text in (('zh', '检查更新: 打开发布页'), ('en', 'Check for Updates: Open Releases')):
+        for language, link_text in (
+                ('zh', f'检查更新: 当前版本：v{self.module.APP_VERSION} 打开发布页'),
+                ('en', f'Check for Updates: Current version: v{self.module.APP_VERSION} Open Releases')):
             with self.subTest(language=language):
                 self.module._set_app_language(language)
                 dialog = self.module.SettingsDialog({})
@@ -442,6 +444,7 @@ class HotkeyAndUpdateTests(unittest.TestCase):
                 links = [label for label in dialog.findChildren(QLabel) if f'href="{page}"' in label.text()]
                 self.assertEqual([shown(label.text()) for label in links], [link_text])
                 self.assertTrue(links[0].openExternalLinks())
+                self.assertEqual(links[0].alignment() & Qt.AlignHorizontal_Mask, Qt.AlignRight)
                 for widget in dialog.findChildren(QWidget):
                     texts = [widget.toolTip()]
                     if isinstance(widget, (QLabel, QAbstractButton)):
@@ -451,6 +454,96 @@ class HotkeyAndUpdateTests(unittest.TestCase):
                     for text in texts:
                         self.assertNotIn('github.com', text)
                         self.assertNotIn(account, text)
+
+    def test_general_page_contains_language_theme_and_update_controls(self):
+        from PyQt5.QtWidgets import QDialogButtonBox, QLabel, QScrollArea, QWidget
+
+        self.addCleanup(self.module._set_app_language, self.module._app_language)
+        for language in ('zh', 'en'):
+            with self.subTest(language=language):
+                self.module._set_app_language(language)
+                owner = QWidget()
+                owner.check_for_updates = Mock()
+                dialog = self.module.SettingsDialog(
+                    {'language': language, 'theme': 'light', 'auto_update_check': True}, owner)
+                self.addCleanup(owner.deleteLater)
+                dialog._auto_height_timer.stop()
+                dialog.setFixedHeight(450)
+                dialog.show()
+                self.app.processEvents()
+                page = dialog.settings_tabs.widget(0)
+                self.assertIsInstance(page, QScrollArea)
+                controls = (dialog.lang_combo, dialog.theme_combo, dialog.check_update_button, dialog.auto_update_cb)
+                for control in controls:
+                    self.assertTrue(page.isAncestorOf(control))
+                link = next(label for label in page.findChildren(QLabel)
+                            if f'href="{self.module.UPDATE_RELEASES_PAGE}"' in label.text())
+                self.assertEqual(dialog.lang_combo.currentData(), language)
+                self.assertEqual(dialog.theme_combo.currentData(), 'light')
+                self.assertTrue(dialog.auto_update_cb.isChecked())
+                self.assertGreater(page.verticalScrollBar().maximum(), 0)
+                for control in (*controls, link):
+                    page.ensureWidgetVisible(control)
+                    self.app.processEvents()
+                    center = control.mapTo(page.viewport(), control.rect().center())
+                    self.assertTrue(page.viewport().rect().contains(center))
+                dialog.check_update_button.click()
+                owner.check_for_updates.assert_called_once_with(manual=True)
+                dialog.settings_tabs.setCurrentIndex(1)
+                self.app.processEvents()
+                for control in (*controls, link):
+                    self.assertFalse(control.isVisible())
+                self.assertTrue(dialog.findChild(QDialogButtonBox).isVisible())
+                dialog.close()
+
+    def test_general_page_values_are_saved(self):
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer.persistence import ConfigStore
+
+        self.addCleanup(self.module._set_app_language, self.module._app_language)
+        with tempfile.TemporaryDirectory() as directory:
+            store = ConfigStore(os.path.join(directory, 'config.json'))
+            config = store.load()
+            config['language'] = 'zh'
+            parent = QWidget()
+            self.addCleanup(parent.deleteLater)
+            parent.config = config
+            parent.save_config = lambda: store.save(parent.config)
+            parent.apply_tortoisegit_buttons_config = Mock()
+            parent.setup_shortcuts = Mock()
+            dialog = self.module.SettingsDialog(config, parent)
+            self.addCleanup(dialog.deleteLater)
+            dialog.lang_combo.setCurrentIndex(dialog.lang_combo.findData('en'))
+            dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData('light'))
+            dialog.auto_update_cb.setChecked(True)
+            dialog.auto_startup_cb.setChecked(False)
+            with patch.object(dialog, '_is_auto_startup_enabled', return_value=False), \
+                    patch('PyQt5.QtWidgets.QMessageBox.information'):
+                dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            restored = store.load()
+            self.assertEqual((restored['language'], restored['theme'], restored['auto_update_check']),
+                             ('en', 'light', True))
+
+    def test_resource_setting_preserves_legacy_value_without_bottom_statusbar_option(self):
+        import json
+        from PyQt5.QtWidgets import QCheckBox
+        from tabexplorer.persistence import ConfigStore
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'config.json')
+            Path(path).write_text(json.dumps({'show_bottom_statusbar': False,
+                                               'show_resource_usage_in_statusbar': True}), encoding='utf-8')
+            config = ConfigStore(path).load()
+            self.assertNotIn('show_bottom_statusbar', config)
+            self.assertTrue(config['show_resource_usage_in_statusbar'])
+            dialog = self.module.SettingsDialog(config)
+            self.addCleanup(dialog.deleteLater)
+            self.assertTrue(dialog.resource_usage_cb.isChecked())
+            self.assertEqual(dialog.resource_usage_cb.text(), self.module.tr('顶部显示 CPU/内存占用'))
+            self.assertFalse(hasattr(dialog, 'bottom_statusbar_cb'))
+            self.assertNotIn(self.module.tr('显示底部状态栏（状态/CPU信息）'),
+                             [box.text() for box in dialog.findChildren(QCheckBox)])
 
 
 class BookmarkDataTests(unittest.TestCase):
@@ -835,6 +928,36 @@ class ThemeTests(unittest.TestCase):
                                             f'{text} on {background}')
         self.module.set_theme('light')
         self.assertEqual(widget.styleSheet(), 'QWidget { background: #ffffff; color: #3b3b3b; border: 1px solid #d0d0d0; }')
+
+    def test_titlebar_status_colors_are_readable_in_every_theme(self):
+        from tabexplorer import theme
+
+        original = theme.current_theme_id()
+        try:
+            for theme_id in theme.THEME_MODES[1:]:
+                theme.set_theme(theme_id)
+                for value in (theme.color('link-fg'), *(theme.fg(c) for c in
+                              ('#2e7d32', '#d32f2f', '#f9a825', '#e67700'))):
+                    with self.subTest(theme=theme_id, color=value):
+                        self.assertGreaterEqual(
+                            theme._contrast(theme.titlebar_text(value), theme.color('titlebar-bg')), 4.5)
+        finally:
+            theme.set_theme(original)
+
+    def test_resource_chip_colors_are_readable_in_every_theme(self):
+        from tabexplorer import theme
+
+        original = theme.current_theme_id()
+        try:
+            for theme_id in theme.THEME_MODES[1:]:
+                theme.set_theme(theme_id)
+                background = theme.color('resource-chip-bg')
+                for value in (theme.color('titlebar-fg'), theme.fg('#e67700'), theme.fg('#d32f2f')):
+                    with self.subTest(theme=theme_id, color=value):
+                        self.assertGreaterEqual(
+                            theme._contrast(theme.titlebar_text(value, background), background), 4.5)
+        finally:
+            theme.set_theme(original)
 
     def test_literal_colors_follow_theme_tint_and_contrast(self):
         """字面颜色按主题换算：带色调主题的白底变为主题底色，高对比度主题的边框改为对比色，Light+ 保持原样。"""

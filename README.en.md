@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current version: v4.39.** Recycle operations run in a separate process to avoid blocking tabs when deleting large folders. See the [changelog](docs/DESIGN.md#changes).
+**Current source version: v4.40.** The title bar and settings are streamlined, CPU/memory and Git status move to the top, and ordinary deletion no longer requires an app confirmation. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -41,7 +41,7 @@ Press `Ctrl+D` to bookmark the current folder and optionally create a bookmark f
 <details>
 <summary>Title-bar launcher: drop EXE or LNK files, launch, reorder, and remove</summary>
 
-Drop an `.exe` or `.lnk` onto “+ Drop apps or shortcuts” in the title bar. Click to launch, drag to reorder, or right-click to remove the entry without deleting its original file. When the window is narrow, use the arrows at either end of the title bar to scroll the launcher buttons.
+Drop an `.exe` or `.lnk` onto “+ Drop apps or shortcuts” in the title bar. Click to launch, drag to reorder, or right-click to remove the entry without deleting its original file. In a narrow window, right-side buttons take priority and left-side information and shortcuts may be clipped; widen the window to show them again.
 
 ![Title-bar launcher demo](docs/demos/launcher.gif)
 
@@ -127,9 +127,9 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Mouse gestures** - Hold the right mouse button and draw in the file area to navigate back/forward, create or close tabs, and more. Gestures have a live trail and direction hint and can be disabled in Settings.
 - ✅ **Optional AI assistant sidebar** - A chat panel on the right can perform folder operations, read and write files, and run scripts with safety confirmations. HTTPS certificates are verified, and API keys are encrypted at rest.
 - ✅ **High-DPI support** - Detects display DPI and scales the UI dynamically for crisp high-resolution displays.
-- ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, status bar, menus, and scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
+- ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, menus, and scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
 - ✅ **Quick Open** - Press `Ctrl+P` to fuzzy-search open tabs, bookmarks, frequent folders, and recently closed tabs, or enter a path directly. Type `>` to switch to feature search.
-- ✅ **Chinese and English UI** - Switch between Chinese and English at the bottom of the Settings window.
+- ✅ **Chinese and English UI** - Switch between Chinese and English on the General settings page.
 - ✅ **Network location disconnect notice** - If a network or mapped drive cannot be opened or times out, the tab shows the reason and “Retry” / “Reconnect” buttons. The notice disappears when the location is available again.
 - ✅ **Pinned tabs** - Pin frequently used folders and restore them at startup.
 - ✅ **TortoiseGit integration** - Title-bar shortcuts open Log, Commit, or Git Bash (requires TortoiseGit or Git for Windows). Can also modify icons for changed files.
@@ -148,7 +148,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **File basket** - Collect path references across folders and search results, deduplicate them, then copy files or paths together. Clearing the basket does not delete source files.
 - ✅ **Copy/move across panes and undo** - Copy or move selected items to the other pane's current folder. Cross-drive moves copy first and delete the source only after a successful copy. Undo the most recent rename or move to restore the previous location.
 - ✅ **Batch rename** - Find and replace (optional regex), change case, and use numbering templates such as `{name}_{n:3}{ext}`. Preview each name live and highlight conflicts.
-- ✅ **Folder sizes** - Calculate the size, file count, and folder count of selected folders (or the current folder) in the background. Results appear in the status bar; the operation can be cancelled.
+- ✅ **Folder sizes** - Calculate selected folders (or the current folder) in the background. Progress appears at the top and the result in a notification; the operation can be cancelled.
 - ✅ **Spacebar preview** - Preview PDFs, spreadsheets, code, images, and firmware. Jump to offsets in BIN files; inspect S19/Intel HEX records; programs and audio/video show file information only.
 - ✅ **Bookmark management** - Hierarchical bookmarks with import/export. Choose a folder-tree location when adding one (defaults to the bookmark bar) and create folders in place. Corrupt bookmarks or configuration are preserved with a warning instead of being overwritten with defaults.
 - ✅ **Lightweight notifications** - Toast messages appear at the bottom right and disappear after five seconds without requiring confirmation.
@@ -159,7 +159,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Update checks** - Disabled by default. Check manually at any time or enable daily checks in Settings; the app only notifies you and does not download updates.
 - ✅ **File-system monitoring** - File changes refresh automatically (watcher with low-frequency polling as a fallback); supports Recycle Bin restoration.
 - ✅ **Smart refresh** - The active tab watches for file changes and refreshes in place without losing selection, scroll position, or view mode. Background tabs refresh less often. A tab's automatic refresh can be paused or resumed from its context menu.
-- ✅ **Smart status bar** - Shows directory item count, selected-item details, total size, and modification time. In Git repositories it also shows repository and branch names plus staged/modified/untracked counts; updates run asynchronously.
+- ✅ **Top resource and Git information** - Optionally display CPU and memory usage; hover over memory usage to see used and total capacity. For the active Git repository, show its name, branch, and staged/modified/untracked counts using asynchronous queries.
 - ✅ **Drag and drop** - Drop folders or breadcrumb paths on the tab bar to open them in new tabs; dropping on a tab group adds them to that group. Folders can also be dropped in the directory tree.
 - ✅ **Multithreaded background copy/delete** - File copy and delete run in the background to reduce UI blocking and can be cancelled.
 - ✅ **Single-instance mode** - Opening a folder from the context menu creates a tab in the existing window.
@@ -265,13 +265,13 @@ Synchronized navigation does **not** link scroll position, selection, or file co
 
 - **Create and verify a delivery manifest**: In Tools → File basket, select files (or leave them unselected to use all items), then choose “Export SHA-256 manifest…”. Save the JSON in a common parent folder. Deliver it with the files in the same relative directory structure, then choose “Verify SHA-256 manifest…” in the basket to see the pass count and per-file failures. Only explicitly added files are processed; directories are not traversed recursively. Hashing runs in the background and can be cancelled.
 - Native file-list shortcuts such as `Ctrl+C` / `Ctrl+V` keep their system behavior.
-- In a filesystem folder, `Delete` confirms and recycles selected items in a separate process. Use the Windows progress window to pause or cancel the current item; cancelling in File Tasks stops subsequent items after the current one finishes. `Shift+Delete` remains a Windows operation.
+- In a filesystem folder, `Delete` recycles selected items in a separate process without an app confirmation. Windows may show prompts in special cases. Use the Windows progress window to pause or cancel the current item; cancelling in File Tasks stops subsequent items after the current one finishes. `Shift+Delete` remains a Windows operation.
 - `Alt+C` copies selected items to the internal clipboard; `Alt+V` pastes them into the current folder in the background. `Alt+Delete` permanently deletes selected items after confirmation, without using the Recycle Bin.
 - `Alt+A` swaps the filenames of two selected files after confirmation, preserving each file's extension and contents. For example, `A.txt` and `B.jpg` become `B.txt` and `A.jpg`. The operation is refused if another item already occupies a target name, and it attempts to restore the original names if the swap fails.
 - Use Tools → File tasks to view progress, failures, cancellation, and retry. Press `Alt+Q` to cancel the current background copy/delete. The panel retains the 50 most recent completed tasks; older records are removed automatically.
 - **Batch rename**: Tools → Batch rename… combines find/replace (optional regex; use `\1` for a capture group), filename case conversion, and numbering templates such as `{name}_{n:3}{ext}` to produce `report_001.docx`. Numbering follows filename sort order. Each new name is previewed; conflicts and invalid names are highlighted and block execution.
 - **Undo the most recent rename/move**: Use the Tools menu to restore items from the most recent rename, batch rename, or move. Review the preview before applying. Only one operation can be undone; undo is refused if the files have changed since.
-- **Calculate folder size**: Tools → Calculate selected folder size runs in the background for selected items, or the current folder if nothing is selected. It shows size, file count, and folder count in the status bar. Run it again while it is active to cancel.
+- **Calculate folder size**: Tools → Calculate selected folder size runs in the background for selected items, or the current folder if nothing is selected. Progress appears at the top; results appear in a notification. Run it again while it is active to cancel.
 - To collect files from multiple folders, add selected items to the basket and then copy files or paths together. Clearing the basket does not delete source files.
 
 **Cancel does not roll back completed work**: completed copies and deletes are not automatically undone. Renames and moves can be reversed with “Undo the most recent rename/move”. Finish or cancel outstanding file tasks before exiting.

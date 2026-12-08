@@ -194,7 +194,7 @@ class NativeTitlebar(QAbstractNativeEventFilter):
             raise ctypes.WinError(ctypes.get_last_error())
         scale = window.devicePixelRatioF()
         child = window.childAt(QPoint(int(point.x / scale), int(point.y / scale)))
-        if child in (window.titlebar_widget, window.title_label, window.titlebar_drag_space,
+        if child in (window.titlebar_widget, window.titlebar_drag_space,
                      window.titlebar_tools, window.toolbar_scroll.viewport()):
             return True, 2
         return False, 0

@@ -357,9 +357,13 @@ class PerformanceContractTests(unittest.TestCase):
             request_selected_paths=lambda success, error: callbacks.append((success, error)),
             _run_file_batch_op=Mock())
         host = types.SimpleNamespace(get_active_pane=lambda: tab)
-        with patch('tabexplorer.mainwindow.show_toast'), patch('PyQt5.QtWidgets.QMessageBox') as dialog:
+        with patch('tabexplorer.mainwindow.show_toast'), patch('tabexplorer.mainwindow.QTimer'), \
+                patch('PyQt5.QtWidgets.QMessageBox') as dialog:
             dialog.Warning, dialog.Yes, dialog.No = 2, 1, 0
+            dialog.ActionRole = 3
             box = dialog.return_value
+            box.buttons.return_value = [Mock()]
+            box.buttonRole.return_value = dialog.ActionRole
             box.exec_.return_value = 1
             MainWindow.permanently_delete_selected(host)
             tab._shell_navigation_generation = 1
@@ -371,6 +375,62 @@ class PerformanceContractTests(unittest.TestCase):
             callbacks.pop()[0]([r'C:\work\new.txt'])
             box.setDetailedText.assert_called_once_with(r'C:\work\new.txt')
             tab._run_file_batch_op.assert_called_once_with('permanent_delete', [r'C:\work\new.txt'])
+
+    def test_permanent_delete_dialog_localization_default_and_cancel(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QMessageBox, QWidget
+        from tabexplorer.mainwindow import MainWindow
+
+        if self.app.platformName() == 'offscreen':
+            self.skipTest('Qt offscreen plugin crashes when showing a message box with details')
+        for language, yes, no, show, hide in (
+                ('zh', '是', '否', '显示详情...', '隐藏详情...'),
+                ('en', 'Yes', 'No', 'Show Details...', 'Hide Details...')):
+            for key, expected_result in ((Qt.Key_Return, QMessageBox.Yes), (Qt.Key_Escape, QMessageBox.No)):
+                with self.subTest(language=language, key=key):
+                    host = QWidget()
+                    host.setAttribute(Qt.WA_DontShowOnScreen)
+                    tab = types.SimpleNamespace(_run_file_batch_op=Mock())
+                    host.get_active_pane = lambda: tab
+                    snapshots = []
+
+                    def execute(box):
+                        box.setAttribute(Qt.WA_DontShowOnScreen)
+                        box.show()
+                        self.app.processEvents()
+                        details = next(button for button in box.buttons()
+                                       if box.buttonRole(button) == QMessageBox.ActionRole)
+                        snapshots.append((box.button(QMessageBox.Yes).text(), box.button(QMessageBox.No).text(),
+                                          details.text(), box.defaultButton(), box.focusWidget(),
+                                          box.button(QMessageBox.Yes), box.detailedText()))
+                        details.click()
+                        self.app.processEvents()
+                        snapshots.append(details.text())
+                        details.click()
+                        self.app.processEvents()
+                        snapshots.append(details.text())
+                        box.button(QMessageBox.Yes).setFocus()
+                        QTest.keyClick(box, key)
+                        return box.result()
+
+                    with patch('tabexplorer.i18n._app_language', language), \
+                            patch('tabexplorer.mainwindow._request_live_tab_selection',
+                                  side_effect=lambda _host, _tab, callback: callback([r'C:\work\file.txt'])), \
+                            patch.object(QMessageBox, 'exec_', execute):
+                        MainWindow.permanently_delete_selected(host)
+                    actual_yes, actual_no, actual_show, default, focus, yes_button, path = snapshots[0]
+                    self.assertEqual((actual_yes, actual_no, actual_show, snapshots[1], snapshots[2]),
+                                     (yes, no, show, hide, show))
+                    self.assertIs(default, yes_button)
+                    self.assertIs(focus, yes_button)
+                    self.assertEqual(path, r'C:\work\file.txt')
+                    if expected_result == QMessageBox.Yes:
+                        tab._run_file_batch_op.assert_called_once_with('permanent_delete', [path])
+                    else:
+                        tab._run_file_batch_op.assert_not_called()
+                    host.close()
+                    host.deleteLater()
 
     def test_split_move_rejects_stale_destination(self):
         from tabexplorer.mainwindow import MainWindow

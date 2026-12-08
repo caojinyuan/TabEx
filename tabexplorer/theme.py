@@ -117,6 +117,7 @@ def _complete_colors(dark, prominent, colors):
     put('titlebar-bg', tokens['chrome-bg'])
     put('titlebar-fg', tokens['chrome-fg'])
     put('titlebar-border', tokens['chrome-border'])
+    put('resource-chip-bg', _mix(tokens['titlebar-bg'], tokens['titlebar-fg'], 0.08))
     put('window-border', None)  # Windows 11 系统窗口边框色；None 为系统默认
     put('toolbar-hover-bg', '#5A5D5E50' if dark else '#B8B8B850')
     put('toolbar-active-bg', '#63666780' if dark else '#A6A6A680')
@@ -673,6 +674,21 @@ def line(value):
 def status_color(value):
     """状态栏里的彩色文字：强调色底的状态栏（Light+/Dark+）统一用状态栏前景色，否则按主题换算。"""
     return color('statusbar-fg') if _current.prominent_statusbar else fg(value)
+
+
+def titlebar_text(value, background=None):
+    """Keep title-bar text legible while retaining as much of its original color as possible."""
+    background = background or color('titlebar-bg')
+    if _contrast(value, background) >= 4.5:
+        return value
+    toward = color('titlebar-fg')
+    if _contrast(toward, background) < 4.5:
+        toward = max(('#000000', '#FFFFFF'), key=lambda candidate: _contrast(candidate, background))
+    for step in range(1, 21):
+        adjusted = _mix(value, toward, step / 20.0)
+        if _contrast(adjusted, background) >= 4.5:
+            return adjusted
+    return toward
 
 
 def group_chip_colors(group_color):

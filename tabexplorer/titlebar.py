@@ -4,7 +4,6 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget
 
 from . import theme as _theme
-from .constants import APP_VERSION
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .title_shortcuts import TitleShortcutBar
@@ -15,7 +14,7 @@ class TitlebarMixin:
     """由 MainWindow 继承；按钮外观统一由主题样式和图标决定。"""
 
     def create_custom_titlebar(self, main_layout):
-        """创建版本、启动区和工具按钮的一行标题栏。"""
+        """创建启动区和工具按钮的一行标题栏。"""
         # 根据DPI调整工具栏高度（多 1px 给底部分隔线）
         titlebar_height = int(36 * getattr(self, 'dpi_scale', 1.0)) + 1
         titlebar = QWidget()
@@ -27,9 +26,6 @@ class TitlebarMixin:
         titlebar_layout = QHBoxLayout(titlebar)
         titlebar_layout.setContentsMargins(10, 0, 8, 0)
         titlebar_layout.setSpacing(2)
-        self.title_label = QLabel(f"TabEx v{APP_VERSION}", titlebar)
-        _theme.bind_style(self.title_label, "QLabel { color: @titlebar-fg; }")
-        titlebar_layout.addWidget(self.title_label)
         self.titlebar_drag_space = QWidget(titlebar)
         self.titlebar_drag_space.setFixedWidth(int(12 * self.dpi_scale))
         titlebar_layout.addWidget(self.titlebar_drag_space)
@@ -44,28 +40,32 @@ class TitlebarMixin:
         tools_layout = QHBoxLayout(tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
         tools_layout.setSpacing(2)
+        self.resource_label = QWidget(tools)
+        resource_layout = QHBoxLayout(self.resource_label)
+        resource_layout.setContentsMargins(0, 0, 0, 0)
+        resource_layout.setSpacing(4)
+        self.cpu_usage_label = QLabel(self.resource_label)
+        self.memory_usage_label = QLabel(self.resource_label)
+        for label in (self.cpu_usage_label, self.memory_usage_label):
+            _theme.bind_style(label, "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
+                                     " border-radius: 5px; padding: 2px 6px; }")
+            resource_layout.addWidget(label, 0, Qt.AlignVCenter)
+        self.resource_label.hide()
+        tools_layout.addWidget(self.resource_label)
+        self.git_status_label = QLabel(tools)
+        self.folder_size_label = QLabel(tools)
+        for label in (self.git_status_label, self.folder_size_label):
+            _theme.bind_style(label, "QLabel { color: @titlebar-fg; padding: 0 1px; }")
+            label.hide()
+            tools_layout.addWidget(label)
+        self.git_status_label.setMaximumWidth(int(420 * self.dpi_scale))
+        self.folder_size_label.setMaximumWidth(int(360 * self.dpi_scale))
         tools_layout.addStretch(1)
         self.toolbar_scroll.setWidget(tools)
-        self.toolbar_scroll_left = QToolButton(titlebar)
-        self.toolbar_scroll_right = QToolButton(titlebar)
-        for button, arrow, tip in ((self.toolbar_scroll_left, Qt.LeftArrow, tr('向左滚动工具栏')),
-                                   (self.toolbar_scroll_right, Qt.RightArrow, tr('向右滚动工具栏'))):
-            button.setArrowType(arrow)
-            button.setToolTip(tip)
-            button.setAccessibleName(tip)
-            button.setFixedSize(int(20 * self.dpi_scale), titlebar_height - 1)
-            button.hide()
         scrollbar = self.toolbar_scroll.horizontalScrollBar()
-        self.toolbar_scroll_left.clicked.connect(
-            lambda: scrollbar.setValue(scrollbar.value() - max(1, scrollbar.pageStep())))
-        self.toolbar_scroll_right.clicked.connect(
-            lambda: scrollbar.setValue(scrollbar.value() + max(1, scrollbar.pageStep())))
-        scrollbar.rangeChanged.connect(lambda low, high: (
-            self.toolbar_scroll_left.setVisible(high > low),
-            self.toolbar_scroll_right.setVisible(high > low)))
-        titlebar_layout.addWidget(self.toolbar_scroll_left)
+        # Clip the left side first when the available width changes.
+        scrollbar.rangeChanged.connect(lambda low, high: scrollbar.setValue(high))
         titlebar_layout.addWidget(self.toolbar_scroll, 1)
-        titlebar_layout.addWidget(self.toolbar_scroll_right)
         titlebar_layout = tools_layout
         
         # 保存引用（兼容其他代码对 titlebar_widget 的引用）
@@ -182,13 +182,7 @@ class TitlebarMixin:
         titlebar_layout.addWidget(self.reopen_tab_button)
 
         from PyQt5.QtWidgets import QStyle
-        self.tab_list_button = QToolButton(self)
-        self.tab_list_button.setToolTip(tr('查找标签'))
-        self.tab_list_button.setFixedSize(btn_size, btn_size)
-        _set_tool_icon(self.tab_list_button, 'view-list-details', QStyle.SP_FileDialogListView)
-        self.tab_list_button.clicked.connect(self.show_tab_list)
-        titlebar_layout.addWidget(self.tab_list_button)
-        
+
         # 搜索按钮
         self.search_button = QPushButton("⌕")
         self.search_button.setToolTip(_toolbar_hotkey_tooltip(self, 'search_button'))
@@ -287,8 +281,6 @@ class TitlebarMixin:
             ' border-color: @toolbar-checked-border; }'
             'QPushButton:focus, QToolButton:focus { border-color: @focus-border; }'
         )
-        for button in (self.toolbar_scroll_left, self.toolbar_scroll_right):
-            _theme.bind_style(button, toolbar_style)
         icon_px = max(16, int(16 * self.dpi_scale))
         for button, theme, fallback in icons:
             button.setText('')
@@ -296,7 +288,7 @@ class TitlebarMixin:
             button.setFocusPolicy(Qt.NoFocus)
             _set_tool_icon(button, theme, fallback, icon_px)
             _theme.bind_style(button, toolbar_style)
-        for button in (self.workspace_tools_button, self.file_tasks_button, self.tab_list_button):
+        for button in (self.workspace_tools_button, self.file_tasks_button):
             spec = button.property('tabexIconSpec')
             _set_tool_icon(button, spec[0], QStyle.StandardPixmap(spec[1]), icon_px)
             button.setFocusPolicy(Qt.NoFocus)

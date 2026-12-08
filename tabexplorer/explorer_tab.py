@@ -7,7 +7,7 @@ import time
 from PyQt5.QtCore import pyqtSignal, QDir, QFileSystemWatcher, QObject, QRunnable, Qt, QThreadPool, QTimer
 from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QLabel, QMenu, QProgressBar, QVBoxLayout, QWidget,
 )
 
 from . import theme as _theme
@@ -25,7 +25,7 @@ from .system import (
     detect_notepad_plus_plus, find_git_install_root, HAS_PYWIN, launch_detached, launch_detached_async,
     _retain_thread_until_finished,
 )
-from .hotkeys import _hotkey_hint, _hotkey_text
+from .hotkeys import _hotkey_text
 from .widgets import GestureOverlay, show_toast
 from .workers import GitStatusWorker
 from .search import _search_cache
@@ -912,60 +912,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self._explorer_placeholder.hide()
         layout.addWidget(self._explorer_placeholder)
 
-        # 状态栏（参考系统 Explorer 样式：细高、浅底色、顶部分割线）
-        self.status_bar = QLabel(tr("就绪"))
-        self.status_bar.setFixedHeight(24)
-        self.status_bar.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        _theme.bind_style(
-            self.status_bar,
-            "QLabel { padding: 0px 8px; background: @statusbar-bg; border-top: 1px solid @statusbar-border;"
-            " color: @statusbar-fg; }"
-        )
-        # 支持在状态栏上按住拖动整个软件窗口
-        self._status_drag_pos = None
-        self.status_bar.setCursor(Qt.SizeAllCursor)
-        self.status_bar.mousePressEvent = self._status_bar_mouse_press
-        self.status_bar.mouseMoveEvent = self._status_bar_mouse_move
-        self.status_bar.mouseReleaseEvent = self._status_bar_mouse_release
-        self.status_bar.mouseDoubleClickEvent = self._status_bar_mouse_double_click
-        # 右侧资源占用标签（CPU/内存），默认隐藏，可在设置中开启
-        self.resource_label = QLabel("")
-        self.resource_label.setFixedHeight(24)
-        self.resource_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        _theme.bind_style(
-            self.resource_label,
-            "QLabel { padding: 0px 10px; background: @statusbar-bg; border-top: 1px solid @statusbar-border;"
-            " color: @statusbar-fg; }"
-        )
-        self.resource_label.mouseDoubleClickEvent = self._status_bar_mouse_double_click
-        self.resource_label.hide()
-        self.cancel_file_op_btn = QPushButton(tr("取消"), self)
-        self.cancel_file_op_btn.setFixedHeight(24)
-        self.cancel_file_op_btn.setFixedWidth(52)
-        _theme.bind_style(
-            self.cancel_file_op_btn,
-            "QPushButton { background: @statusbar-bg; border: none; border-top: 1px solid @statusbar-border;"
-            " color: @statusbar-fg; padding: 0 6px; }"
-            "QPushButton:hover { background: @statusbar-hover-bg; }"
-            "QPushButton:pressed { background: @statusbar-hover-bg; }"
-            "QPushButton:disabled { color: @fg-disabled; }"
-        )
-        self.cancel_file_op_btn.setToolTip(_hotkey_hint(getattr(getattr(self, 'main_window', None), 'config', {}),
-                                                        tr("取消当前后台复制/删除"), 'cancel_file_op'))
-        self.cancel_file_op_btn.clicked.connect(self.cancel_current_file_batch_op)
-        self.cancel_file_op_btn.hide()
-        status_row = QHBoxLayout()
-        status_row.setContentsMargins(0, 0, 0, 0)
-        status_row.setSpacing(0)
-        status_row.addWidget(self.cancel_file_op_btn, 0)
-        status_row.addWidget(self.status_bar, 1)
-        status_row.addWidget(self.resource_label, 0)
-        layout.addLayout(status_row)
-        self._bottom_statusbar_visible = True
-        self.set_bottom_statusbar_visible(
-            bool(getattr(getattr(self, 'main_window', None), 'config', {}).get('show_bottom_statusbar', True))
-        )
-
         
         # 异步加载相关
         self.folder_checker = None  # 文件夹大小检查线程
@@ -1036,28 +982,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         
         if self.select_file:
             QTimer.singleShot(1500, lambda: self.select_file_in_explorer(self.select_file))
-
-    def set_bottom_statusbar_visible(self, visible):
-        """显示/隐藏标签页底部状态栏（状态文本、取消按钮、资源信息）。"""
-        visible = bool(visible)
-        self._bottom_statusbar_visible = visible
-        if hasattr(self, 'status_bar') and self.status_bar:
-            self.status_bar.setVisible(visible)
-        if hasattr(self, 'cancel_file_op_btn') and self.cancel_file_op_btn:
-            if visible and getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
-                self.cancel_file_op_btn.show()
-            else:
-                self.cancel_file_op_btn.hide()
-        if hasattr(self, 'resource_label') and self.resource_label:
-            if not visible:
-                self.resource_label.hide()
-                return
-            mw = getattr(self, 'main_window', None)
-            show_res = bool(mw and mw.config.get("show_resource_usage_in_statusbar", False))
-            if show_res and self.resource_label.text().strip():
-                self.resource_label.show()
-            else:
-                self.resource_label.hide()
 
     def _is_mycomputer_shell_target(self, raw_path_or_url):
         """判断目标是否为“此电脑”（shell:MyComputerFolder）。"""
@@ -2026,67 +1950,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
     def blank_double_click(self, event):
         self.go_up(force=True)
 
-    def _status_bar_mouse_press(self, event):
-        """在状态栏按下左键时，开始拖动整个软件窗口。"""
-        if event.button() == Qt.LeftButton:
-            win = self.window()
-            # 优先使用系统原生窗口移动（Qt 5.15+，最大化等情况处理更可靠）
-            handle = win.windowHandle()
-            if handle is not None and hasattr(handle, 'startSystemMove'):
-                try:
-                    if handle.startSystemMove():
-                        self._status_drag_pos = None
-                        event.accept()
-                        return
-                except Exception:
-                    pass
-            self._status_drag_pos = event.globalPos() - win.frameGeometry().topLeft()
-            event.accept()
-            return
-        QLabel.mousePressEvent(self.status_bar, event)
-
-    def _status_bar_mouse_move(self, event):
-        """拖动状态栏时移动整个软件窗口。"""
-        if event.buttons() == Qt.LeftButton and self._status_drag_pos is not None:
-            win = self.window()
-            if not win.isMaximized():
-                win.move(event.globalPos() - self._status_drag_pos)
-            event.accept()
-            return
-        QLabel.mouseMoveEvent(self.status_bar, event)
-
-    def _status_bar_mouse_release(self, event):
-        """结束状态栏拖动。"""
-        self._status_drag_pos = None
-        QLabel.mouseReleaseEvent(self.status_bar, event)
-
-    def _status_bar_mouse_double_click(self, event):
-        """双击底部状态栏：手动触发一次“缩放式”重排刷新，兜底修复路径栏偶发卡死。"""
-        if event.button() != Qt.LeftButton:
-            QLabel.mouseDoubleClickEvent(self.status_bar, event)
-            return
-        try:
-            mw = getattr(self, 'main_window', None)
-            if mw and hasattr(mw, '_manual_statusbar_reflow_refresh'):
-                mw._manual_statusbar_reflow_refresh()
-            else:
-                self._manual_pathbar_rebuild()
-            event.accept()
-        except Exception as e:
-            debug_print(f"[StatusBar] manual reflow refresh failed: {e}")
-            QLabel.mouseDoubleClickEvent(self.status_bar, event)
-
-    def _manual_pathbar_rebuild(self):
-        """仅重建当前标签路径栏（MainWindow 不可用时的兜底）。"""
-        pb = getattr(self, 'path_bar', None)
-        current_path = getattr(self, 'current_path', '')
-        if pb and current_path and not getattr(pb, '_in_edit', False):
-            pb.set_path(current_path)
-            try:
-                pb.force_refresh()
-            except Exception:
-                pass
-
     # 移除 on_document_complete 和 eventFilter 相关内容
 
     def go_up(self, force=False):
@@ -2724,26 +2587,13 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return None
 
     def update_explorer_status(self):
-        """更新嵌入 Explorer 下方状态栏（仅显示 Git 状态）"""
-        if not hasattr(self, 'status_bar'):
-            return
-        try:
-            worker = getattr(self, '_file_op_worker', None)
-            if worker and worker.isRunning():
-                # 后台复制/删除进行中时，保留进度文案，避免被 Git 状态刷新覆盖。
-                return
-        except Exception:
-            pass
+        """刷新顶部 Git 信息并异步更新当前目录的缓存。"""
+        owner = getattr(self, 'main_window', None)
+        if owner is not None and hasattr(owner, '_update_git_status_display'):
+            owner._update_git_status_display()
         path = getattr(self, 'current_path', None)
         if not path or path.startswith('shell:') or '::' in path:
-            self.status_bar.setText('')
             return
-
-        # 只显示 Git 状态摘要（仅读缓存，不阻塞 UI）
-        cache = getattr(self, '_git_status_cache', None)
-        git_summary = cache.get('result') if (cache and cache.get('path') == path) else None
-        self.status_bar.setText(git_summary or '')
-        # 异步刷新 Git 状态（后台线程）
         self._request_git_status_async(path)
 
     def _get_selection_entries(self):
@@ -3002,56 +2852,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if count is None or len(paths) != count or any(not os.path.isabs(p) for p in paths):
             show_toast(self, tr("提示"), tr("无法读取完整的选中项，删除已取消"), level="warning")
             return True
-        self.confirm_delete_selected_paths(paths, op_type='shell_delete')
+        self._run_file_batch_op('shell_delete', paths)
         return True
-
-    def confirm_delete_selected_paths(self, selected_paths, op_type='delete'):
-        if not selected_paths:
-            show_toast(self, tr("提示"), tr("未选择"), level="warning")
-            return
-        if getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
-            show_toast(self, tr("提示"), tr("已有后台文件操作进行中，请稍后"), level="warning")
-            return
-
-        from PyQt5.QtWidgets import QDialogButtonBox, QMessageBox
-        total = len(selected_paths)
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle(tr("确认删除"))
-        box.setText(tr("将选中的 {} 项移入回收站？").format(total))
-        box.setWindowModality(Qt.WindowModal)
-        box.setWindowFlag(Qt.CustomizeWindowHint, True)
-        box.setWindowFlag(Qt.WindowCloseButtonHint, True)
-        box.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.findChild(QDialogButtonBox).layout().setSpacing(20)
-        box.button(QMessageBox.Yes).setText(tr("是"))
-        box.button(QMessageBox.No).setText(tr("否"))
-        box.setDefaultButton(QMessageBox.Yes)
-        box.setEscapeButton(QMessageBox.No)
-        _theme.bind_style(box, """
-            QMessageBox QPushButton {
-                min-width: 76px; padding: 5px 12px; margin: 0 4px;
-                border: 1px solid @input-border; border-radius: 4px;
-                background: @editor-bg; color: @fg;
-            }
-            QMessageBox QPushButton:default {
-                background: @button-bg; color: @button-fg; border-color: @focus-border;
-            }
-            QMessageBox QPushButton:hover {
-                background: @button-hover-bg; color: @button-fg;
-            }
-        """)
-        box.setAttribute(Qt.WA_DeleteOnClose, True)
-        box.finished.connect(lambda result, paths=list(selected_paths), op=op_type:
-                             self._on_delete_confirm_finished(result, paths, op))
-        box.open()
-        box.button(QMessageBox.Yes).setFocus(Qt.OtherFocusReason)
-
-    def _on_delete_confirm_finished(self, result, selected_paths, op_type='delete'):
-        from PyQt5.QtWidgets import QMessageBox
-        if result == QMessageBox.Yes:
-            self._run_file_batch_op(op_type, selected_paths)
 
     def _run_file_batch_op(self, op_type, selected_paths, dst_dir=None, conflict_actions=None):
         if getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
@@ -3072,13 +2874,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
 
         panel = self.main_window.get_file_task_panel()
         panel.start_task(op_type, paths, dst_dir, configured_workers, tab=self, conflict_actions=conflict_actions)
-        if hasattr(self, 'cancel_file_op_btn') and self.cancel_file_op_btn:
-            self.cancel_file_op_btn.setText(tr("取消"))
-            self.cancel_file_op_btn.setEnabled(True)
-            if getattr(self, '_bottom_statusbar_visible', True):
-                self.cancel_file_op_btn.show()
-            else:
-                self.cancel_file_op_btn.hide()
         if op_type == 'copy':
             key = _hotkey_text(getattr(getattr(self, 'main_window', None), 'config', {}), 'cancel_file_op')
             message = (tr("后台复制已开始，可继续操作其他标签页（{} 可取消）").format(key) if key
@@ -3095,11 +2890,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return False
         try:
             worker.request_cancel()
-            if hasattr(self, 'cancel_file_op_btn') and self.cancel_file_op_btn:
-                self.cancel_file_op_btn.setText(tr("取消中"))
-                self.cancel_file_op_btn.setEnabled(False)
-            if hasattr(self, 'status_bar') and self.status_bar:
-                self.status_bar.setText(tr("正在取消后台任务，请稍候..."))
             message = (tr("请在系统删除进度窗口暂停或取消当前项目") if worker.op_type == 'shell_delete'
                        else tr("已发送取消请求，正在尽快停止..."))
             show_toast(self, tr("提示"), message, level="info", duration=1800)
@@ -3107,44 +2897,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
         except Exception:
             return False
 
-    def _on_file_batch_op_progress(self, op_type, done_count, total_count, current_name):
-        if total_count <= 0:
-            return
-        percent = int((done_count * 100) / total_count)
-        current_label = current_name or ''
-        worker = getattr(self, '_file_op_worker', None)
-        ok_count = int(getattr(worker, 'ok_count', 0) or 0)
-        fail_count = int(getattr(worker, 'fail_count', 0) or 0)
-        started_at = float(getattr(worker, 'started_at', 0.0) or 0.0)
-        elapsed = max(0.0, time.monotonic() - started_at) if started_at > 0 else 0.0
-        elapsed_text = f"{int(elapsed // 60):02d}:{int(elapsed % 60):02d}"
-        remain_count = max(0, total_count - done_count)
-        if op_type == 'copy':
-            msg = tr("后台复制: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}" ).format(
-                done_count, total_count, percent, remain_count, elapsed_text, ok_count, fail_count, current_label
-            )
-        elif op_type in ('delete', 'shell_delete', 'permanent_delete'):
-            msg = tr("后台删除: {}/{} ({}%) 剩余{} | 用时 {} | 成功{} 失败{} | 当前: {}" ).format(
-                done_count, total_count, percent, remain_count, elapsed_text, ok_count, fail_count, current_label
-            )
-        else:
-            msg = tr("后台操作进度: {}/{} ({}%) {}" ).format(done_count, total_count, percent, current_label)
-
-        try:
-            if hasattr(self, 'status_bar') and self.status_bar:
-                self.status_bar.setText(msg)
-        except Exception:
-            pass
-
     def _on_file_batch_op_finished(self, op_type, ok_count, fail_count, errors):
         worker = getattr(self, '_file_op_worker', None)
         cancelled = bool(getattr(worker, 'cancelled', False))
         self._file_op_worker = None
-        if hasattr(self, 'cancel_file_op_btn') and self.cancel_file_op_btn:
-            self.cancel_file_op_btn.hide()
-            self.cancel_file_op_btn.setText(tr("取消"))
-            self.cancel_file_op_btn.setEnabled(True)
-
         try:
             self.update_explorer_status()
             self._request_refresh(reason='custom_file_op')
