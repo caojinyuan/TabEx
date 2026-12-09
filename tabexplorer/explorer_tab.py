@@ -41,7 +41,7 @@ if HAS_PYWIN:
     import win32gui
 
 
-# 兜底轮询快照逐项 stat 的上限：超大目录每 8s 在 UI 线程逐项 stat 会造成周期性卡顿，
+# 兜底轮询快照逐项 stat 的上限：大目录限制元数据检查量，降低周期扫描带来的 I/O 与 CPU 开销，
 # 超过此上限后停止逐项统计，改用“总项目数 + 目录自身 mtime”兜底检测增删/重命名。
 DIR_SNAPSHOT_MAX_ENTRIES = 5000
 
@@ -102,7 +102,7 @@ class _DirSnapshotSignals(QObject):
 class _DirSnapshotRunnable(QRunnable):
     """在 QThreadPool 后台线程计算目录快照，完成后经信号回到 UI 线程比较。
 
-    用于 FileExplorerTab 的 8 秒兜底轮询，避免在 UI 线程逐项 stat 造成周期性卡顿。"""
+    用于 FileExplorerTab 的 20 秒兜底轮询，在后台计算快照，避免 UI 线程逐项 stat 造成周期性卡顿。"""
     def __init__(self, path, signals, generation=0):
         super().__init__()
         self._path = path
@@ -2074,7 +2074,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         # 目录轮询刷新兜底：处理部分编辑器改文件但目录 watcher 不触发的情况
         self.dir_mtime = None
         self.dir_poll_timer = QTimer(self)
-        self.dir_poll_timer.setInterval(8000)  # 8s 低频轮询，后台标签降低I/O开销
+        # 常规变更由 QFileSystemWatcher 及时通知；兜底扫描改为 20 秒一次，降低大目录的 CPU/I/O 开销。
+        self.dir_poll_timer.setInterval(20000)
         self.dir_poll_timer.timeout.connect(self._poll_directory_changes)
         
         if not defer_nav:
@@ -2459,6 +2460,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if getattr(self, '_manual_refresh_frozen', False):
             debug_print(f"[AutoRefresh] Manually frozen, skipping refresh execution")
             return
+        refresh_reason = getattr(self, '_refresh_pending_reason', None)
         self._last_refresh_ts_ms = now_ms
         self._refresh_pending = False
         self._refresh_pending_reason = None
@@ -2479,8 +2481,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 debug_print(f"[FileWatcher] Refresh completed")
             except Exception as e:
                 debug_print(f"[FileWatcher] Refresh error: {e}")
-        # 刷新后更新快照（此处已排除风暴：风暴时前面已提前 return）
-        self._poll_directory_changes()
+        # 轮询触发刷新前已经保存新快照，无需紧接着再扫描一次；其他刷新仍需同步快照基线。
+        if refresh_reason != "poll":
+            self._poll_directory_changes()
         self.update_explorer_status()
 
     def _poll_directory_changes(self):
@@ -2507,7 +2510,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
         # OneDrive/网络路径的os.scandir()会阻塞UI线程，不做轮询
         if self._is_slow_path(path):
             return
-        # 快照计算（scandir + 逐项 stat）放到后台线程池，避免大目录每 8s 在 UI 线程卡顿。
+        # 定时兜底间隔为 20 秒；快照在后台线程池计算，避免 UI 线程逐项 stat。
         # 上一次计算尚未返回时跳过本次，防止慢目录任务堆积。
         if getattr(self, '_snapshot_inflight', False):
             return

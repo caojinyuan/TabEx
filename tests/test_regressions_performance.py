@@ -1089,6 +1089,28 @@ class OptimizationTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.module = app
 
+    def test_poll_refresh_skips_redundant_directory_scan(self):
+        """快照轮询刷新跳过重复扫描，手动刷新仍更新基线；无显式参数，返回 None。"""
+        for reason, expected_scans in (('poll', 0), ('manual', 1)):
+            with self.subTest(reason=reason):
+                tab = types.SimpleNamespace(
+                    current_path=r'C:\test',
+                    _refresh_active=True,
+                    _suppress_auto_refresh=False,
+                    _selection_guard_active=lambda: False,
+                    _watcher_storm_times=[],
+                    _manual_refresh_frozen=False,
+                    _refresh_pending=True,
+                    _refresh_pending_reason=reason,
+                    _last_refresh_ts_ms=0,
+                    explorer=Mock(),
+                    _poll_directory_changes=Mock(),
+                    update_explorer_status=Mock(),
+                )
+                self.module.FileExplorerTab.delayed_refresh(tab)
+                self.assertEqual(tab._poll_directory_changes.call_count, expected_scans)
+                tab.explorer.dynamicCall.assert_called_once_with('Refresh()')
+
     def shortcut_host(self, hotkeys=None, count=5):
         tabs = Mock()
         tabs.count.return_value = count

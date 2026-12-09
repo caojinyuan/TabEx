@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current source version: v4.40.** The title bar and settings are streamlined, CPU/memory and Git status move to the top, and ordinary deletion no longer requires an app confirmation. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
+**Current source version: v4.41.** Large-directory fallback scans run less often, and polling-triggered refreshes no longer perform a redundant scan. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
