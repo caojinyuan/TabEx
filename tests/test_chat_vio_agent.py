@@ -52,6 +52,11 @@ class VioAgentSettingsTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        enabled = patch("tabexplorer.settings.ENABLE_AI_MCP", True)
+        enabled.start()
+        self.addCleanup(enabled.stop)
+
     def test_vio_preset_enables_server_agent_mode(self):
         from tabexplorer.settings import SettingsDialog
 

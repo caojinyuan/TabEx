@@ -1,7 +1,7 @@
 """全局常量与版本号。"""
 
 # 版本号唯一来源是根目录 TabEx.py（打包脚本与旧版检查更新都读取这一行）
-from TabEx import APP_VERSION  # noqa: F401
+from TabEx import APP_VERSION, ENABLE_AI_MCP  # noqa: F401
 
 
 MAX_CLOSED_TABS_HISTORY = 20  # 关闭标签页历史最大数量（从10增加到20）

@@ -444,7 +444,7 @@ class HotkeyAndUpdateTests(unittest.TestCase):
                 links = [label for label in dialog.findChildren(QLabel) if f'href="{page}"' in label.text()]
                 self.assertEqual([shown(label.text()) for label in links], [link_text])
                 self.assertTrue(links[0].openExternalLinks())
-                self.assertEqual(links[0].alignment() & Qt.AlignHorizontal_Mask, Qt.AlignRight)
+                self.assertEqual(links[0].alignment() & Qt.AlignHorizontal_Mask, Qt.AlignLeft)
                 for widget in dialog.findChildren(QWidget):
                     texts = [widget.toolTip()]
                     if isinstance(widget, (QLabel, QAbstractButton)):
@@ -478,6 +478,10 @@ class HotkeyAndUpdateTests(unittest.TestCase):
                     self.assertTrue(page.isAncestorOf(control))
                 link = next(label for label in page.findChildren(QLabel)
                             if f'href="{self.module.UPDATE_RELEASES_PAGE}"' in label.text())
+                self.assertEqual(link.mapTo(page.widget(), link.rect().topLeft()).x(),
+                                 dialog.auto_update_cb.mapTo(page.widget(), dialog.auto_update_cb.rect().topLeft()).x())
+                self.assertLess(dialog.check_update_button.x(),
+                                page.widget().width() - dialog.check_update_button.width() - 10)
                 self.assertEqual(dialog.lang_combo.currentData(), language)
                 self.assertEqual(dialog.theme_combo.currentData(), 'light')
                 self.assertTrue(dialog.auto_update_cb.isChecked())
@@ -524,6 +528,93 @@ class HotkeyAndUpdateTests(unittest.TestCase):
             restored = store.load()
             self.assertEqual((restored['language'], restored['theme'], restored['auto_update_check']),
                              ('en', 'light', True))
+
+    def test_feature_switch_hides_pages_and_preserves_existing_configuration(self):
+        from copy import deepcopy
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer.i18n import tr
+
+        config = {
+            'ai_chat': {'enabled': True, 'panel_visible': True, 'vio_agent_mode': True,
+                        'model': 'VIO:obsolete', 'api_key_protected': 'old-key'},
+            'mcp': {'enabled': True, 'host': 'invalid', 'token_protected': 'old-token'},
+        }
+        original = deepcopy(config)
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        parent.config = config
+        parent.save_config = Mock()
+        parent.apply_tortoisegit_buttons_config = Mock()
+        parent.setup_shortcuts = Mock()
+        with patch('tabexplorer.settings.ENABLE_AI_MCP', False):
+            dialog = self.module.SettingsDialog(config, parent)
+            self.addCleanup(dialog.deleteLater)
+            tabs = [dialog.settings_tabs.tabText(i) for i in range(dialog.settings_tabs.count())]
+            self.assertNotIn(tr('AI 助手'), tabs)
+            self.assertNotIn(tr('MCP'), tabs)
+            dialog.auto_startup_cb.setChecked(False)
+            with patch.object(dialog, '_is_auto_startup_enabled', return_value=False), \
+                    patch('PyQt5.QtWidgets.QMessageBox.warning') as warning:
+                dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.Accepted)
+            warning.assert_not_called()
+            self.assertEqual(config['ai_chat'], original['ai_chat'])
+            self.assertEqual(config['mcp'], original['mcp'])
+        with patch('tabexplorer.settings.ENABLE_AI_MCP', True):
+            enabled = self.module.SettingsDialog(config)
+            self.addCleanup(enabled.deleteLater)
+            tabs = [enabled.settings_tabs.tabText(i) for i in range(enabled.settings_tabs.count())]
+            self.assertIn(tr('AI 助手'), tabs)
+            self.assertIn(tr('MCP'), tabs)
+
+    def test_feature_switch_blocks_mcp_and_chat_when_configured_enabled(self):
+        from tabexplorer.mainwindow import MainWindow
+
+        host = types.SimpleNamespace(
+            config={'mcp': {'enabled': True, 'token': 'x' * 32}, 'ai_chat': {'enabled': True}},
+            _mcp_http_service=None, _mcp_server_signature=None, _stop_mcp_server=Mock(),
+            _ensure_chat_panel_created=Mock(),
+        )
+        with patch('tabexplorer.mainwindow.ENABLE_AI_MCP', False), \
+                patch('tabexplorer.mcp_server.McpHttpService') as service, \
+                patch('tabexplorer.mainwindow.show_toast') as toast:
+            MainWindow.apply_mcp_server_config(host)
+            MainWindow.toggle_chat_panel(host)
+            self.assertFalse(MainWindow.send_prompt_to_ai(host, 'test'))
+        host._stop_mcp_server.assert_called_once()
+        service.assert_not_called()
+        host._ensure_chat_panel_created.assert_not_called()
+        toast.assert_called_once()
+        host._mcp_ui_bridge = types.SimpleNamespace(get_context=Mock())
+        with patch('tabexplorer.mainwindow.ENABLE_AI_MCP', True), \
+                patch('tabexplorer.mcp_server.McpHttpService') as service:
+            service.return_value.address = ('127.0.0.1', 8765)
+            MainWindow.apply_mcp_server_config(host)
+        service.return_value.start.assert_called_once()
+        self.assertIs(host._mcp_http_service, service.return_value)
+
+    def test_feature_switch_controls_restoring_visible_chat(self):
+        from contextlib import nullcontext
+        from tabexplorer.mainwindow import MainWindow
+
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                host = types.SimpleNamespace(
+                    config={'enable_explorer_monitor': False,
+                            'ai_chat': {'enabled': True, 'panel_visible': True}},
+                    _update_window_title=Mock(), _batch_tab_restore=nullcontext,
+                    _restore_startup_tabs=Mock(), start_instance_server=Mock(),
+                    save_session_snapshot=Mock(), _ensure_chat_panel_created=Mock(),
+                    chat_panel=Mock(), ai_chat_btn=Mock(), dpi_scale=1,
+                    splitter=Mock(), get_current_tab_widget=Mock(return_value=None),
+                    _warn_recovered_data_files=Mock(), _repair_startup_shortcut=Mock(),
+                )
+                host.splitter.sizes.return_value = [700, 0]
+                with patch('tabexplorer.mainwindow.ENABLE_AI_MCP', enabled), \
+                        patch('PyQt5.QtCore.QTimer.singleShot'):
+                    MainWindow._delayed_initialization(host)
+                self.assertEqual(host._ensure_chat_panel_created.called, enabled)
+                self.assertEqual(host.chat_panel.setVisible.called, enabled)
 
     def test_resource_setting_preserves_legacy_value_without_bottom_statusbar_option(self):
         import json

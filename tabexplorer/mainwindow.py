@@ -25,7 +25,7 @@ from .menus import clear_menu, exec_menu
 from .paths import get_app_config_path
 from .i18n import _set_app_language, tr
 from .constants import (
-    APP_VERSION, FREQUENT_DIR_SAVE_DELAY_MS, FREQUENT_DIR_SETTLE_MS, HOUSEKEEPING_GC_EVERY_N,
+    APP_VERSION, ENABLE_AI_MCP, FREQUENT_DIR_SAVE_DELAY_MS, FREQUENT_DIR_SETTLE_MS, HOUSEKEEPING_GC_EVERY_N,
     HOUSEKEEPING_INTERVAL_MS, MAX_ACTIVE_TOASTS,
     MAX_CLOSED_TABS_HISTORY, MAX_SEARCH_HISTORY, RESOURCE_CRIT_PERCENT, RESOURCE_SAMPLE_INTERVAL_S,
     RESOURCE_WARN_PERCENT, SESSION_SNAPSHOT_DEBOUNCE_MS, SESSION_SNAPSHOT_INTERVAL_MS,
@@ -2048,6 +2048,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
     def toggle_chat_panel(self):
         """切换 AI 聊天面板的显示/隐藏。"""
+        if not ENABLE_AI_MCP:
+            debug_print("[AI] Assistant is disabled by ENABLE_AI_MCP")
+            return
         self._ensure_chat_panel_created()  # 确保面板已创建
         visible = not self.chat_panel.isVisible()
         self.chat_panel.setVisible(visible)
@@ -2073,7 +2076,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def send_prompt_to_ai(self, prompt: str) -> bool:
         """确保 AI 面板可见并发送一条预置提示词。"""
         cfg = self.config.get("ai_chat", {})
-        if not cfg.get("enabled", False):
+        if not ENABLE_AI_MCP or not cfg.get("enabled", False):
             show_toast(self, tr("提示"), tr("AI 助手未启用，请先在设置中开启"), level="warning")
             return False
         self._ensure_chat_panel_created()
@@ -5178,7 +5181,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 show_toast(self, tr("数据文件无法读取"),
                            tr("已禁止覆盖 {}，请修复文件或权限后重新启动。").format(os.path.basename(store.path)),
                            level="warning")
-        if getattr(self, '_config_secret_unreadable', False):
+        if ENABLE_AI_MCP and getattr(self, '_config_secret_unreadable', False):
             show_toast(self, tr("AI 密钥无法解密"),
                        tr("配置可能来自其他电脑或 Windows 用户，请在 设置 → AI 助手 中重新填写"),
                        level="warning")
@@ -5757,7 +5760,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         try:
             chat_config = self.config.get("ai_chat", {})
             panel_visible = chat_config.get("panel_visible", False)
-            if panel_visible:
+            if ENABLE_AI_MCP and panel_visible:
                 # 用户上次关闭时 AI 面板是可见的，现在创建并显示它
                 self._ensure_chat_panel_created()
                 self.chat_panel.setVisible(True)
@@ -6119,7 +6122,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
     def apply_mcp_server_config(self):
         config = self.config.get("mcp", {})
-        enabled = bool(config.get("enabled", False))
+        enabled = ENABLE_AI_MCP and bool(config.get("enabled", False))
         signature = (
             config.get("host", "127.0.0.1"),
             config.get("port", 8765),

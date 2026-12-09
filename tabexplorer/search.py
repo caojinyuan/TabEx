@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
 
 from . import debuglog as _debuglog
 from . import theme as _theme
+from .constants import ENABLE_AI_MCP
 from .menus import clear_menu, exec_menu
 from .i18n import tr
 from .debuglog import debug_print
@@ -1042,6 +1043,7 @@ class SearchDialog(QDialog):
         status_row = QHBoxLayout()
         status_row.addWidget(self.status_label, 1)
         status_row.addWidget(self.ai_summary_btn)
+        self.ai_summary_btn.setVisible(ENABLE_AI_MCP)
         layout.addLayout(status_row)
         
         # 结果表格
@@ -2450,10 +2452,10 @@ class SearchDialog(QDialog):
 
             menu.addSeparator()
 
-            analyze_action = menu.addAction(tr("🤖 AI分析此文件"))
-            analyze_action.triggered.connect(lambda: self.request_ai_file_analysis(file_path))
-
-            menu.addSeparator()
+            if ENABLE_AI_MCP:
+                analyze_action = menu.addAction(tr("🤖 AI分析此文件"))
+                analyze_action.triggered.connect(lambda: self.request_ai_file_analysis(file_path))
+                menu.addSeparator()
 
             notepad_action = menu.addAction(tr("用记事本打开"))
             notepad_action.triggered.connect(lambda: self.open_result_with_notepad(file_path))

@@ -7,7 +7,7 @@ from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
 
 from . import theme as _theme
-from .constants import APP_VERSION
+from .constants import APP_VERSION, ENABLE_AI_MCP
 from .paths import get_app_base_dir
 from .i18n import _set_app_language, tr
 from .debuglog import set_debug_mode, set_explorer_monitor_debug
@@ -748,8 +748,9 @@ class SettingsDialog(QDialog):
         self.settings_tabs.addTab(general_scroll, tr("常规"))
         self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
         self.settings_tabs.addTab(tools_page, tr("工具集成"))
-        self.settings_tabs.addTab(ai_page, tr("AI 助手"))
-        self.settings_tabs.addTab(mcp_page, tr("MCP"))
+        if ENABLE_AI_MCP:
+            self.settings_tabs.addTab(ai_page, tr("AI 助手"))
+            self.settings_tabs.addTab(mcp_page, tr("MCP"))
         self.settings_tabs.addTab(advanced_page, tr("高级"))
 
         # 创建主垂直布局，放置内容和底部区域
@@ -790,17 +791,18 @@ class SettingsDialog(QDialog):
         update_link.setText('{}: {} <a href="{}">{}</a>'.format(
             tr("检查更新"), tr("当前版本：v{}").format(APP_VERSION), UPDATE_RELEASES_PAGE, tr("打开发布页")))
         update_link.setOpenExternalLinks(True)
-        update_link.setStyleSheet("QLabel { padding: 10px; font-size: 10pt; }")
+        update_link.setStyleSheet("QLabel { padding: 10px 0; font-size: 10pt; }")
         update_link.setTextFormat(Qt.RichText)
-        update_link.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        update_link.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         update_link.setToolTip(tr("点击链接在浏览器中打开 GitHub Releases 页面"))
         update_link.setWordWrap(True)
         update_row = QHBoxLayout()
-        update_row.addWidget(update_link, 1)
+        update_row.addWidget(update_link)
         self.check_update_button = QPushButton(tr("立即检查"), self)
         self.check_update_button.setToolTip(tr("查询 GitHub 上的最新发布版本，只提示不下载"))
         self.check_update_button.clicked.connect(self._check_updates_now)
         update_row.addWidget(self.check_update_button)
+        update_row.addStretch(1)
         general_layout.insertLayout(general_layout.count() - 1, update_row)
         self.auto_update_cb = QCheckBox(tr("自动检查新版本（每天最多一次，只提示不下载）"), self)
         self.auto_update_cb.setChecked(bool(config.get("auto_update_check", False)))
@@ -1188,7 +1190,7 @@ class SettingsDialog(QDialog):
             self.settings_tabs.setCurrentWidget(self._hotkey_group.parentWidget())
             QMessageBox.warning(self, tr("快捷键冲突"), '\n'.join(hotkey_errors))
             return
-        if self.ai_vio_agent_mode_cb.isChecked():
+        if ENABLE_AI_MCP and self.ai_vio_agent_mode_cb.isChecked():
             vio_model = self.ai_model_combo.currentText().strip()
             if not vio_model or vio_model.upper().startswith("VIO:"):
                 self.settings_tabs.setCurrentWidget(self.ai_page)
@@ -1197,37 +1199,38 @@ class SettingsDialog(QDialog):
                     tr("请获取 VIO 模型/Agent 列表并选择一个 Agent；VIO: 前缀的直连模型已停用。"),
                 )
                 return
-        import ipaddress
-        mcp_enabled = self.mcp_enabled_cb.isChecked()
-        mcp_host = self.mcp_host_edit.text().strip()
-        try:
-            parsed_host = ipaddress.ip_address(mcp_host)
-            if not isinstance(parsed_host, ipaddress.IPv4Address):
-                raise ValueError("IPv4 address required")
-        except ValueError:
-            if mcp_enabled:
+        if ENABLE_AI_MCP:
+            import ipaddress
+            mcp_enabled = self.mcp_enabled_cb.isChecked()
+            mcp_host = self.mcp_host_edit.text().strip()
+            try:
+                parsed_host = ipaddress.ip_address(mcp_host)
+                if not isinstance(parsed_host, ipaddress.IPv4Address):
+                    raise ValueError("IPv4 address required")
+            except ValueError:
+                if mcp_enabled:
+                    self.settings_tabs.setCurrentWidget(self.mcp_page)
+                    QMessageBox.warning(self, tr("MCP 设置无效"), tr("监听地址必须是有效的 IPv4 地址。"))
+                    return
+                mcp_host = "127.0.0.1"
+                parsed_host = ipaddress.ip_address(mcp_host)
+            mcp_token = self.mcp_token_edit.text().strip()
+            if mcp_enabled and (len(mcp_token) < 24 or not mcp_token.isascii()):
                 self.settings_tabs.setCurrentWidget(self.mcp_page)
-                QMessageBox.warning(self, tr("MCP 设置无效"), tr("监听地址必须是有效的 IPv4 地址。"))
+                QMessageBox.warning(
+                    self, tr("MCP 设置无效"),
+                    tr("启用 MCP 时，Bearer Token 至少需要 24 个 ASCII 字符。"),
+                )
                 return
-            mcp_host = "127.0.0.1"
-            parsed_host = ipaddress.ip_address(mcp_host)
-        mcp_token = self.mcp_token_edit.text().strip()
-        if mcp_enabled and (len(mcp_token) < 24 or not mcp_token.isascii()):
-            self.settings_tabs.setCurrentWidget(self.mcp_page)
-            QMessageBox.warning(
-                self, tr("MCP 设置无效"),
-                tr("启用 MCP 时，Bearer Token 至少需要 24 个 ASCII 字符。"),
-            )
-            return
-        if mcp_enabled and not parsed_host.is_loopback:
-            answer = QMessageBox.warning(
-                self, tr("MCP 网络监听风险"),
-                tr("非本机 MCP 连接使用未加密的 HTTP，Bearer Token 和文件内容可能被同一网络上的其他设备截获。"
-                   "建议仅绑定本机，或通过 HTTPS 反向代理保护。仍要启用吗？"),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                return
+            if mcp_enabled and not parsed_host.is_loopback:
+                answer = QMessageBox.warning(
+                    self, tr("MCP 网络监听风险"),
+                    tr("非本机 MCP 连接使用未加密的 HTTP，Bearer Token 和文件内容可能被同一网络上的其他设备截获。"
+                       "建议仅绑定本机，或通过 HTTPS 反向代理保护。仍要启用吗？"),
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if answer != QMessageBox.Yes:
+                    return
         # 保存所有设置到 parent (MainWindow)
         if self.parent():
             # 处理开机启动设置
@@ -1305,23 +1308,24 @@ class SettingsDialog(QDialog):
             # 重新设置快捷键
             self.parent().setup_shortcuts()
             # 保存 AI 助手设置
-            ai_enabled = self.ai_enabled_cb.isChecked()
-            self.parent().config["ai_chat"] = {
-                "enabled": ai_enabled,
-                "api_url": self.ai_api_url_edit.text().strip(),
-                "api_key": self.ai_api_key_edit.text().strip(),
-                "model": self.ai_model_combo.currentText().strip() or "gpt-3.5-turbo",
-                "system_prompt": self.ai_system_prompt_edit.toPlainText().strip(),
-                "vio_agent_mode": self.ai_vio_agent_mode_cb.isChecked(),
-                "panel_width": self.ai_panel_width_spin.value(),
-                "allow_insecure_tls": self.ai_insecure_tls_cb.isChecked(),
-            }
-            self.parent().config["mcp"] = {
-                "enabled": mcp_enabled,
-                "host": mcp_host,
-                "port": self.mcp_port_spin.value(),
-                "token": mcp_token,
-            }
+            if ENABLE_AI_MCP:
+                ai_enabled = self.ai_enabled_cb.isChecked()
+                self.parent().config["ai_chat"] = {
+                    "enabled": ai_enabled,
+                    "api_url": self.ai_api_url_edit.text().strip(),
+                    "api_key": self.ai_api_key_edit.text().strip(),
+                    "model": self.ai_model_combo.currentText().strip() or "gpt-3.5-turbo",
+                    "system_prompt": self.ai_system_prompt_edit.toPlainText().strip(),
+                    "vio_agent_mode": self.ai_vio_agent_mode_cb.isChecked(),
+                    "panel_width": self.ai_panel_width_spin.value(),
+                    "allow_insecure_tls": self.ai_insecure_tls_cb.isChecked(),
+                }
+                self.parent().config["mcp"] = {
+                    "enabled": mcp_enabled,
+                    "host": mcp_host,
+                    "port": self.mcp_port_spin.value(),
+                    "token": mcp_token,
+                }
 
             # 保存语言设置并应用
             new_lang = self.lang_combo.currentData()
@@ -1331,7 +1335,7 @@ class SettingsDialog(QDialog):
 
             self.parent().save_config()
             # 立即更新标题栏 AI 按钮显隐
-            if hasattr(self.parent(), 'ai_chat_btn'):
+            if ENABLE_AI_MCP and hasattr(self.parent(), 'ai_chat_btn'):
                 self.parent().ai_chat_btn.setVisible(ai_enabled)
                 if not ai_enabled and getattr(self.parent(), 'chat_panel', None) is not None:
                     self.parent().chat_panel.setVisible(False)

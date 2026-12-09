@@ -94,6 +94,26 @@ class NormalUsageTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
+    def test_feature_switch_controls_search_ai_entries(self):
+        from tabexplorer.i18n import tr
+
+        path = self.root / 'sample.txt'
+        path.write_text('sample', encoding='utf-8')
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch('tabexplorer.search.ENABLE_AI_MCP', enabled):
+                dialog = self.search_dialog(self.root)
+                dialog.result_model.append_results([{'path': str(path), 'name': path.name}])
+                dialog.show()
+                self.app.processEvents()
+                self.assertEqual(dialog.ai_summary_btn.isVisible(), enabled)
+                index = dialog.result_model.index(0, 0)
+                position = dialog.result_list.visualRect(index).center()
+                with patch('tabexplorer.search.exec_menu') as execute:
+                    dialog.show_result_context_menu(position)
+                actions = [action.text() for action in execute.call_args.args[0].actions()]
+                self.assertEqual(tr('🤖 AI分析此文件') in actions, enabled)
+                self.assertIn(tr('用记事本打开'), actions)
+
     def test_copy_search_preview_rename_compare_workflow(self):
         """模拟工作流程：复制目录、搜索、确认编辑、批量改名、重新搜索和比较。
 
@@ -814,7 +834,8 @@ class InterfaceTests(unittest.TestCase):
                             self.assertTrue(host.titlebar_widget.rect().contains(button.geometry()), button.toolTip())
                             if button is not host.file_tasks_button:
                                 self.assertEqual(button.size(), QSize(int(32 * scale), int(32 * scale)))
-                        for previous, following in zip(buttons, buttons[1:]):
+                        visible_buttons = [button for button in buttons if button.isVisible()]
+                        for previous, following in zip(visible_buttons, visible_buttons[1:]):
                             self.assertLess(previous.geometry().right(), following.geometry().left())
                         self.assertTrue(host.grab().save(str(screenshot_dir / f'toolbar-{language}.png')))
                         with patch_all('detect_everything', return_value=None):

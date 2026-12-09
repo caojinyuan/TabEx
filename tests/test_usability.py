@@ -201,6 +201,18 @@ class ContextControlsTests(unittest.TestCase):
         self.window.deleteLater()
         self.qt.processEvents()
 
+    def test_feature_switch_controls_titlebar_button(self):
+        self.config['ai_chat'] = {'enabled': True, 'panel_visible': False}
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), patch('tabexplorer.titlebar.ENABLE_AI_MCP', enabled):
+                window = app.MainWindow()
+                window.show()
+                self.qt.processEvents()
+                self.assertEqual(window.ai_chat_btn.isVisible(), enabled)
+                window.close()
+                window.deleteLater()
+                self.qt.processEvents()
+
     def test_tab_widths_fit_group_chips_and_titles_in_both_panes(self):
         w = self.window
         w.resize(1800, 650)

@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current source version: v4.41.** Large-directory fallback scans run less often, and polling-triggered refreshes no longer perform a redundant scan. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
+**Current source version: v4.42.** The update-check controls are now left-aligned in Settings. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -125,7 +125,6 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Side-by-side comparison** - Press `F3` or click the `▫` title-bar button to move the current tab into an independent right-hand tab group. Both groups support the same operations, including double-click to create, close, pin, context menus, and drag-and-drop between groups with a preview. Press `F3` again to move the right-side tabs back and close split view. Split state is saved and restored after restart or an unexpected close. Optional synchronized navigation follows a corresponding subfolder on the other side.
 - ✅ **Enhanced tab groups (`F4`)** - Add or remove a color group for the current tab. Removing a group affects only the current tab. Dragging a whole group preserves its color; inserting it into another group splits that group into two. Groups can be named, collapsed or expanded with an approximately 500 ms ease-in/ease-out animation, ungrouped, or closed. Group backgrounds are more visible in dark themes.
 - ✅ **Mouse gestures** - Hold the right mouse button and draw in the file area to navigate back/forward, create or close tabs, and more. Gestures have a live trail and direction hint and can be disabled in Settings.
-- ✅ **Optional AI assistant sidebar** - A chat panel on the right can perform folder operations, read and write files, and run scripts with safety confirmations. HTTPS certificates are verified, and API keys are encrypted at rest.
 - ✅ **High-DPI support** - Detects display DPI and scales the UI dynamically for crisp high-resolution displays.
 - ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, menus, and scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
 - ✅ **Quick Open** - Press `Ctrl+P` to fuzzy-search open tabs, bookmarks, frequent folders, and recently closed tabs, or enter a path directly. Type `>` to switch to feature search.
@@ -169,7 +168,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - On session restore, only visible tabs load their native views. Other tabs load the first time you switch to them and may take a moment. Optionally enable **Background warm-up (experimental, off by default)** under Settings → Tab settings. When you have been idle for five seconds and total CPU usage is at most 35%, a separate process slowly visits local folders for unopened tabs to warm the system cache (one at a time, up to 12 per launch, using about 1% of total CPU). It stops as soon as you interact, backs off after interruption, and retries at most three times. **Its actual speed benefit has not been proven**, as cold startup caches cannot be reliably simulated; warm-up itself uses a small amount of background CPU.
 - Windows Job CPU limits apply only to the warm-up process, not to independent third-party extension processes such as TGitCache.
 - To investigate slowness, enable debug output and check `[Performance]` and Shell refresh timings. Debug output and the VS Code debugger can themselves add overhead; for normal use, disable debug output and run outside the debugger.
-- ✅ **Long-running stability** - Search windows, Explorer monitoring, tab resources, chat threads, and timers have cleanup paths to reduce memory and handle accumulation over long sessions.
+- ✅ **Long-running stability** - Search windows, Explorer monitoring, tab resources, and timers have cleanup paths to reduce memory and handle accumulation over long sessions.
 - ✅ **Crash diagnostics** - Automatically records exceptions and resource counts every 10 minutes (private memory, handles, GDI/USER objects, threads, tabs, etc.). No extra setting is needed; export a redacted ZIP for long-run investigations.
 
 <a id="quickstart"></a>
@@ -223,7 +222,6 @@ An earlier design embedded an archive in the EXE, extracted it to a fixed locati
 |---|---|
 | Everything filename search | Install and run [Everything](https://www.voidtools.com/) separately and wait for indexing. Its command-line component is included. |
 | File content search | ripgrep is included. |
-| AI assistant | Enter the service configuration in Settings. |
 | VS Code / WinMerge / TortoiseGit | Install the tools you need; check their paths in External tools settings. |
 
 QuickLook integration has been removed. Files and user data downloaded for QuickLook in the past are not automatically deleted.
@@ -288,22 +286,6 @@ OCR models and runtime are downloaded as a separate optional component. **No Win
 
 Clear printed text and UI text usually work well. Check small or blurry images, handwriting, and complex tables manually. Text is ordered by detected position; full table structure is not guaranteed. Images over 4096 pixels are scaled down proportionally. Recognition runs in a separate process with a 60-second timeout; closing the results window terminates the current job and releases model memory.
 
-### AI assistant
-
-- The AI assistant is optional. Review operations carefully, especially those that write files or execute commands. API keys are saved using encryption for the current Windows user and may need to be entered again on another computer or user account.
-
-### MCP (connect external AI apps)
-
-Enable the MCP server in **Settings → MCP** to let VIO and other MCP-capable AI apps access TabEx over Streamable HTTP. By default it listens only on `127.0.0.1:8765` and requires the Bearer token generated in Settings. The token is stored using DPAPI for the current Windows user.
-
-The server exposes read-only tools: get the active directory, list subfolders, search filenames, read text files (up to 50 KB per call), and get file properties. Paths are restricted to the active TabEx tab directory when each tool is called. No write, delete, or script-execution tools are exposed. Non-local binding triggers a warning because HTTP is unencrypted; use a trusted network and an HTTPS reverse proxy, and ensure the VIO service can reach this PC. Configure VIO with `http://<reachable-host>:<port>/mcp` and `Authorization: Bearer <Token>`.
-
-#### Use a VIO Agent from the TabEx chat panel
-
-First create or select a VIO Agent that is configured and authorized to use TabEx MCP, and ensure the VIO service can reach TabEx through an organization-approved network route. In TabEx **Settings → AI Assistant**, select the **VIO Agent (server-side MCP)** preset, enter a VIO API token (not your account password), click **Fetch Models**, choose an Agent returned by VIO, enable **VIO Agent mode**, and save. You can then chat in TabEx; responses come from the VIO Agent, while the Agent's system prompt and MCP calls are handled on the VIO side. This mode sends only `user` / `assistant` messages and does not execute TabEx's local AI action directives. Do not select retired direct models prefixed with `VIO:`.
-
-The VIO-to-TabEx MCP connection and TabEx-to-VIO Agent API connection are separate network paths. The default `127.0.0.1:8765` listener is local-only and cannot be reached directly by a remote VIO service. Use an organization-approved HTTPS reverse proxy or network solution; do not expose the unencrypted HTTP port directly to the public internet.
-
 ### File preview
 
 Select an item in the file list and press Space to open a separate, read-only, always-on-top preview window. The window title and icon show the selected file. It can be maximized or minimized; press `Esc` or Space again to close it. Press `Ctrl+F` to search text; spaces are allowed in the search box. A new search starts at the first match, and previous/next navigation wraps around. Preview does not open during the 0.8 seconds after typing a filename or while renaming.
@@ -361,8 +343,8 @@ These are the default shortcuts. Change, disable, or restore them in Settings �
 ## Configuration and logs
 
 - `TabEx_config/config.json`: app settings and session; `TabEx_config/bookmarks.json`: bookmarks.
-- `TabEx_config/frequent_dirs.json`, `TabEx_config/ai_workflows.json`: frequent folders and AI workflows.
-- `TabEx_logs/`: debug logs and crash diagnostics; `chat_history.json`: chat history in the application folder.
+- `TabEx_config/frequent_dirs.json`: frequent folders.
+- `TabEx_logs/`: debug logs and crash diagnostics.
 - Paths are relative to the source project folder or the EXE location by default. Choose Tools → About TabEx to see the actual configuration and log paths.
 
 **Legacy configuration compatibility**: Files in `TabEx_config/` take priority. Missing configuration files and screenshot history are copied from the old `config/`, leaving the originals intact; older root-level files are also migrated when needed. Diagnostic sessions from the old `logs/` are migrated to `TabEx_logs/`. Exit the app before manually editing, migrating, or backing up data.

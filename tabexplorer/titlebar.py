@@ -4,6 +4,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget
 
 from . import theme as _theme
+from .constants import ENABLE_AI_MCP
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .title_shortcuts import TitleShortcutBar
@@ -249,7 +250,7 @@ class TitlebarMixin:
         panel_visible = chat_config.get("panel_visible", False)
         ai_enabled = chat_config.get("enabled", True)
         self.ai_chat_btn.setChecked(panel_visible)
-        self.ai_chat_btn.setVisible(ai_enabled)
+        self.ai_chat_btn.setVisible(ENABLE_AI_MCP and ai_enabled)
         titlebar_layout.addWidget(self.ai_chat_btn)
         
         # 系统原生标题栏已提供最小化/最大化/关闭按钮，无需自定义。
