@@ -391,6 +391,7 @@ class ScreenshotOverlay(QWidget):
         self._flash_timer.timeout.connect(self._clear_flash)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
+        self.setWindowModality(Qt.ApplicationModal)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.CrossCursor)

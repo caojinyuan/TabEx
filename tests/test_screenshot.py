@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
-from PyQt5.QtWidgets import QApplication, QPushButton
+from PyQt5.QtWidgets import QApplication, QDialog, QPushButton
 
 from tabexplorer import screenshot
 from tabexplorer.hotkeys import _hotkey_bindings, _parse_hotkey, _validate_hotkey_bindings
@@ -76,6 +76,22 @@ class ScreenshotTests(unittest.TestCase):
         mapping = screenshot._ScreenMap(QRect(1920, 0, 1280, 720), 1.5)
         self.assertEqual(mapping.rect_to_widget(QRect(1920 + 150, 30, 300, 150)), QRect(100, 20, 200, 100))
         self.assertEqual(mapping.point_to_physical(QPoint(100, 20)), (1920 + 150, 30))
+
+    def test_screenshot_overlay_takes_modality_from_an_existing_dialog(self):
+        settings = QDialog()
+        settings.setWindowModality(Qt.ApplicationModal)
+        settings.show()
+        self.addCleanup(settings.close)
+        self.app.processEvents()
+        self.assertIs(self.app.activeModalWidget(), settings)
+
+        overlay = self.make_overlay()
+        overlay.show()
+        self.app.processEvents()
+        self.assertIs(self.app.activeModalWidget(), overlay)
+        overlay.close()
+        self.app.processEvents()
+        self.assertIs(self.app.activeModalWidget(), settings)
 
     def test_drag_selection_matches_the_dragged_size_and_shows_toolbar(self):
         """拖拽 (20,30)→(220,130) 得到 200×100 的选区，并出现工具栏。"""
