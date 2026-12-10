@@ -20,6 +20,7 @@ from .constants import (
     MAX_NAVIGATION_HISTORY, STATUS_SELECTION_METADATA_LIMIT, STATUS_TRACKING_INTERVAL_MS,
     STATUS_TRACKING_WINDOW_MS, STATUS_UPDATE_DEFER_MS,
 )
+from . import debuglog as _debuglog
 from .debuglog import debug_print
 from .system import (
     detect_notepad_plus_plus, find_git_install_root, HAS_PYWIN, launch_detached, launch_detached_async,
@@ -44,6 +45,55 @@ if HAS_PYWIN:
 # 兜底轮询快照逐项 stat 的上限：大目录限制元数据检查量，降低周期扫描带来的 I/O 与 CPU 开销，
 # 超过此上限后停止逐项统计，改用“总项目数 + 目录自身 mtime”兜底检测增删/重命名。
 DIR_SNAPSHOT_MAX_ENTRIES = 5000
+CONTEXT_MENU_DIAGNOSTIC_TIMEOUT_S = 5
+NATIVE_CONTEXT_PROBE_INTERVAL_S = 0.2
+NATIVE_CONTEXT_PROBE_DURATION_S = 5
+NATIVE_CONTEXT_PROBE_DELAY_S = 0.5
+_native_context_probe_generation = 0
+
+
+def _record_file_context_menu(stage, started_at=None, **values):
+    details = [stage]
+    if started_at is not None:
+        elapsed_ms = int((time.perf_counter() - started_at) * 1000)
+        details.append(f'elapsed_ms={elapsed_ms}')
+    details.extend(f'{key}={value}' for key, value in values.items())
+    _debuglog._diagnostic_event('file_context_menu', ' '.join(details))
+
+
+def _queue_native_context_probe(source):
+    """Measure event-loop delays after a right click without I/O in the mouse hook."""
+    global _native_context_probe_generation
+    if _debuglog._diagnostics is None:
+        return
+    _native_context_probe_generation += 1
+    generation = _native_context_probe_generation
+    started = time.perf_counter()
+
+    def begin():
+        if generation != _native_context_probe_generation:
+            return
+        _record_file_context_menu('native_probe_started', started, source=source)
+        next_due = time.perf_counter() + NATIVE_CONTEXT_PROBE_INTERVAL_S
+        schedule(next_due)
+
+    def schedule(due):
+        def sample():
+            if generation != _native_context_probe_generation:
+                return
+            now = time.perf_counter()
+            delay = max(0.0, now - due)
+            if delay >= NATIVE_CONTEXT_PROBE_DELAY_S:
+                _record_file_context_menu(
+                    'native_probe_delayed', started, source=source, delay_ms=int(delay * 1000))
+            if now - started >= NATIVE_CONTEXT_PROBE_DURATION_S:
+                _record_file_context_menu('native_probe_finished', started, source=source)
+            else:
+                schedule(now + NATIVE_CONTEXT_PROBE_INTERVAL_S)
+
+        QTimer.singleShot(int(NATIVE_CONTEXT_PROBE_INTERVAL_S * 1000), sample)
+
+    QTimer.singleShot(0, begin)
 
 
 def _compute_dir_snapshot(path):
@@ -1553,10 +1603,12 @@ class FileExplorerTab(QWidget, NavigationMixin):
         def _synth_right_click():
             """合成一次真实右键点击以弹出系统右键菜单（带标记，避免被本钩子再次拦截）"""
             try:
+                _record_file_context_menu('native_replay_started')
                 MOUSEEVENTF_RIGHTDOWN = 0x0008
                 MOUSEEVENTF_RIGHTUP   = 0x0010
                 ctypes.windll.user32.mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, _GESTURE_MARKER)
                 ctypes.windll.user32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, _GESTURE_MARKER)
+                _record_file_context_menu('native_replay_finished')
             except Exception as _e:
                 debug_print(f"[Gesture] synth right click error: {_e}")
 
@@ -1594,6 +1646,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
                             except Exception:
                                 pass
                         if _cursor_over_current_explorer(gx, gy):
+                            _queue_native_context_probe('gesture_press')
                             _gesture['active'] = True
                             _gesture['sx'], _gesture['sy'] = gx, gy
                             _gesture['cx'], _gesture['cy'] = gx, gy
@@ -1604,6 +1657,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
                                 ov.start()
                                 ov.add_point(gx, gy)
                             return 1  # 吞掉按下，松开时再决定执行手势或弹出菜单
+                    elif wParam == WM_RBUTTONDOWN:
+                        gx, gy = int(g_info.pt.x), int(g_info.pt.y)
+                        if _cursor_over_current_explorer(gx, gy):
+                            _queue_native_context_probe('native_press')
                     elif wParam == WM_MOUSEMOVE and _gesture['active']:
                         nx, ny = int(g_info.pt.x), int(g_info.pt.y)
                         _gesture['cx'], _gesture['cy'] = nx, ny
@@ -1635,9 +1692,14 @@ class FileExplorerTab(QWidget, NavigationMixin):
                             QTimer.singleShot(0, lambda a=action: _run_gesture_action(a))
                         else:
                             # 未识别为有效手势 → 合成真实右键以弹出菜单
+                            _queue_native_context_probe('gesture_replay')
                             QTimer.singleShot(0, _synth_right_click)
                         _gesture['seq'] = []
                         return 1  # 吞掉这次松开（已执行手势或即将合成右键）
+                    elif wParam == WM_RBUTTONUP:
+                        gx, gy = int(g_info.pt.x), int(g_info.pt.y)
+                        if _cursor_over_current_explorer(gx, gy):
+                            _queue_native_context_probe('native_passthrough')
                 except Exception:
                     pass
 
@@ -1845,15 +1907,32 @@ class FileExplorerTab(QWidget, NavigationMixin):
             if obj is self.explorer:
                 if event.type() == QEvent.MouseButtonPress:
                     # 记录按下时的选中项数
+                    right_click = event.button() == Qt.RightButton
+                    selection_started = time.perf_counter() if right_click else None
+                    diagnostics = _debuglog._diagnostics if right_click else None
+                    if diagnostics is not None:
+                        diagnostics.heartbeat(timeout=CONTEXT_MENU_DIAGNOSTIC_TIMEOUT_S)
+                    if right_click:
+                        _record_file_context_menu('right_press_selection_count_started')
                     try:
                         cnt = self._get_selected_count_safe()
                         self._selected_before_click = int(cnt) if cnt is not None else None
                     except Exception:
                         self._selected_before_click = None
+                    finally:
+                        if right_click:
+                            _record_file_context_menu(
+                                'right_press_selection_count_finished',
+                                selection_started,
+                                count=self._selected_before_click,
+                            )
+                            if diagnostics is not None:
+                                diagnostics.heartbeat()
                     self._schedule_status_update(track_selection=True)
                 elif event.type() == QEvent.ContextMenu:
                     self._schedule_status_update(track_selection=True)
                     global_pos = event.globalPos() if hasattr(event, 'globalPos') else QCursor.pos()
+                    _record_file_context_menu('context_event_received')
                     if self.show_selected_item_context_menu(global_pos):
                         return True
                 elif event.type() == QEvent.MouseButtonRelease:
@@ -2783,12 +2862,34 @@ class FileExplorerTab(QWidget, NavigationMixin):
         return False
 
     def show_selected_item_context_menu(self, global_pos):
-        selected_paths = self._get_selected_paths()
-        if not selected_paths:
-            return False
-        selected_paths = [p for p in selected_paths if p and os.path.exists(p)]
-        if not selected_paths:
-            return False
+        diagnostics = _debuglog._diagnostics
+        if diagnostics is not None:
+            diagnostics.heartbeat(timeout=CONTEXT_MENU_DIAGNOSTIC_TIMEOUT_S)
+        try:
+            selection_started = time.perf_counter()
+            _record_file_context_menu('selection_paths_started')
+            selected_paths = self._get_selected_paths()
+            _record_file_context_menu(
+                'selection_paths_finished',
+                selection_started,
+                count=len(selected_paths) if selected_paths else 0,
+            )
+            if not selected_paths:
+                return False
+
+            validation_started = time.perf_counter()
+            _record_file_context_menu('selected_path_validation_started')
+            selected_paths = [p for p in selected_paths if p and os.path.exists(p)]
+            _record_file_context_menu(
+                'selected_path_validation_finished',
+                validation_started,
+                count=len(selected_paths),
+            )
+            if not selected_paths:
+                return False
+        finally:
+            if diagnostics is not None:
+                diagnostics.heartbeat()
 
         file_path = selected_paths[0] if len(selected_paths) == 1 else None
         if not file_path:
@@ -2825,7 +2926,12 @@ class FileExplorerTab(QWidget, NavigationMixin):
 
             menu.addSeparator()
 
-        exec_menu(menu, global_pos)
+        menu_started = time.perf_counter()
+        _record_file_context_menu('menu_exec_started')
+        try:
+            exec_menu(menu, global_pos)
+        finally:
+            _record_file_context_menu('menu_exec_finished', menu_started)
         return True
 
     def quick_copy_selected_paths(self, selected_paths):

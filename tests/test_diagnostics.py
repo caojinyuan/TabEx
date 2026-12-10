@@ -281,6 +281,123 @@ class DiagnosticsTests(unittest.TestCase):
             finally:
                 self.diagnostics.fault_file = None
 
+    def test_file_context_menu_records_stages_and_uses_short_watchdog(self):
+        """右键菜单记录同步阶段，并在恢复后重置全局看门狗。"""
+        from types import SimpleNamespace
+        from unittest.mock import call
+        from PyQt5.QtCore import QPoint
+        from tabexplorer import explorer_tab
+
+        host = SimpleNamespace(_get_selected_paths=Mock(return_value=[r'C:\work\item']))
+        diagnostics = Mock()
+        with patch.object(explorer_tab._debuglog, '_diagnostics', diagnostics), \
+                patch.object(explorer_tab._debuglog, '_diagnostic_event') as record, \
+                patch.object(explorer_tab, 'QMenu'), \
+                patch.object(explorer_tab.os.path, 'exists', return_value=True), \
+                patch.object(explorer_tab.os.path, 'isfile', return_value=True), \
+                patch.object(explorer_tab, 'exec_menu'):
+            self.assertTrue(explorer_tab.FileExplorerTab.show_selected_item_context_menu(host, QPoint()))
+
+        diagnostics.heartbeat.assert_has_calls([call(timeout=5), call()])
+        stages = [entry.args[1].split()[0] for entry in record.call_args_list]
+        self.assertEqual(stages, [
+            'selection_paths_started',
+            'selection_paths_finished',
+            'selected_path_validation_started',
+            'selected_path_validation_finished',
+            'menu_exec_started',
+            'menu_exec_finished',
+        ])
+        self.assertNotIn(r'C:\work\item', repr(record.call_args_list))
+
+    def test_native_right_click_probe_records_two_second_event_loop_delay(self):
+        from tabexplorer import explorer_tab
+
+        now = [0.0]
+        callbacks = []
+        with patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
+                patch.object(explorer_tab.time, 'perf_counter', side_effect=lambda: now[0]), \
+                patch.object(explorer_tab.QTimer, 'singleShot',
+                             side_effect=lambda interval, callback: callbacks.append((interval, callback))):
+            explorer_tab._queue_native_context_probe('gesture_replay')
+            self.assertFalse((self.diagnostics.session / 'events.jsonl').exists())
+            self.assertEqual(callbacks[0][0], 0)
+            now[0] = 0.05
+            callbacks.pop(0)[1]()
+            self.assertEqual(callbacks[0][0], 200)
+            now[0] = 2.25
+            callbacks.pop(0)[1]()
+            now[0] = 5.2
+            callbacks.pop(0)[1]()
+
+        events = [json.loads(line) for line in
+                  (self.diagnostics.session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        self.assertIn('native_probe_started', events[0]['details'])
+        self.assertIn('native_probe_delayed', events[1]['details'])
+        self.assertIn('delay_ms=2000', events[1]['details'])
+        self.assertIn('native_probe_finished', events[-1]['details'])
+        self.assertTrue(all(event['kind'] == 'file_context_menu' for event in events))
+
+    def test_new_native_right_click_supersedes_old_probe(self):
+        from tabexplorer import explorer_tab
+
+        callbacks = []
+        with patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
+                patch.object(explorer_tab.QTimer, 'singleShot',
+                             side_effect=lambda interval, callback: callbacks.append(callback)):
+            explorer_tab._queue_native_context_probe('gesture_replay')
+            explorer_tab._queue_native_context_probe('native_passthrough')
+            callbacks.pop(0)()
+            self.assertFalse((self.diagnostics.session / 'events.jsonl').exists())
+            callbacks.pop(0)()
+
+        content = (self.diagnostics.session / 'events.jsonl').read_text(encoding='utf-8')
+        self.assertIn('source=native_passthrough', content)
+        self.assertNotIn('source=gesture_replay', content)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows mouse hook')
+    def test_native_right_click_hook_instruments_replay_and_passthrough(self):
+        import ctypes
+        from types import SimpleNamespace
+        from unittest.mock import call
+        from tabexplorer import explorer_tab
+
+        class Point(ctypes.Structure):
+            _fields_ = [('x', ctypes.c_long), ('y', ctypes.c_long)]
+
+        class MouseInfo(ctypes.Structure):
+            _fields_ = [('pt', Point), ('mouseData', ctypes.c_ulong),
+                        ('flags', ctypes.c_ulong), ('time', ctypes.c_ulong),
+                        ('dwExtraInfo', ctypes.c_size_t)]
+
+        window = SimpleNamespace(
+            config={'enable_mouse_gestures': True}, winId=lambda: 77,
+            pane_at_global_pos=lambda x, y: object(),
+            set_active_pane_from_global_pos=Mock(), _gesture_overlay=Mock())
+        explorer = Mock(spec=explorer_tab.IExplorerBrowserWidget)
+        explorer._init_ok = True
+        tab = SimpleNamespace(explorer=explorer, main_window=window)
+        user32 = ctypes.windll.user32
+        info = MouseInfo(Point(10, 20), 0, 0, 0, 0)
+        with patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_handle', None), \
+                patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_cb', None), \
+                patch.object(user32, 'SetWindowsHookExW', return_value=123), \
+                patch.object(user32, 'GetForegroundWindow', return_value=77), \
+                patch.object(user32, 'CallNextHookEx', return_value=0), \
+                patch.object(explorer_tab, '_queue_native_context_probe') as probe, \
+                patch.object(explorer_tab.QTimer, 'singleShot'):
+            explorer_tab.FileExplorerTab._install_listview_dblclick_hook(tab)
+            hook = explorer_tab.FileExplorerTab._global_mouse_hook_cb
+            self.assertEqual(hook(0, 0x0204, ctypes.addressof(info)), 1)
+            self.assertEqual(hook(0, 0x0205, ctypes.addressof(info)), 1)
+            self.assertEqual(probe.call_args_list, [call('gesture_press'), call('gesture_replay')])
+
+            probe.reset_mock()
+            window.config['enable_mouse_gestures'] = False
+            self.assertEqual(hook(0, 0x0204, ctypes.addressof(info)), 0)
+            self.assertEqual(hook(0, 0x0205, ctypes.addressof(info)), 0)
+            self.assertEqual(probe.call_args_list, [call('native_press'), call('native_passthrough')])
+
     def test_process_probe_recognizes_current_process(self):
         """进程存活检查识别当前进程及无效 PID，不终止任何进程。"""
         import os
@@ -323,6 +440,26 @@ class QtDiagnosticsTests(unittest.TestCase):
         service_patch = patch_all('_diagnostics', self.diagnostics)
         service_patch.start()
         self.addCleanup(service_patch.stop)
+
+    def test_native_right_click_probe_detects_real_qt_event_loop_stall(self):
+        import time
+        from PyQt5.QtCore import QEventLoop, QTimer
+        from tabexplorer import explorer_tab
+
+        loop = QEventLoop()
+        with patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics):
+            explorer_tab._queue_native_context_probe('native_passthrough')
+            QTimer.singleShot(50, lambda: time.sleep(2))
+            QTimer.singleShot(2300, loop.quit)
+            loop.exec_()
+            explorer_tab._native_context_probe_generation += 1
+
+        events = [json.loads(line) for line in
+                  (self.diagnostics.session / 'events.jsonl').read_text(encoding='utf-8').splitlines()]
+        delayed = [event for event in events if 'native_probe_delayed' in event['details']]
+        self.assertTrue(delayed)
+        delay_ms = int(delayed[0]['details'].split('delay_ms=')[1].split()[0])
+        self.assertGreaterEqual(delay_ms, 1500)
 
     def host(self):
         from PyQt5.QtWidgets import QWidget, QMenu

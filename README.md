@@ -4,7 +4,7 @@
 
 面向 **Windows x64** 的多标签页文件浏览器，类似 Clover。保留原生 Windows 文件视图，并提供标签管理、左右分屏、搜索和常用工具。
 
-**当前源码版本：v4.42**。设置页的检查更新内容改为左对齐。详见[更新记录](docs/DESIGN.md#changes)；新版 EXE 尚未打包发布。
+**当前源码版本：v4.43**。增加文件右键卡顿诊断，记录右键路径及界面响应延迟；尚未修复卡顿原因。详见[更新记录](docs/DESIGN.md#changes)；新版 EXE 尚未打包发布。
 
 [下载发布版](https://github.com/caojinyuan/TabEx/releases/latest) · [功能动图](#demos) · [快速开始](#quickstart) · [使用说明](#usage) · [快捷键](#shortcuts) · [设计文档](docs/DESIGN.md)
 
