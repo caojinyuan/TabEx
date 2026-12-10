@@ -398,6 +398,76 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(hook(0, 0x0205, ctypes.addressof(info)), 0)
             self.assertEqual(probe.call_args_list, [call('native_press'), call('native_passthrough')])
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows mouse hook')
+    def test_native_doubleclick_hook_ignores_clicks_while_modal_dialog_is_active(self):
+        import ctypes
+        from types import SimpleNamespace
+        from PyQt5.QtCore import QPoint, QRect, Qt
+        from PyQt5.QtWidgets import QApplication, QDialog
+        from tabexplorer import explorer_tab
+
+        class Point(ctypes.Structure):
+            _fields_ = [('x', ctypes.c_long), ('y', ctypes.c_long)]
+
+        class MouseInfo(ctypes.Structure):
+            _fields_ = [('pt', Point), ('mouseData', ctypes.c_ulong),
+                        ('flags', ctypes.c_ulong), ('time', ctypes.c_ulong),
+                        ('dwExtraInfo', ctypes.c_size_t)]
+
+        self.qt_app = QApplication.instance() or QApplication([])
+        modal = QDialog()
+        modal.setWindowModality(Qt.ApplicationModal)
+        modal.show()
+        self.addCleanup(modal.close)
+        self.qt_app.processEvents()
+        self.assertIs(self.qt_app.activeModalWidget(), modal)
+
+        explorer = Mock(spec=explorer_tab.IExplorerBrowserWidget)
+        explorer._init_ok = True
+        explorer.mapFromGlobal.return_value = QPoint(10, 20)
+        explorer.rect.return_value = QRect(0, 0, 100, 100)
+        tab = SimpleNamespace(
+            explorer=explorer, path_bar=None, main_window=None, current_path=r'D:\test\TabEx_github',
+            _is_mycomputer_shell_target=Mock(return_value=False), _find_syslistview_hwnd=Mock(return_value=None),
+            _get_selected_count_safe=Mock(return_value=0), go_up=Mock(),
+        )
+        window = SimpleNamespace(
+            config={'enable_mouse_gestures': False},
+            get_active_pane=lambda: tab,
+            set_active_pane_from_global_pos=Mock(),
+        )
+        tab.main_window = window
+        info = MouseInfo(Point(10, 20), 0, 0, 100, 0)
+        user32 = ctypes.windll.user32
+        with patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_handle', None), \
+                patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_cb', None), \
+                patch.object(user32, 'SetWindowsHookExW', return_value=123), \
+                patch.object(user32, 'GetDoubleClickTime', return_value=500), \
+                patch.object(user32, 'CallNextHookEx', return_value=0), \
+                patch.object(explorer_tab.QTimer, 'singleShot') as single_shot:
+            explorer_tab.FileExplorerTab._install_listview_dblclick_hook(tab)
+            hook = explorer_tab.FileExplorerTab._global_mouse_hook_cb
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 200
+            hook(0, 0x0201, ctypes.addressof(info))
+            single_shot.assert_not_called()
+
+            modal.close()
+            self.qt_app.processEvents()
+            info.time = 300
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 400
+            hook(0, 0x0201, ctypes.addressof(info))
+            self.assertEqual(single_shot.call_count, 1)
+
+            modal = QDialog()
+            modal.setWindowModality(Qt.ApplicationModal)
+            modal.show()
+            self.addCleanup(modal.close)
+            self.qt_app.processEvents()
+            single_shot.call_args.args[1]()
+            tab.go_up.assert_not_called()
+
     def test_process_probe_recognizes_current_process(self):
         """进程存活检查识别当前进程及无效 PID，不终止任何进程。"""
         import os

@@ -1562,8 +1562,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 return False
 
         def _point_in_active_explorer(px, py):
-            """按下当下坐标是否位于活动标签的 Explorer 视图区。"""
+            """非模态操作时，按下坐标是否位于活动标签的 Explorer 视图区。"""
             try:
+                if QApplication.activeModalWidget() is not None:
+                    return False
                 from PyQt5.QtCore import QPoint
                 tab = _get_current_tab()
                 if not tab:
@@ -1758,6 +1760,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
 
                         def _check(_px=px, _py=py, _path_at_click=_path_at_click):
                             try:
+                                if QApplication.activeModalWidget() is not None:
+                                    return
                                 tab = _get_current_tab()
                                 if not tab:
                                     return
