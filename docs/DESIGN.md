@@ -28,7 +28,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 | 数据保存 | [json_store.py](../tabexplorer/json_store.py)、[persistence.py](../tabexplorer/persistence.py) | 校验结构、保留损坏文件、读取失败时阻止覆盖；原子写入配置与会话数据 |
 | 搜索与文件任务 | [search.py](../tabexplorer/search.py)、[workers.py](../tabexplorer/workers.py)、[fileops.py](../tabexplorer/fileops.py)、[batch_rename.py](../tabexplorer/batch_rename.py) | 搜索流式返回；文件操作在后台执行，支持进度、取消、失败处理与撤销重命名/移动 |
 | 日志与诊断 | [debuglog.py](../tabexplorer/debuglog.py)、[diagnostics.py](../tabexplorer/diagnostics.py) | 本地记录、调试日志轮转、诊断导出白名单与脱敏，不自动上传 |
-| 构建与验证 | [build_release.py](../tools/build_release.py)、[validate_runtime.py](../tools/validate_runtime.py) | 隔离个人数据；回归与原生验证通过后才替换构建输出 |
+| 构建与验证 | [build_release.py](../tools/build_release.py)、[validate_runtime.py](../tools/validate_runtime.py) | 隔离个人数据；验证配置单独开启调试以检查诊断日志，不改变用户设置；回归与原生验证通过后才替换构建输出 |
 
 数据目录与资源目录分离：源码运行默认使用项目目录，打包运行默认使用 EXE 所在目录。
 `TabEx_config/` 保存配置，`TabEx_logs/` 保存日志；`TABEX_DATA_DIR` 可用于隔离运行数据。

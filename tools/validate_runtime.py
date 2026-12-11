@@ -55,7 +55,7 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
         (data / 'TabEx_config' / 'config.json').write_text(json.dumps({
             'enable_explorer_monitor': False, 'auto_update_check': False,
             'enable_cache_tabs': True, 'cached_tabs': [{'path': str(data)}],
-            'pinned_tabs': [], 'debug_mode': False,
+            'pinned_tabs': [], 'debug_mode': True,
         }), encoding='utf-8')
         environment = dict(os.environ, TABEX_DATA_DIR=str(data), LOCALAPPDATA=str(Path(temporary) / 'local'),
                            TABEX_COMPONENTS_DIR=str(Path(temporary) / 'components'),

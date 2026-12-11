@@ -112,3 +112,17 @@ class RuntimeBudgetTests(unittest.TestCase):
             environment = launch.call_args.kwargs['env']
             self.assertNotEqual(environment['TABEX_COMPONENTS_DIR'], os.environ['TABEX_COMPONENTS_DIR'])
             self.assertEqual(Path(environment['TABEX_COMPONENTS_DIR']).name, 'components')
+
+    def test_validation_enables_diagnostics_in_isolated_config(self):
+        from tools.validate_runtime import validate
+
+        def check_config(_command, **kwargs):
+            data = Path(kwargs['env']['TABEX_DATA_DIR'])
+            config = json.loads((data / 'TabEx_config' / 'config.json').read_text(encoding='utf-8'))
+            self.assertTrue(config['debug_mode'])
+            raise RuntimeError('stop')
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch('tools.validate_runtime.subprocess.Popen', side_effect=check_config):
+            with self.assertRaisesRegex(RuntimeError, 'stop'):
+                validate(['program.exe'], Path(directory) / 'report.json')
