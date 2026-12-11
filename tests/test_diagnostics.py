@@ -315,7 +315,8 @@ class DiagnosticsTests(unittest.TestCase):
 
         now = [0.0]
         callbacks = []
-        with patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
+        with patch.object(explorer_tab._debuglog, '_DEBUG_MODE', True), \
+                patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
                 patch.object(explorer_tab.time, 'perf_counter', side_effect=lambda: now[0]), \
                 patch.object(explorer_tab.QTimer, 'singleShot',
                              side_effect=lambda interval, callback: callbacks.append((interval, callback))):
@@ -342,7 +343,8 @@ class DiagnosticsTests(unittest.TestCase):
         from tabexplorer import explorer_tab
 
         callbacks = []
-        with patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
+        with patch.object(explorer_tab._debuglog, '_DEBUG_MODE', True), \
+                patch.object(explorer_tab._debuglog, '_diagnostics', self.diagnostics), \
                 patch.object(explorer_tab.QTimer, 'singleShot',
                              side_effect=lambda interval, callback: callbacks.append(callback)):
             explorer_tab._queue_native_context_probe('gesture_replay')
@@ -507,6 +509,9 @@ class QtDiagnosticsTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.diagnostics = Diagnostics(self.root / 'diagnostics', self.module.APP_VERSION)
         self.addCleanup(self.diagnostics.close)
+        debug_patch = patch_all('_DEBUG_MODE', True)
+        debug_patch.start()
+        self.addCleanup(debug_patch.stop)
         service_patch = patch_all('_diagnostics', self.diagnostics)
         service_patch.start()
         self.addCleanup(service_patch.stop)
@@ -703,11 +708,20 @@ class QtDiagnosticsTests(unittest.TestCase):
         self.assertIn('qt_window_enabled=False', events[1]['details'])
         self.assertIn('native_window_enabled=False', events[1]['details'])
 
-    def test_qt_fatal_is_recorded_with_debug_disabled(self):
-        """关闭调试模式仍记录 Qt 致命错误和调用栈；不向 Qt 发送真正 abort。"""
+    def test_qt_fatal_is_not_recorded_with_debug_disabled(self):
+        """关闭调试模式时不记录 Qt 致命错误或调用栈。"""
         from PyQt5.QtCore import QtFatalMsg
         with patch_all('_DEBUG_MODE', False), \
                 patch.object(self.diagnostics, 'dump_threads') as dump:
+            self.module.qt_message_handler(QtFatalMsg, None, 'QThread: Destroyed while thread is still running')
+        dump.assert_not_called()
+        self.assertEqual(self.diagnostics.state['status'], 'running')
+        self.assertFalse((self.diagnostics.session / 'events.jsonl').exists())
+
+    def test_qt_fatal_is_recorded_with_debug_enabled(self):
+        """启用调试模式时记录 Qt 致命错误和调用栈；不向 Qt 发送真正 abort。"""
+        from PyQt5.QtCore import QtFatalMsg
+        with patch.object(self.diagnostics, 'dump_threads') as dump:
             self.module.qt_message_handler(QtFatalMsg, None, 'QThread: Destroyed while thread is still running')
         dump.assert_called_once()
         self.assertEqual(self.diagnostics.state['status'], 'fatal')
@@ -860,6 +874,7 @@ class LogDirectoryTests(unittest.TestCase):
             'TABEX_DATA_DIR': str(self.root), 'LOCALAPPDATA': str(self.root / 'local')}))
         self.stack.enter_context(patch('tempfile.gettempdir', return_value=str(self.root / 'temp')))
         self.stack.enter_context(patch('tabexplorer.paths.get_app_base_dir', return_value=str(self.root)))
+        self.stack.enter_context(patch.object(debuglog, '_DEBUG_MODE', True))
         self.stack.enter_context(patch.object(debuglog, '_diagnostics', None))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_PATH', str(self.root / 'TabEx_logs' / 'TabEx_debug_latest.log')))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_READY', False))
@@ -870,6 +885,32 @@ class LogDirectoryTests(unittest.TestCase):
         if self.debuglog._diagnostics is not None:
             self.debuglog._diagnostics.close()
             self.debuglog._diagnostics = None
+
+    def test_disabled_debug_mode_creates_no_diagnostics_or_log_files(self):
+        log_path = self.root / 'disabled' / 'TabEx_debug_latest.log'
+        with patch.object(self.debuglog, '_DEBUG_MODE', False), \
+                patch.object(self.debuglog, '_diagnostics', None), \
+                patch.object(self.debuglog, '_DEBUG_LOG_PATH', str(log_path)), \
+                patch.object(self.debuglog, '_DEBUG_LOG_READY', False):
+            self.debuglog._start_diagnostics()
+            self.debuglog._init_debug_log_file()
+            self.debuglog._diagnostic_event('test_event', 'must not be written')
+            self.debuglog.debug_print('[TabSwitch] must not be written')
+            self.assertFalse(log_path.exists())
+            self.assertFalse(log_path.parent.exists())
+
+    def test_debug_mode_toggle_starts_and_stops_diagnostic_services(self):
+        with patch.object(self.debuglog, '_DEBUG_MODE', False):
+            self.debuglog.set_debug_mode(True)
+            service = self.debuglog._diagnostics
+            self.assertIsNotNone(service)
+            self.assertTrue(self.debuglog._DEBUG_LOG_READY)
+            self.assertTrue(Path(self.debuglog._DEBUG_LOG_PATH).is_file())
+            self.debuglog.set_debug_mode(False)
+            self.assertFalse(self.debuglog._DEBUG_MODE)
+            self.assertFalse(self.debuglog._DEBUG_LOG_READY)
+            self.assertIsNone(self.debuglog._diagnostics)
+            self.assertEqual(service.state['status'], 'closed')
 
     def test_all_logs_share_directory_and_legacy_debug_is_captured_before_reset(self):
         original = self.root / 'TabEx_debug_latest.log'

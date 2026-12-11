@@ -444,6 +444,7 @@ class HotkeyAndUpdateTests(unittest.TestCase):
                 links = [label for label in dialog.findChildren(QLabel) if f'href="{page}"' in label.text()]
                 self.assertEqual([shown(label.text()) for label in links], [link_text])
                 self.assertTrue(links[0].openExternalLinks())
+                self.assertFalse(links[0].wordWrap())
                 self.assertEqual(links[0].alignment() & Qt.AlignHorizontal_Mask, Qt.AlignLeft)
                 for widget in dialog.findChildren(QWidget):
                     texts = [widget.toolTip()]

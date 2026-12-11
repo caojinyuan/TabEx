@@ -21,6 +21,7 @@ import time
 import types
 import unittest
 from unittest.mock import Mock, patch
+from PyQt5.QtCore import QObject, pyqtSignal
 from PyQt5.QtWidgets import QApplication
 
 from regression_support import app, patch_all
@@ -503,9 +504,11 @@ class PerformanceContractTests(unittest.TestCase):
         entry = str(Path(__file__).resolve().parent.parent / 'TabEx.py')
         server = 'TabExShellWorker-' + uuid.uuid4().hex
         with ShellWorkerJob() as job:
+            environment = os.environ.copy()
+            environment['TABEX_DEBUG_MODE'] = '1'
             result = subprocess.run(
                 [sys.executable, entry, '--shell-worker', job.name, server, str(os.getpid())],
-                capture_output=True, timeout=60)
+                capture_output=True, timeout=60, env=environment)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b'Shell worker IPC error', result.stderr)
 
@@ -1315,15 +1318,41 @@ class OptimizationTests(unittest.TestCase):
             hook['user32'].UnhookWinEvent(hook['handle'])
 
 
+class FakeWarmupExplorer(QObject):
+    NavigateComplete2 = pyqtSignal(object, object)
+    navigationFailed = pyqtSignal(str, int)
+
+    def __init__(self):
+        super().__init__()
+        self.path = ''
+        self.pending_path = ''
+        self.start_result = True
+
+    def warmup_pending_navigation(self, path):
+        self.path = path
+        self.pending_path = path
+        return self.start_result
+
+    def _url_to_path(self, _url):
+        return self.path
+
+
 class BackgroundWarmupTests(unittest.TestCase):
-    """后台预热：默认关闭、设置开关、空闲门控、候选目录选择、取消后重试和上限。"""
+    """Actual-view warm-up: idle/resource gating, nearest-tab ordering and completion."""
 
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        memory_patcher = patch(
+            'tabexplorer.shell_warmup.get_system_memory_status',
+            return_value=(2048, 8192, 75),
+        )
+        memory_patcher.start()
+        self.addCleanup(memory_patcher.stop)
+
     def make_warmup(self, enabled=True, panes=(), current=0):
-        from PyQt5.QtCore import QObject
         from tabexplorer.shell_warmup import ShellWarmup
 
         class Window(QObject):
@@ -1348,7 +1377,16 @@ class BackgroundWarmupTests(unittest.TestCase):
 
     @staticmethod
     def pane(path, shell=False):
-        return types.SimpleNamespace(_deferred_nav=(path, shell))
+        pane = types.SimpleNamespace(
+            _deferred_nav=(path, shell), explorer=FakeWarmupExplorer(), visible=False)
+        pane.isVisible = lambda: pane.visible
+
+        def navigate_to(target, **_kwargs):
+            pane._deferred_nav = None
+            pane.explorer.pending_path = target
+
+        pane.navigate_to = Mock(side_effect=navigate_to)
+        return pane
 
     def test_setting_is_off_by_default_and_persisted_by_dialog(self):
         from tabexplorer.settings import SettingsDialog
@@ -1371,80 +1409,235 @@ class BackgroundWarmupTests(unittest.TestCase):
         self.assertFalse(warmup.running)
 
     def test_candidates_are_local_unopened_tabs_nearest_first(self):
-        panes = [self.pane(r'C:\far'), self.pane(r'C:\near'), self.pane(r'C:\active'),
+        far, near, active = self.pane(r'C:\far'), self.pane(r'C:\near'), self.pane(r'C:\active')
+        active.visible = True
+        panes = [far, near, active,
                  self.pane('shell:Downloads', True), self.pane(r'\\server\share'),
                  types.SimpleNamespace(_deferred_nav=None), self.pane(r'C:\near')]
         warmup = self.make_warmup(panes=panes, current=2)
         with patch('tabexplorer.shell_warmup.is_slow_path', side_effect=lambda path: path.startswith('\\\\')):
-            self.assertEqual(warmup.candidates(), [r'C:\active', r'C:\near', r'C:\far'])
+            self.assertEqual(warmup.candidates(), [r'C:\near', r'C:\far'])
             warmup._attempted.add(warmup._key(r'C:\near'))
-            self.assertEqual(warmup.candidates(), [r'C:\active', r'C:\far'])
+            self.assertEqual(warmup.candidates(), [r'C:\far'])
 
-    def test_waits_for_idle_and_handles_one_folder_at_a_time(self):
-        warmup = self.make_warmup(panes=[self.pane(r'C:\one'), self.pane(r'C:\two')])
-        workers = []
+    def test_warmup_resizes_hidden_pane_and_activates_its_layout(self):
+        from PyQt5.QtWidgets import QVBoxLayout, QWidget
+        from tabexplorer.shell_warmup import ShellWarmup
 
-        def make_worker(parent):
-            worker = Mock()
-            worker.start.return_value = True
-            workers.append(worker)
-            return worker
+        stack = QWidget()
+        self.addCleanup(stack.deleteLater)
+        stack.setFixedSize(800, 600)
+        pane = QWidget(stack)
+        view = QWidget(pane)
+        layout = QVBoxLayout(pane)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(view)
+        pane.setGeometry(0, 0, 100, 30)
+        layout.activate()
+        self.assertEqual(view.size().width(), 100)
 
+        ShellWarmup._prepare_pane_geometry(pane)
+
+        self.assertEqual(pane.size(), stack.contentsRect().size())
+        self.assertEqual(view.size(), stack.contentsRect().size())
+
+    def test_shell_view_rect_sync_skips_unchanged_size(self):
+        from tabexplorer.shellview import IExplorerBrowserWidget
+
+        widget = IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        widget._browser = Mock()
+        rect = types.SimpleNamespace(left=0, top=0, right=100, bottom=30)
+        with patch.object(widget, 'winId', return_value=123), \
+                patch.object(widget, '_native_client_rect', return_value=rect):
+            widget._sync_browser_rect()
+            widget._sync_browser_rect()
+            rect.right = 800
+            rect.bottom = 600
+            widget._sync_browser_rect()
+        self.assertEqual(widget._browser.SetRect.call_count, 2)
+        self.assertEqual(widget._applied_rect_size, (800, 600))
+
+    def test_warms_actual_view_only_when_idle_and_waits_for_navigation(self):
+        first, second = self.pane(r'C:\one'), self.pane(r'C:\two')
+        warmup = self.make_warmup(panes=[first, second])
         with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
-                patch('tabexplorer.shell_warmup.ShellViewWorker', side_effect=make_worker):
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer):
             with patch('tabexplorer.shell_warmup._system_idle', return_value=False):
                 warmup._tick()
-            self.assertEqual(workers, [])
+            first.navigate_to.assert_not_called()
             with patch('tabexplorer.shell_warmup._system_idle', return_value=True):
                 warmup._tick()
                 warmup._tick()
-            self.assertEqual(len(workers), 1)
-            self.assertEqual(workers[0].start.call_args.args[3], r'C:\one')
-            warmup._on_message({'event': 'navigated', 'url': 'file:///C:/one'})
-            workers[0].stop.assert_called_once_with()
+            first.navigate_to.assert_called_once_with(
+                r'C:\one', add_to_history=False, skip_async_check=True)
+            self.assertIs(warmup._explorer, first.explorer)
+            self.assertEqual(second.navigate_to.call_count, 0)
+            first.explorer.NavigateComplete2.emit(None, 'file:///C:/one')
+            self.assertIsNone(warmup._explorer)
             with patch('tabexplorer.shell_warmup._system_idle', return_value=True):
                 warmup._tick()
-            self.assertEqual(len(workers), 2)
-            self.assertEqual(workers[1].start.call_args.args[3], r'C:\two')
+            second.navigate_to.assert_called_once_with(
+                r'C:\two', add_to_history=False, skip_async_check=True)
 
-    def test_cancelled_folder_backs_off_and_is_abandoned_after_repeated_interruptions(self):
-        from tabexplorer.shell_warmup import WARMUP_BACKOFF_SECONDS, WARMUP_MAX_CANCELS
-        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
-        workers = []
-
-        def make_worker(parent):
-            worker = Mock()
-            worker.start.return_value = True
-            workers.append(worker)
-            return worker
-
-        clock = [1000.0]
+    def test_timeout_stops_monitoring_without_restarting_shell_navigation(self):
+        pane = self.pane(r'C:\one')
+        warmup = self.make_warmup(panes=[pane])
         with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
                 patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
-                patch('tabexplorer.shell_warmup.time.monotonic', side_effect=lambda: clock[0]), \
-                patch('tabexplorer.shell_warmup.ShellViewWorker', side_effect=make_worker):
-            for round_number in range(1, WARMUP_MAX_CANCELS + 1):
-                warmup._tick()
-                self.assertEqual(len(workers), round_number)
-                warmup._on_cancelled()
-                if round_number < WARMUP_MAX_CANCELS:
-                    self.assertEqual(warmup.candidates(), [r'C:\one'])
-                    warmup._tick()
-                    self.assertEqual(len(workers), round_number)
-                    clock[0] += WARMUP_BACKOFF_SECONDS * 2 ** (round_number - 1) + 1
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer):
+            warmup._tick()
+            warmup._on_timeout()
+            self.assertEqual(pane.explorer.pending_path, r'C:\one')
+            self.assertIsNone(warmup._explorer)
             self.assertEqual(warmup.candidates(), [])
             warmup._tick()
-            self.assertEqual(len(workers), WARMUP_MAX_CANCELS)
+            pane.navigate_to.assert_called_once()
 
-    def test_failed_folder_is_not_retried(self):
-        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
+    def test_defers_for_low_memory_and_resumes_when_headroom_returns(self):
+        pane = self.pane(r'C:\one')
+        warmup = self.make_warmup(panes=[pane])
         with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
                 patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
-                patch('tabexplorer.shell_warmup.ShellViewWorker') as worker:
-            worker.return_value.start.return_value = True
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer), \
+                patch('tabexplorer.shell_warmup.get_system_memory_status',
+                      side_effect=[(7500, 8192, 92), (2048, 8192, 75)]):
             warmup._tick()
-            warmup._finish()
+            pane.navigate_to.assert_not_called()
+            self.assertEqual(warmup._attempted, set())
+            warmup._tick()
+            pane.navigate_to.assert_called_once_with(
+                r'C:\one', add_to_history=False, skip_async_check=True)
+
+    def test_failed_navigation_is_not_retried(self):
+        pane = self.pane(r'C:\one')
+        warmup = self.make_warmup(panes=[pane])
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer):
+            warmup._tick()
+            pane.explorer.navigationFailed.emit(r'C:\one', 0)
             self.assertEqual(warmup.candidates(), [])
+
+    def test_actual_browser_warmup_preserves_pending_path_until_shell_completes(self):
+        from tabexplorer.shellview import IExplorerBrowserWidget
+
+        widget = IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        path = r'C:\warm'
+        widget._pending_path = path
+        with patch.object(widget, '_ensure_browser', return_value=True), \
+                patch.object(widget, '_navigate_sync') as navigate, \
+                patch.object(widget._git_overlay, 'schedule'):
+            self.assertTrue(widget.warmup_pending_navigation(path))
+            navigate.assert_called_once_with(path)
+            self.assertEqual(widget._pending_path, path)
+            self.assertEqual(widget._warmup_path, path)
+            widget._on_nav_complete(path)
+            self.assertIsNone(widget._pending_path)
+            self.assertIsNone(widget._warmup_path)
+
+    def test_timed_out_inflight_warmup_is_reused_when_tab_is_shown(self):
+        from PyQt5.QtGui import QShowEvent
+        from tabexplorer import shellview
+
+        widget = shellview.IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        path = r'C:\warm'
+        widget._pending_path = path
+        pane = types.SimpleNamespace(_deferred_nav=(path, False), explorer=widget)
+        pane.isVisible = lambda: False
+        pane.navigate_to = Mock(side_effect=lambda *_args, **_kwargs:
+                                setattr(pane, '_deferred_nav', None))
+        warmup = self.make_warmup(panes=[pane])
+
+        with patch.object(widget, '_ensure_browser', return_value=True), \
+                patch.object(widget, '_navigate_sync') as navigate, \
+                patch.object(widget._git_overlay, 'schedule'), \
+                patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget',
+                      shellview.IExplorerBrowserWidget):
+            warmup._tick()
+            self.assertEqual(navigate.call_count, 1)
+            self.assertEqual(widget._warmup_path, path)
+
+            warmup._on_timeout()
+            self.assertEqual(widget._warmup_path, path)
+            self.assertEqual(widget._pending_path, path)
+
+            with patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(widget, 'update_gray_tint'), \
+                    patch.object(widget, '_sync_browser_rect_if_stale'), \
+                    patch.object(shellview.QTimer, 'singleShot'):
+                widget.showEvent(QShowEvent())
+
+            self.assertFalse(widget._pending_nav_timer.isActive())
+            self.assertEqual(navigate.call_count, 1)
+
+            with patch.object(widget, 'isVisible', return_value=True), \
+                    patch.object(shellview.QTimer, 'singleShot'):
+                widget._on_nav_complete(path)
+            self.assertIsNone(widget._warmup_path)
+            self.assertIsNone(widget._pending_path)
+
+    def test_hidden_warmup_refreshes_shell_view_when_first_shown(self):
+        from PyQt5.QtGui import QShowEvent
+        from tabexplorer import shellview
+
+        widget = shellview.IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        widget._browser = object()
+        widget._init_ok = True
+        path = r'C:\warm'
+        widget._pending_path = path
+        callbacks = []
+        with patch.object(widget, '_ensure_browser', return_value=True), \
+                patch.object(widget, '_navigate_sync'), \
+                patch.object(widget, 'isVisible', return_value=False), \
+                patch.object(widget._git_overlay, 'schedule'):
+            self.assertTrue(widget.warmup_pending_navigation(path))
+            widget._on_nav_complete(path)
+        self.assertEqual(widget._warmup_refresh_path, path)
+
+        with patch.object(widget, 'isVisible', return_value=True), \
+                patch.object(widget, 'update_gray_tint'), \
+                patch.object(widget, '_sync_browser_rect_if_stale'), \
+                patch.object(widget, '_refresh_shell_view', return_value=True) as refresh, \
+                patch.object(shellview.QTimer, 'singleShot',
+                             side_effect=lambda delay, callback: callbacks.append((delay, callback))), \
+                patch.object(widget._git_overlay, 'schedule'):
+            widget.showEvent(QShowEvent())
+            refresh_callback = next(
+                callback for delay, callback in callbacks
+                if delay == 200 and callback.__name__ == '_refresh_after_warmup')
+            refresh_callback()
+            refresh.assert_called_once_with()
+        self.assertIsNone(widget._warmup_refresh_path)
+
+    def test_actual_browser_warmup_leaves_path_pending_when_host_is_not_ready(self):
+        from tabexplorer.shellview import IExplorerBrowserWidget
+
+        widget = IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        path = r'C:\warm'
+        widget._pending_path = path
+        with patch.object(widget, '_ensure_browser', return_value=False), \
+                patch.object(widget, '_navigate_sync') as navigate:
+            self.assertFalse(widget.warmup_pending_navigation(path))
+            navigate.assert_not_called()
+            self.assertEqual(widget._pending_path, path)
+            self.assertIsNone(widget._warmup_path)
 
     def test_running_worker_yields_only_to_real_activity(self):
         from tabexplorer.shell_worker_host import ShellViewWorker, _KEEP_RUNNING_CPU_PERCENT
@@ -1486,20 +1679,37 @@ class BackgroundWarmupTests(unittest.TestCase):
             finally:
                 kernel.CloseHandle(handle)
 
-    def test_stops_after_folder_limit_and_when_disabled(self):
-        from tabexplorer.shell_warmup import WARMUP_MAX_FOLDERS
-        warmup = self.make_warmup(panes=[self.pane(r'C:\one')])
-        warmup._attempted = {str(index) for index in range(WARMUP_MAX_FOLDERS)}
+    def test_warms_all_eligible_folders_without_a_fixed_limit(self):
+        panes = [self.pane(r'C:\folder{}'.format(index)) for index in range(5)]
+        warmup = self.make_warmup(panes=panes)
         with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
                 patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
-                patch('tabexplorer.shell_warmup.ShellViewWorker') as worker:
-            warmup._tick()
-            worker.assert_not_called()
-            warmup._attempted.clear()
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer):
+            for index, pane in enumerate(panes):
+                warmup._tick()
+                pane.navigate_to.assert_called_once_with(
+                    r'C:\folder{}'.format(index),
+                    add_to_history=False,
+                    skip_async_check=True,
+                )
+                pane.explorer.NavigateComplete2.emit(None, 'file:///C:/folder{}'.format(index))
+            self.assertEqual(len(warmup._attempted), len(panes))
+            self.assertEqual(warmup.candidates(), [])
+
+    def test_stop_keeps_inflight_shell_navigation_available_for_the_tab(self):
+        pane = self.pane(r'C:\one')
+        warmup = self.make_warmup(panes=[pane])
+        with patch('tabexplorer.shell_warmup.is_slow_path', return_value=False), \
+                patch('tabexplorer.shell_warmup._system_idle', return_value=True), \
+                patch('tabexplorer.shell_warmup.os.path.isdir', return_value=True), \
+                patch('tabexplorer.shell_warmup._COMTYPES_AVAILABLE', True), \
+                patch('tabexplorer.shell_warmup.IExplorerBrowserWidget', FakeWarmupExplorer):
             warmup._tick()
             warmup.stop()
-            worker.return_value.stop.assert_called_once_with()
-            self.assertEqual(warmup.candidates(), [r'C:\one'])
+            self.assertEqual(pane.explorer.pending_path, r'C:\one')
+            self.assertEqual(warmup.candidates(), [])
 
 
 if __name__ == '__main__':

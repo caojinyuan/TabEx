@@ -2,12 +2,11 @@
 
 import json
 import os
-import sys
 import tempfile
 import time
 import uuid
 
-from .debuglog import _diagnostic_event
+from .debuglog import _diagnostic_event, debug_print
 
 
 def atomic_write_bytes(path, data, prefix='.tabex-', before_replace=None):
@@ -36,7 +35,7 @@ def _preserve_unreadable_file(path):
         os.rename(path, backup)
         return backup
     except OSError as error:
-        print(f"[Data] Cannot preserve {path}: {error}", file=sys.stderr)
+        debug_print(f"[Data] Cannot preserve {path}: {error}")
         return ''
 
 
@@ -54,7 +53,7 @@ class JsonFileStore:
     def report_error(self, error):
         message = str(error)
         if message != self.last_error:
-            print(f"[Data] {self.path}: {message}", file=sys.stderr)
+            debug_print(f"[Data] {self.path}: {message}")
             _diagnostic_event('data_error', f'{self.path}: {message}')
         self.last_error = message
         if self.error_handler is not None and not self._error_notified:

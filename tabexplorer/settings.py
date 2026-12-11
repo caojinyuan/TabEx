@@ -217,15 +217,16 @@ class SettingsDialog(QDialog):
         # 调试设置组
         debug_group = QGroupBox(tr("调试设置"))
         debug_layout = QVBoxLayout()
-        self.debug_mode_cb = QCheckBox(tr("启用调试输出（输出到终端）"), self)
+        self.debug_mode_cb = QCheckBox(tr("启用调试记录（日志与诊断）"), self)
         self.debug_mode_cb.setChecked(config.get("debug_mode", False))
         self.debug_mode_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.debug_mode_cb.setToolTip(tr("启用后将在终端输出调试信息，用于开发和问题排查"))
+        self.debug_mode_cb.setToolTip(
+            tr("默认关闭。启用后会输出调试日志、记录诊断事件并定期采集快照，可能增加资源占用。"))
         debug_layout.addWidget(self.debug_mode_cb)
-        self.explorer_monitor_debug_cb = QCheckBox(tr("启用 Explorer Monitor 调试输出"), self)
+        self.explorer_monitor_debug_cb = QCheckBox(tr("启用 Explorer Monitor 调试记录"), self)
         self.explorer_monitor_debug_cb.setChecked(config.get("explorer_monitor_debug", False))
         self.explorer_monitor_debug_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.explorer_monitor_debug_cb.setToolTip(tr("单独控制 Explorer Monitor 的日志输出（需要先启用调试输出）"))
+        self.explorer_monitor_debug_cb.setToolTip(tr("单独控制 Explorer Monitor 的日志输出（需要先启用调试记录）"))
         debug_layout.addWidget(self.explorer_monitor_debug_cb)
 
         file_op_workers_layout = QHBoxLayout()
@@ -270,12 +271,12 @@ class SettingsDialog(QDialog):
             tr("在标签页上显示分组颜色，关闭后仅保留分组逻辑不显示颜色")
         )
         tabs_layout.addWidget(self.show_tab_group_markers_cb)
-        self.background_warmup_cb = QCheckBox(tr("空闲时后台预热未打开标签的目录（实验）"), self)
+        self.background_warmup_cb = QCheckBox(tr("空闲时预热未打开的标签视图（实验）"), self)
         self.background_warmup_cb.setChecked(bool(config.get("background_warmup", False)))
         self.background_warmup_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.background_warmup_cb.setToolTip(
-            tr("仅在你没有操作且系统空闲时，用一个限速的独立进程依次浏览尚未打开的标签目录（本地磁盘，每次一个，最多 12 个），"
-               "让系统缓存提前就绪；不会占用标签自己的视图，一操作就停止。默认关闭，效果因机器而异。")
+            tr("仅在你没有操作、系统空闲且可用内存充足时，依次预热所有符合条件的本地标签视图。"
+               "资源不足时会暂停，条件恢复后继续；Shell 导航可能短暂占用界面线程。默认关闭，效果因机器而异。")
         )
         tabs_layout.addWidget(self.background_warmup_cb)
         tabs_group.setLayout(tabs_layout)
@@ -791,11 +792,11 @@ class SettingsDialog(QDialog):
         update_link.setText('{}: {} <a href="{}">{}</a>'.format(
             tr("检查更新"), tr("当前版本：v{}").format(APP_VERSION), UPDATE_RELEASES_PAGE, tr("打开发布页")))
         update_link.setOpenExternalLinks(True)
-        update_link.setStyleSheet("QLabel { padding: 10px 0; font-size: 10pt; }")
+        update_link.setStyleSheet("QLabel { padding: 4px 0; font-size: 10pt; }")
         update_link.setTextFormat(Qt.RichText)
         update_link.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         update_link.setToolTip(tr("点击链接在浏览器中打开 GitHub Releases 页面"))
-        update_link.setWordWrap(True)
+        update_link.setWordWrap(False)
         update_row = QHBoxLayout()
         update_row.addWidget(update_link)
         self.check_update_button = QPushButton(tr("立即检查"), self)

@@ -118,7 +118,7 @@ class ConfigStore(JsonFileStore):
         """加载配置文件"""
         default_config = {
             "enable_explorer_monitor": True,  # 默认启用Explorer监听
-            "debug_mode": False,  # 默认关闭调试输出
+            "debug_mode": False,  # 默认关闭调试记录
             "explorer_monitor_debug": False,  # 默认关闭Explorer Monitor调试输出
             "file_op_max_workers": 0,  # 后台文件操作并发数：0=自动
             "show_resource_usage_in_statusbar": False,  # 保留旧配置名，控制顶部 CPU/内存显示
@@ -135,7 +135,7 @@ class ConfigStore(JsonFileStore):
             "enable_mouse_gestures": True,  # 默认启用鼠标手势（右键画线导航）
             "show_tab_group_markers": True,  # 默认显示标签分组颜色
             "multi_row_tabs": False,  # 默认使用单行标签栏
-            "background_warmup": False,  # 默认关闭；开启后空闲时在限速独立进程中预热未打开标签的目录
+            "background_warmup": False,  # 默认关闭；开启后空闲时预热符合条件的未打开本地标签
             "tab_hibernate_minutes": 30,  # 后台标签闲置多久后释放 Shell 视图：0=关闭
             "screenshot_history_retention_days": 3,  # 截图历史保留天数：0=不自动删除
             "hotkey_bindings": {},  # 自定义按键 {命令: "Ctrl+T"}；未列出的命令使用默认按键
@@ -410,4 +410,4 @@ class SessionController:
                 f"split={'on' if split_session.get('active') else 'off'}({len(split_session.get('tabs', []))})"
             )
         except Exception as e:
-            print(f"Error saving session snapshot: {e}")
+            debug_print(f"Error saving session snapshot: {e}")

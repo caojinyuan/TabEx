@@ -23,6 +23,8 @@ _diagnostics = None
 
 def _start_diagnostics():
     global _diagnostics, _DEBUG_LOG_PATH
+    if not _DEBUG_MODE or _diagnostics is not None:
+        return
     from .diagnostics import Diagnostics
     import tempfile
     directories = [get_app_log_path()]
@@ -33,7 +35,6 @@ def _start_diagnostics():
                 directories.append(os.path.join(base, 'TabEx', 'logs'))
                 legacy_directories.append(os.path.join(base, 'TabEx', 'diagnostics'))
                 legacy_directories.append(os.path.join(base, 'TabEx', 'logs', 'diagnostics'))
-    _diagnostics = None
     _DEBUG_LOG_PATH = get_app_log_path("TabEx_debug_latest.log")
     for directory in dict.fromkeys(directories):
         service = None
@@ -65,13 +66,16 @@ def _start_diagnostics():
 
 
 def _diagnostic_event(kind, details):
-    if _diagnostics is not None:
+    if _DEBUG_MODE and _diagnostics is not None:
         _diagnostics.record(kind, details)
 
 
 def _init_debug_log_file():
     """初始化调试日志文件（覆盖旧内容，仅保留本次运行日志）。"""
     global _DEBUG_LOG_READY, _DEBUG_LOG_ERROR
+    if not _DEBUG_MODE:
+        _DEBUG_LOG_READY = False
+        return
     try:
         with _DEBUG_LOG_LOCK:
             os.makedirs(os.path.dirname(_DEBUG_LOG_PATH), exist_ok=True)
@@ -104,7 +108,7 @@ def _rotate_debug_log():
 def _append_debug_log_line(message):
     """将一行调试信息追加到日志文件。"""
     global _DEBUG_LOG_ERROR
-    if not _DEBUG_LOG_READY:
+    if not _DEBUG_MODE or not _DEBUG_LOG_READY:
         return False
     try:
         ts = time.strftime("[%Y-%m-%d %H:%M:%S]")
@@ -130,20 +134,14 @@ def _append_debug_log_line(message):
 
 def debug_print(*args, **kwargs):
     """根据调试开关输出调试信息，并写入本地日志文件。"""
+    if not _DEBUG_MODE:
+        return
+    if (args and isinstance(args[0], str) and '[Explorer Monitor]' in args[0]
+            and not _EXPLORER_MONITOR_DEBUG):
+        return
     if _diagnostics is not None and args and isinstance(args[0], str):
         if args[0].startswith(('[ClosedTabs]', '[TabSwitch]', '[AsyncLoad]', '[PidlResolver]')):
             _diagnostic_event('navigation', ' '.join(str(value) for value in args))
-    should_emit = False
-    if _DEBUG_MODE:
-        # 检查是否是 Explorer Monitor 日志
-        if args and isinstance(args[0], str) and '[Explorer Monitor]' in args[0]:
-            if _EXPLORER_MONITOR_DEBUG:
-                should_emit = True
-        else:
-            should_emit = True
-
-    if not should_emit:
-        return
 
     print(*args, **kwargs)
 
@@ -182,26 +180,33 @@ def set_explorer_monitor_debug(enabled):
 
 
 def set_debug_mode(enabled):
-    """设置全局调试模式"""
+    """设置全局调试模式及其诊断、日志服务。"""
     global _DEBUG_MODE
+    global _DEBUG_LOG_READY, _DEBUG_LOG_ERROR, _diagnostics
+    enabled = bool(enabled)
+    was_enabled = _DEBUG_MODE
     _DEBUG_MODE = enabled
+    if enabled:
+        if not was_enabled or _diagnostics is None:
+            _start_diagnostics()
+        if not _DEBUG_LOG_READY:
+            _init_debug_log_file()
+    else:
+        service = _diagnostics
+        _diagnostics = None
+        _DEBUG_LOG_READY = False
+        _DEBUG_LOG_ERROR = ''
+        if service is not None:
+            service.close()
 
 
 def qt_message_handler(mode, context, message):
     """自定义 Qt 消息处理器，过滤 QAxBase 等不需要的警告"""
     from PyQt5.QtCore import QtCriticalMsg, QtFatalMsg
-    if mode in (QtCriticalMsg, QtFatalMsg) and _diagnostics is not None:
+    if _DEBUG_MODE and mode in (QtCriticalMsg, QtFatalMsg) and _diagnostics is not None:
         _diagnostics.record('qt_fatal' if mode == QtFatalMsg else 'qt_critical', message)
         if mode == QtFatalMsg:
             _diagnostics.mark('fatal')
             _diagnostics.dump_threads()
-    # 只在调试模式下输出 Qt 警告
     if _DEBUG_MODE:
-        # 如果是调试模式，输出所有消息
         debug_print(f"Qt Message: {message}")
-    else:
-        # 非调试模式下，只输出严重错误（Critical 和 Fatal）
-        from PyQt5.QtCore import QtCriticalMsg, QtFatalMsg
-        if mode in (QtCriticalMsg, QtFatalMsg):
-            debug_print(f"Qt Error: {message}")
-        # 其他消息（Debug, Warning, Info）都被过滤

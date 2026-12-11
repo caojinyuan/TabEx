@@ -4,7 +4,7 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QApplication
 
 from . import debuglog as _debuglog
-from .debuglog import debug_print, _init_debug_log_file, qt_message_handler, _start_diagnostics
+from .debuglog import debug_print, qt_message_handler
 from .paths import get_app_base_dir, get_app_data_path
 from .instance import InstanceCoordinator
 
@@ -58,8 +58,6 @@ def main():
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
 
-    _start_diagnostics()
-    _init_debug_log_file()
     from PyQt5.QtCore import qInstallMessageHandler
     qInstallMessageHandler(qt_message_handler)
     
@@ -101,8 +99,9 @@ def main():
     window._diagnostic_timer = QTimer(window)
     window._diagnostic_timer.setInterval(10000)
     window._diagnostic_timer.timeout.connect(window._capture_diagnostic_snapshot)
-    window._diagnostic_timer.start()
-    window._capture_diagnostic_snapshot()
+    if _debuglog._DEBUG_MODE:
+        window._diagnostic_timer.start()
+        window._capture_diagnostic_snapshot()
     
     
     # 如果有路径参数，在新窗口中打开

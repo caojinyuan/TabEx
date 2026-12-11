@@ -458,6 +458,7 @@ class DebugLogRotationTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.path = self.root / 'TabEx_debug_latest.log'
+        self.stack.enter_context(patch.object(debuglog, '_DEBUG_MODE', True))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_PATH', str(self.path)))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_READY', False))
         self.stack.enter_context(patch.object(debuglog, '_DEBUG_LOG_ERROR', ''))

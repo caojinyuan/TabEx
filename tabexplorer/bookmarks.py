@@ -1185,10 +1185,10 @@ class BookmarkManagerDialog(QDialog):
                 with open(file_path, 'w', encoding='utf-8') as f:
                     json.dump({"roots": self.bookmark_manager.get_tree()}, f, ensure_ascii=False, indent=2)
                 show_toast(self, tr("导出成功"), tr("书签已成功导出到:\n{}").format(file_path), level="success")
-                print(f"[Bookmark Export] Successfully exported to: {file_path}")
+                debug_print(f"[Bookmark Export] Successfully exported to: {file_path}")
             except Exception as e:
                 show_toast(self, tr("导出失败"), tr("导出书签时出错:\n{}").format(e), level="error")
-                print(f"[Bookmark Export] Error: {e}")
+                debug_print(f"[Bookmark Export] Error: {e}")
     
     def import_bookmarks(self):
         """从JSON文件导入书签"""
@@ -1240,7 +1240,7 @@ class BookmarkManagerDialog(QDialog):
                 
                 count = len(imported_children)
                 show_toast(self, tr("导入成功"), tr("成功导入 {} 个书签项").format(count), level="success")
-                print(f"[Bookmark Import] Merged {count} items from: {file_path}")
+                debug_print(f"[Bookmark Import] Merged {count} items from: {file_path}")
             else:
                 show_toast(self, tr("提示"), tr("导入的文件中没有书签内容"), level="info")
             
@@ -1250,7 +1250,7 @@ class BookmarkManagerDialog(QDialog):
             # 刷新主窗口书签栏
             main_window = self.parent()
             if main_window and hasattr(main_window, 'populate_bookmark_bar_menu'):
-                print("[Bookmark Import] Refreshing main window bookmark bar")
+                debug_print("[Bookmark Import] Refreshing main window bookmark bar")
                 main_window.populate_bookmark_bar_menu()
                 # 确保默认图标显示
                 if hasattr(main_window, 'ensure_default_icons_on_bookmark_bar'):
@@ -1258,7 +1258,7 @@ class BookmarkManagerDialog(QDialog):
                 
         except json.JSONDecodeError:
             show_toast(self, tr("格式错误"), tr("导入的文件不是有效的JSON格式"), level="error")
-            print(f"[Bookmark Import] Invalid JSON format: {file_path}")
+            debug_print(f"[Bookmark Import] Invalid JSON format: {file_path}")
         except Exception as e:
             show_toast(self, tr("导入失败"), tr("导入书签时出错:\n{}").format(e), level="error")
-            print(f"[Bookmark Import] Error: {e}")
+            debug_print(f"[Bookmark Import] Error: {e}")

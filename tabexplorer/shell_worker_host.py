@@ -6,9 +6,10 @@ import sys
 import uuid
 
 from PyQt5 import sip
-from PyQt5.QtCore import QCoreApplication, QObject, QProcess, QTimer, pyqtSignal
+from PyQt5.QtCore import QCoreApplication, QObject, QProcess, QProcessEnvironment, QTimer, pyqtSignal
 from PyQt5.QtNetwork import QLocalServer
 
+from . import debuglog as _debuglog
 from .debuglog import debug_print
 from .git_overlay import _system_idle
 from .paths import is_slow_path
@@ -112,6 +113,9 @@ class ShellViewWorker(QObject):
             raise
         self._server.newConnection.connect(self._connected)
         self._process = QProcess(self)
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert('TABEX_DEBUG_MODE', '1' if _debuglog._DEBUG_MODE else '0')
+        self._process.setProcessEnvironment(environment)
         self._process.finished.connect(self._exited)
         self._process.errorOccurred.connect(self._process_error)
         args = ['--shell-worker', self._job.name, server_name, str(os.getpid())]

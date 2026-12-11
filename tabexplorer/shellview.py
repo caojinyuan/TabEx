@@ -620,8 +620,11 @@ class IExplorerBrowserWidget(QWidget):
         self._pane_site    = None
         self._location_url = ''
         self._pending_path = None
+        self._warmup_path = None
+        self._warmup_refresh_path = None
         self._init_ok      = False
         self._has_view     = False  # 当前 Shell 视图是否成功显示过某个位置
+        self._applied_rect_size = None
         # 异步导航（慢盘）：导航代号用于作废过期的后台解析结果；线程引用防 GC
         self._nav_generation = 0
         self._nav_resolver   = None
@@ -683,6 +686,7 @@ class IExplorerBrowserWidget(QWidget):
     def _navigate(self, path):
         if not _COMTYPES_AVAILABLE:
             return
+        self._warmup_refresh_path = None
         if hasattr(self, '_git_overlay'):
             self._git_overlay.cancel()
         self._nav_generation += 1
@@ -833,6 +837,7 @@ class IExplorerBrowserWidget(QWidget):
                 pane_site = None
                 debug_print(f"[IExplorerBrowser] SetSite failed: {site_error}")
             fs = _FOLDERSETTINGS(4, 0)  # ViewMode=FVM_DETAILS, fFlags=0
+            self._applied_rect_size = None
             browser.Initialize(hwnd, ctypes.byref(rc), ctypes.byref(fs))
             QTimer.singleShot(0, self._sync_browser_rect)
             # EBO_SHOWFRAMES: 显示左侧导航窗格（目录树）
@@ -856,12 +861,46 @@ class IExplorerBrowserWidget(QWidget):
             debug_print(f"[IExplorerBrowser] Init failed: {e}")
             return False
 
+    def warmup_pending_navigation(self, path):
+        """Initialize the hidden browser and navigate this tab's pending local path.
+
+        Args:
+            path: Absolute local folder path to warm.
+
+        Returns:
+            bool: True if the warm-up navigation was started; otherwise False.
+        """
+        path = os.path.normpath(path)
+        if (self.isVisible() or not os.path.isabs(path) or is_slow_path(path)
+                or (self._pending_path is not None
+                    and os.path.normcase(os.path.normpath(self._pending_path)) != os.path.normcase(path))):
+            return False
+        if not self._ensure_browser():
+            self._pending_path = path
+            return False
+        self._pending_path = path
+        self._warmup_path = path
+        self._warmup_refresh_path = None
+        self._navigate_sync(path)
+        return True
+
     def _on_nav_complete(self, path):
         """Called by _NavEventSink when navigation completes."""
         # 已导航到新位置（含用户在视图内双击进入）：更早发起的慢盘解析作废
         self._nav_generation += 1
         self._has_view = True
         norm = os.path.normpath(path)
+        if (self._pending_path is not None
+                and os.path.normcase(os.path.normpath(self._pending_path)) == os.path.normcase(norm)):
+            self._pending_path = None
+        warmup_completed = (
+            self._warmup_path is not None
+            and os.path.normcase(os.path.normpath(self._warmup_path)) == os.path.normcase(norm)
+        )
+        if warmup_completed:
+            self._warmup_path = None
+            if not self.isVisible():
+                self._warmup_refresh_path = norm
         url  = 'file:///' + quote(norm.replace('\\', '/'), safe='/:')
         self._location_url = url
         self.NavigateComplete2.emit(None, url)
@@ -871,10 +910,31 @@ class IExplorerBrowserWidget(QWidget):
 
     def _on_nav_failed(self, path):
         """Shell 报告导航失败（如在已断开的共享中打开子文件夹）。"""
-        self.navigationFailed.emit(os.path.normpath(path), 0)
+        norm = os.path.normpath(path)
+        if (self._warmup_path is not None
+                and os.path.normcase(os.path.normpath(self._warmup_path)) == os.path.normcase(norm)):
+            self._warmup_path = None
+            self._pending_path = norm
+        self.navigationFailed.emit(norm, 0)
 
     def _refresh_shell_view(self):
         return refresh_ieb_shell_view(self._browser)
+
+    def _refresh_after_warmup(self):
+        """Refresh Shell item state after a hidden warm-up view becomes visible.
+
+        Returns:
+            None.
+        """
+        path = self._warmup_refresh_path
+        if path is None or not self.isVisible() or not self._browser or not self._has_view:
+            return
+        current_path = os.path.normcase(os.path.normpath(self._url_to_path(self._location_url)))
+        self._warmup_refresh_path = None
+        if current_path != os.path.normcase(os.path.normpath(path)):
+            return
+        if not self._refresh_shell_view():
+            debug_print(f"[IExplorerBrowser] Could not refresh icons after hidden warm-up: {path}")
 
     # ── 左侧目录树配色校正 ────────────────────────────────────────────────────
 
@@ -973,10 +1033,12 @@ class IExplorerBrowserWidget(QWidget):
         QTimer.singleShot(0, self.update_gray_tint)
         QTimer.singleShot(0, self._sync_browser_rect_if_stale)
         QTimer.singleShot(150, self._sync_browser_rect_if_stale)
-        if self._pending_path:
+        if self._pending_path and self._warmup_path is None:
             self._pending_nav_timer.start(200)
         elif self._browser and self._location_url:
             self._git_overlay.schedule(self._url_to_path(self._location_url))
+        if self._warmup_refresh_path is not None:
+            QTimer.singleShot(200, self._refresh_after_warmup)
 
     def _initialize_pending_browser(self):
         if not self.isVisible() or not self._pending_path:
@@ -1024,56 +1086,12 @@ class IExplorerBrowserWidget(QWidget):
             try:
                 hwnd = int(self.winId())
                 rc = self._native_client_rect(hwnd)
+                size = (rc.right - rc.left, rc.bottom - rc.top)
+                if size == self._applied_rect_size:
+                    return
                 hr = self._browser.SetRect(None, rc)
-                self._applied_rect_size = (rc.right - rc.left, rc.bottom - rc.top)
-                user32 = ctypes.windll.user32
-                user32.GetWindowRect.argtypes = [
-                    ctypes.wintypes.HWND,
-                    ctypes.POINTER(ctypes.wintypes.RECT),
-                ]
-                user32.GetWindowRect.restype = ctypes.wintypes.BOOL
-                user32.GetClassNameW.argtypes = [
-                    ctypes.wintypes.HWND,
-                    ctypes.wintypes.LPWSTR,
-                    ctypes.c_int,
-                ]
-                user32.GetClassNameW.restype = ctypes.c_int
-                enum_proc_type = ctypes.WINFUNCTYPE(
-                    ctypes.wintypes.BOOL,
-                    ctypes.wintypes.HWND,
-                    ctypes.wintypes.LPARAM,
-                )
-                user32.EnumChildWindows.argtypes = [
-                    ctypes.wintypes.HWND,
-                    enum_proc_type,
-                    ctypes.wintypes.LPARAM,
-                ]
-                user32.EnumChildWindows.restype = ctypes.wintypes.BOOL
-                host_rect = ctypes.wintypes.RECT()
-                user32.GetWindowRect(hwnd, ctypes.byref(host_rect))
-                child_windows = []
-
-                def record_child(child_hwnd, _lparam):
-                    class_name = ctypes.create_unicode_buffer(128)
-                    child_rect = ctypes.wintypes.RECT()
-                    user32.GetClassNameW(child_hwnd, class_name, len(class_name))
-                    if (class_name.value in ('ExplorerBrowserControl', 'DUIViewWndClassName',
-                                             'SHELLDLL_DefView') and
-                            user32.GetWindowRect(child_hwnd, ctypes.byref(child_rect))):
-                        child_windows.append(
-                            f"{class_name.value}@"
-                            f"{child_rect.left - host_rect.left},{child_rect.top - host_rect.top}:"
-                            f"{child_rect.right - child_rect.left}x"
-                            f"{child_rect.bottom - child_rect.top}"
-                        )
-                    return True
-
-                user32.EnumChildWindows(hwnd, enum_proc_type(record_child), 0)
-                debug_print(
-                    f"[IEB Geometry] hwnd=0x{hwnd:X} widget={self.width()}x{self.height()} "
-                    f"client={rc.right - rc.left}x{rc.bottom - rc.top} SetRect={hr!r} "
-                    f"children={child_windows}"
-                )
+                self._applied_rect_size = size
+                debug_print(f"[IEB Geometry] SetRect={hr!r} client={size[0]}x{size[1]}")
             except Exception as e:
                 debug_print(f"[IExplorerBrowser] SetRect failed: {e}")
 
@@ -1121,6 +1139,8 @@ class IExplorerBrowserWidget(QWidget):
         self._browser  = None
         self._nav_sink = None
         self._init_ok  = False
+        self._warmup_path = None
+        self._warmup_refresh_path = None
         self.update_gray_tint()
 
     def hibernate(self, path):

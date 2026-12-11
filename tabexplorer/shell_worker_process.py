@@ -177,13 +177,13 @@ def main():
             socket.disconnectFromServer()
 
     def socket_error(_error):
-        if sys.stderr is not None:
+        if os.environ.get('TABEX_DEBUG_MODE') == '1' and sys.stderr is not None:
             print('Shell worker IPC error: ' + socket.errorString(), file=sys.stderr, flush=True)
         QTimer.singleShot(0, lambda: app.exit(1))
 
     def connect_timeout():
         if socket.state() != QLocalSocket.ConnectedState:
-            if sys.stderr is not None:
+            if os.environ.get('TABEX_DEBUG_MODE') == '1' and sys.stderr is not None:
                 print('Shell worker IPC connection timed out', file=sys.stderr, flush=True)
             app.exit(1)
 

@@ -4106,7 +4106,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def export_diagnostics(self):
         from PyQt5.QtWidgets import QFileDialog, QMessageBox
         if _debuglog._diagnostics is None:
-            QMessageBox.warning(self, tr("诊断包"), tr("诊断记录不可用，请检查本地目录写入权限。"))
+            if _debuglog._DEBUG_MODE:
+                message = tr("诊断记录不可用，请检查本地目录写入权限。")
+            else:
+                message = tr("请先在“设置 > 高级 > 调试设置”中启用调试记录，重现问题后再导出诊断包。")
+            QMessageBox.warning(self, tr("诊断包"), message)
             return
         if getattr(self, '_diagnostic_export_worker', None) is not None:
             return
@@ -4261,6 +4265,13 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
             # 更新全局调试开关
             set_debug_mode(self.config["debug_mode"])
+            diagnostic_timer = getattr(self, "_diagnostic_timer", None)
+            if diagnostic_timer is not None:
+                if self.config["debug_mode"]:
+                    diagnostic_timer.start()
+                    self._capture_diagnostic_snapshot()
+                else:
+                    diagnostic_timer.stop()
 
             # 更新快捷键配置
             if "hotkeys" not in self.config:
@@ -4790,7 +4801,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.save_config()
         self._schedule_session_snapshot()
         
-        print(f"[Config] Saved {len(pinned_paths)} pinned tabs to config.json")
+        debug_print(f"[Config] Saved {len(pinned_paths)} pinned tabs to config.json")
 
     def load_pinned_tabs(self):
         """从config.json加载固定标签页"""
@@ -4800,7 +4811,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         pinned_entries = self.config.get("pinned_tabs", [])
         
         if pinned_entries:
-            print(f"[Config] Loading {len(pinned_entries)} pinned tabs from config.json")
+            debug_print(f"[Config] Loading {len(pinned_entries)} pinned tabs from config.json")
             for entry in pinned_entries:
                 if isinstance(entry, dict):
                     path = entry.get('path', '')
@@ -4815,13 +4826,13 @@ class MainWindow(QMainWindow, TitlebarMixin):
                             continue
                         self.content_stack.widget(index).is_pinned = True
                         has_pinned = True
-                        print(f"[Config] ✓ Loaded pinned tab: {path}")
+                        debug_print(f"[Config] ✓ Loaded pinned tab: {path}")
                     except Exception as e:
-                        print(f"[Config] ✗ Failed to load pinned tab {path}: {e}")
+                        debug_print(f"[Config] ✗ Failed to load pinned tab {path}: {e}")
                 else:
-                    print(f"[Config] ⚠ Skipping non-existent path: {path}")
+                    debug_print(f"[Config] ⚠ Skipping non-existent path: {path}")
         else:
-            print("[Config] No pinned tabs found in config.json")
+            debug_print("[Config] No pinned tabs found in config.json")
 
         return has_pinned
 
@@ -4949,9 +4960,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
             # 传播（WindowIconChange/ApplicationWindowIconChange），导致栈溢出崩溃。
             if hasattr(self, '_title_icon_label'):
                 self._title_icon_label.setPixmap(te_icon.pixmap(18, 18))
-            print("[Icon] ✓ TE icon set on window")
+            debug_print("[Icon] ✓ TE icon set on window")
         except Exception as e:
-            print(f"[Icon] ✗ Failed to set TE icon: {e}")
+            debug_print(f"[Icon] ✗ Failed to set TE icon: {e}")
     
     def load_config(self):
         self._config_store = ConfigStore(get_app_config_path("config.json"))
@@ -5375,7 +5386,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tab_margin_top = int(4 * self.dpi_scale)
         tab_padding_h = int(10 * self.dpi_scale)
         tab_radius = int(6 * self.dpi_scale)
-        tab_active_outline_width = max(2, int(round(3 * self.dpi_scale)))
+        tab_active_indicator_width = max(2, int(round(3 * self.dpi_scale)))
         tab_height = tab_bar_height - tab_margin_top
 
         tab_css = f"""
@@ -5399,12 +5410,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
             QTabBar::tab:selected {{
                 background: @tab-active-bg;
                 color: @tab-active-fg;
-                height: {tab_height - 2 * tab_active_outline_width}px;
-                border: {tab_active_outline_width}px solid @tab-active-outline;
+                height: {tab_height - tab_active_indicator_width}px;
+                border: none;
+                border-top: {tab_active_indicator_width}px solid @tab-active-border-top;
                 border-radius: {tab_radius}px;
             }}
             QTabBar[activePane="false"]::tab:selected {{
                 color: @tab-unfocused-active-fg;
+                border-top-color: @tab-unfocused-border-top;
             }}
         """
         _theme.bind_style(tabbar, tab_css)
@@ -5655,10 +5668,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
             return
         existing_index = self.find_tab_index_by_path(path)
         if existing_index >= 0:
-            print(f"[MainWindow] Path already open, focus tab: {path}")
+            debug_print(f"[MainWindow] Path already open, focus tab: {path}")
             self.tab_widget.setCurrentIndex(existing_index)
         else:
-            print(f"[MainWindow] Opening path in new tab: {path}")
+            debug_print(f"[MainWindow] Opening path in new tab: {path}")
             self.add_new_tab(path)
         # 强制置顶窗口（使用 Win32 API 绕过 Windows 偷焦保护）
         self._bring_to_front()
@@ -6198,21 +6211,21 @@ class MainWindow(QMainWindow, TitlebarMixin):
             if app:
                 app.removeEventFilter(self)
         except Exception as e:
-            print(f"Error removing app event filter: {e}")
+            debug_print(f"Error removing app event filter: {e}")
 
         if hasattr(self, 'search_dialogs'):
             for dlg in list(self.search_dialogs):
                 try:
                     dlg.close()
                 except Exception as e:
-                    print(f"Error closing search dialog: {e}")
+                    debug_print(f"Error closing search dialog: {e}")
             self.search_dialogs = []
 
         if self.chat_panel is not None:
             try:
                 self.chat_panel.cleanup()
             except Exception as e:
-                print(f"Error cleaning chat panel: {e}")
+                debug_print(f"Error cleaning chat panel: {e}")
 
         screenshot = getattr(self, 'screenshot', None)
         if screenshot is not None:
@@ -6226,20 +6239,20 @@ class MainWindow(QMainWindow, TitlebarMixin):
         try:
             self.save_session_snapshot(immediate=True)
         except Exception as e:
-            print(f"Error caching tabs: {e}")
+            debug_print(f"Error caching tabs: {e}")
 
         # 保存快照后再合并分屏回左侧，使右侧标签随主流程正常清理
         if getattr(self, '_split_active', False):
             try:
                 self._merge_split_back()
             except Exception as e:
-                print(f"Error merging split back: {e}")
+                debug_print(f"Error merging split back: {e}")
 
         try:
             _search_cache.clear()
             debug_print(tr("[App] 程序关闭，已清除搜索缓存"))
         except Exception as e:
-            print(f"Error clearing search cache: {e}")
+            debug_print(f"Error clearing search cache: {e}")
 
     def _stop_background_services(self):
         """停止单实例服务器、Explorer 监听和快捷键钩子，并等待对应线程退出。"""
@@ -6251,31 +6264,31 @@ class MainWindow(QMainWindow, TitlebarMixin):
             try:
                 self.server_socket.close()
             except Exception as e:
-                print(f"Error closing server socket: {e}")
+                debug_print(f"Error closing server socket: {e}")
 
         if self.server_thread and self.server_thread.is_alive():
             try:
                 self.server_thread.join(timeout=1.5)
             except Exception as e:
-                print(f"Error waiting for server thread: {e}")
+                debug_print(f"Error waiting for server thread: {e}")
         self.server_thread = None
 
         try:
             self.stop_explorer_monitor()
         except Exception as e:
-            print(f"Error stopping explorer monitor: {e}")
+            debug_print(f"Error stopping explorer monitor: {e}")
 
         if self.monitor_thread and self.monitor_thread.is_alive():
             try:
                 self.monitor_thread.join(timeout=max(1.5, float(getattr(self, 'monitor_interval', 2.0)) + 0.5))
             except Exception as e:
-                print(f"Error waiting for monitor thread: {e}")
+                debug_print(f"Error waiting for monitor thread: {e}")
         self.monitor_thread = None
 
         try:
             self._stop_shortcut_listener()
         except Exception as e:
-            print(f"Error stopping shortcut hook: {e}")
+            debug_print(f"Error stopping shortcut hook: {e}")
 
     def _stop_window_timers(self):
         for timer_name in (
@@ -6287,6 +6300,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
             '_update_check_timer',
             '_resource_usage_timer',
             '_config_save_timer',
+            '_diagnostic_timer',
         ):
             timer = getattr(self, timer_name, None)
             if timer:
@@ -6304,7 +6318,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                     try:
                         tab.cleanup()
                     except Exception as cleanup_error:
-                        print(f"Error cleaning tab resources: {cleanup_error}")
+                        debug_print(f"Error cleaning tab resources: {cleanup_error}")
                 if hasattr(tab, '_path_sync_timer') and tab._path_sync_timer:
                     tab._path_sync_timer.stop()
                     tab._path_sync_timer.deleteLater()
@@ -6314,7 +6328,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                     except Exception:
                         pass
         except Exception as e:
-            print(f"Error stopping timers: {e}")
+            debug_print(f"Error stopping timers: {e}")
 
     def open_bookmark_node(self, node):
         if not isinstance(node, dict):
@@ -6625,10 +6639,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.save_config()
         
         if checked:
-            print("[Settings] Enabling Explorer monitoring")
+            debug_print("[Settings] Enabling Explorer monitoring")
             self.start_explorer_monitor()
         else:
-            print("[Settings] Disabling Explorer monitoring")
+            debug_print("[Settings] Disabling Explorer monitoring")
             self.stop_explorer_monitor()
         
         show_toast(

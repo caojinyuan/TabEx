@@ -2,14 +2,13 @@
 
 import ctypes
 import ctypes.wintypes as wt
-import logging
 import sys
 import weakref
 
 from PyQt5.QtCore import QAbstractNativeEventFilter, QPoint, QTimer
 from PyQt5.QtWidgets import QApplication
 
-_log = logging.getLogger(__name__)
+from .debuglog import debug_print
 
 
 class _TitleBarInfo(ctypes.Structure):
@@ -32,10 +31,10 @@ def supported():
         enabled = wt.BOOL()
         status = ctypes.windll.dwmapi.DwmIsCompositionEnabled(ctypes.byref(enabled))
     except (AttributeError, OSError) as error:
-        _log.warning('Native titlebar unavailable: %s', error)
+        debug_print(f'Native titlebar unavailable: {error}')
         return False
     if status or not enabled.value:
-        _log.warning('DWM composition unavailable: %s', status)
+        debug_print(f'DWM composition unavailable: {status}')
         return False
     return True
 
@@ -101,7 +100,7 @@ class NativeTitlebar(QAbstractNativeEventFilter):
     def _report_error(self, error):
         message = str(error)
         if message != self._last_error:
-            _log.warning('Native titlebar failed: %s', message)
+            debug_print(f'Native titlebar failed: {message}')
             self._last_error = message
 
     def dispose(self):
