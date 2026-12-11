@@ -4,7 +4,7 @@ English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current source version: v4.46.** Debug logs and diagnostics can now be controlled together in Settings > Advanced > Debug Settings (off by default); IExplorerBrowser warm-up sizing and tab switching are improved, and TortoiseGit status overlays are refreshed when a prewarmed view is first shown. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
+**Current source version: v4.47.** Debug logs and diagnostics can now be controlled together in Settings > Advanced > Debug Settings (off by default); IExplorerBrowser warm-up sizing and tab switching are improved, and TortoiseGit status overlays are refreshed when a prewarmed view is first shown. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
