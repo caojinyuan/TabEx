@@ -847,7 +847,7 @@ class InterfaceTests(unittest.TestCase):
                         search.show()
                         search.match_case_cb.setChecked(True)
                         self.app.processEvents()
-                        label = search.layout().itemAt(0).layout().itemAt(0).widget()
+                        label = getattr(search, 'search_label', None) or search.layout().itemAt(0).layout().itemAt(0).widget()
                         self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
                         for checkbox in (search.search_filename_cb, search.search_content_cb, search.match_case_cb,
                                          search.match_whole_word_cb, search.use_everything_cb):
@@ -968,12 +968,12 @@ class InterfaceTests(unittest.TestCase):
                                               level='error')
 
     def test_tab_labels_disambiguate_paths_duplicates_and_roots_without_io(self):
-        """同名目录使用最短父路径区分，重复路径编号，根目录和特殊目录可读；不访问磁盘。"""
-        paths = [r'C:\alpha\src', r'C:\beta\src', r'C:\alpha\src', 'D:\\', 'shell:RecycleBinFolder']
+        """标签标题仅显示路径最后一级，根目录和特殊目录可读；不访问磁盘。"""
+        paths = [r'C:\alpha\src', r'C:\beta\src', r'C:\alpha\Sdkra2\pkg', 'D:\\', 'shell:RecycleBinFolder']
         with patch.object(os, 'scandir', side_effect=AssertionError('UI disk scan')), \
                 patch.object(os.path, 'exists', side_effect=AssertionError('UI disk stat')):
             labels = self.module._tab_display_labels(paths)
-        self.assertEqual(labels, [r'alpha\src [1]', r'beta\src', r'alpha\src [2]', 'D:\\', '回收站'])
+        self.assertEqual(labels, ['src', 'src', 'pkg', 'D:\\', '回收站'])
 
     def test_shortcut_hint_compacts_without_losing_drop_target(self):
         from PyQt5.QtCore import QMimeData, QPointF, QUrl
@@ -1308,6 +1308,296 @@ class InterfaceTests(unittest.TestCase):
             with patch.object(QInputDialog, 'getText', return_value=('notes.md', True)), \
                     patch('tabexplorer.mainwindow.show_toast'):
                 self.assertFalse(self.module.MainWindow.create_new_file_in_current_dir(owner))
+
+    def test_ui_font_avoids_legacy_simsun_and_prefers_modern_fluent_chain(self):
+        """中文 Windows 下 GeneralFont 常返回 SimSun；ui_font 必须升级为 Segoe UI + Microsoft YaHei UI。"""
+        from PyQt5.QtGui import QFont, QFontDatabase, QFontInfo
+        from tabexplorer import theme
+        with patch.object(QFontDatabase, 'systemFont', return_value=QFont('SimSun')):
+            font = theme.ui_font()
+        self.assertNotIn('SimSun', font.family())
+        self.assertNotIn('宋体', QFontInfo(font).family())
+        self.assertIn('Microsoft YaHei UI', font.families())
+
+    def test_modern_menu_style_renders_full_height_section_headers(self):
+        """apply_menu_style 保留 isSeparator() 语义，同时给带文本的节标题完整高度，不被压扁成 9px。"""
+        from PyQt5.QtWidgets import QMenu
+        from tabexplorer import theme
+        menu = QMenu()
+        self.addCleanup(menu.deleteLater)
+        menu.addAction('Item A')
+        sec = menu.addSection('文件操作')
+        menu.addAction('Item B')
+        theme.apply_menu_style(menu)
+        menu.ensurePolished()
+        self.assertTrue(sec.isSeparator())
+        self.assertEqual(sec.text(), '文件操作')
+        self.assertGreaterEqual(menu.actionGeometry(sec).height(), 24)
+
+    def test_settings_dialog_uses_unified_typography_without_hardcoded_11pt_overrides(self):
+        """设置窗口所有复选框不再保留割裂的 11pt 内联样式，统一由 DIALOG_CSS 管理字号与配色。"""
+        from PyQt5.QtWidgets import QCheckBox
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        checkboxes = dialog.findChildren(QCheckBox)
+        self.assertTrue(checkboxes)
+        for cb in checkboxes:
+            self.assertNotIn('11pt', cb.styleSheet(), cb.text())
+
+    def test_input_dialog_hides_context_help_and_localizes_standard_buttons(self):
+        """标准输入对话框不显示标题栏问号按钮，且中文界面显示“确定/取消”、英文界面显示“OK/Cancel”。"""
+        from PyQt5.QtWidgets import QDialogButtonBox, QInputDialog
+        from tabexplorer import i18n
+        saved = i18n._app_language
+        try:
+            i18n._set_app_language('zh')
+            dlg_zh = QInputDialog()
+            self.addCleanup(dlg_zh.deleteLater)
+            dlg_zh.setWindowTitle(i18n.tr('快捷定位'))
+            dlg_zh.setLabelText(i18n.tr('请输入要检索的文件或文件夹关键字：'))
+            dlg_zh.show()
+            self.app.processEvents()
+            self.assertFalse(bool(dlg_zh.windowFlags() & Qt.WindowContextHelpButtonHint))
+            bb_zh = dlg_zh.findChild(QDialogButtonBox)
+            self.assertEqual([b.text() for b in bb_zh.buttons()], ['确定', '取消'])
+            dlg_zh.close()
+
+            i18n._set_app_language('en')
+            dlg_en = QInputDialog()
+            self.addCleanup(dlg_en.deleteLater)
+            dlg_en.show()
+            self.app.processEvents()
+            self.assertFalse(bool(dlg_en.windowFlags() & Qt.WindowContextHelpButtonHint))
+            bb_en = dlg_en.findChild(QDialogButtonBox)
+            self.assertEqual([b.text() for b in bb_en.buttons()], ['OK', 'Cancel'])
+            dlg_en.close()
+        finally:
+            i18n._set_app_language(saved)
+
+    def test_inactive_tab_close_buttons_stay_hidden_until_hovered_or_active(self):
+        """非活动且未悬停的标签不显示关闭图标，活动或悬停时显示，同时保持标签几何不变。"""
+        from PyQt5.QtTest import QTest
+        bar = self.module.CustomTabBar()
+        self.addCleanup(bar.deleteLater)
+        bar.addTab('first')
+        bar.addTab('second')
+        bar.setCurrentIndex(0)
+        bar.resize(400, 34)
+        bar.show()
+        self.app.processEvents()
+        btn0 = bar.tabButton(0, bar.RightSide)
+        btn1 = bar.tabButton(1, bar.RightSide)
+        self.assertGreater(btn0._close_opacity.opacity(), 0.5)
+        self.assertEqual(btn1._close_opacity.opacity(), 0.0)
+        rect1 = bar.tabRect(1)
+        from PyQt5.QtCore import QEvent, QPointF
+        from PyQt5.QtGui import QMouseEvent
+        move = QMouseEvent(QEvent.MouseMove, QPointF(rect1.center()), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        self.app.sendEvent(bar, move)
+        self.app.processEvents()
+        self.assertGreater(btn1._close_opacity.opacity(), 0.5)
+        self.assertEqual(bar.tabRect(1), rect1)
+        self.app.sendEvent(bar, QEvent(QEvent.Leave))
+        self.app.processEvents()
+        self.assertEqual(btn1._close_opacity.opacity(), 0.0)
+        bar.close()
+
+    def test_minimalist_bookmark_bar_removes_emoji_clutter_and_keeps_submenu_icons(self):
+        """顶层书签栏使用纯净排版（无 Emoji 噪音与冗余方括号统计），子菜单保留矢量图标，详细信息放入提示。"""
+        from PyQt5.QtWidgets import QWidget
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        mb = self.module.CustomMenuBar(host)
+        host.menu_bar = mb
+        host.bookmark_manager = types.SimpleNamespace(get_tree=lambda: {'bookmark_bar': {'children': [
+            {'id': '1', 'type': 'url', 'name': '🖥️ 此电脑', 'url': 'shell:MyComputerFolder', 'builtin_id': 'computer'},
+            {'id': '2', 'type': 'folder', 'name': '工作区', 'children': [
+                {'id': '21', 'type': 'url', 'name': 'TabEx', 'url': r'D:\test\TabEx_github'},
+            ]},
+            {'id': '3', 'type': 'url', 'name': r'D:\work\Sdkra2\pkg', 'url': r'file:///D:/work/Sdkra2/pkg'},
+            {'id': '4', 'type': 'url', 'name': '核心项目', 'url': '', 'is_group_separator': True,
+             'group_color': '#3b82f6', 'group_collapsed': False},
+        ]}})
+        host.ensure_default_icons_on_bookmark_bar = lambda: None
+        host._compute_effective_group_colors = lambda ch: {'3': '#3b82f6', '4': '#3b82f6'}
+        host._count_group_member_map = lambda ch: {'4': 3}
+        host._count_open_tabs_by_group_color = lambda: {'#3b82f6': 1}
+        host._is_group_separator_node = lambda n: bool(n.get('is_group_separator'))
+        host.open_bookmark_node = Mock()
+        self.module.MainWindow.populate_bookmark_bar_menu(host)
+        texts = [a.text() for a in mb.actions()]
+        self.assertEqual(texts, ['此电脑', '工作区 ▾', 'pkg', '核心项目'])
+        for action in mb.actions():
+            self.assertTrue(action.icon().isNull(), action.text())
+        self.assertIn('成员 3', mb.actions()[3].toolTip())
+        sub_actions = mb.actions()[1].menu().actions()
+        self.assertEqual(len(sub_actions), 1)
+        self.assertEqual(sub_actions[0].text(), 'TabEx')
+        self.assertFalse(sub_actions[0].icon().isNull())
+
+    def test_tab_group_uses_bottom_rail_without_top_color_clash(self):
+        """标签分类使用底部色轨而非顶线，避免与活动标签视觉通道冲突。"""
+        from PyQt5.QtWidgets import QStackedWidget, QWidget
+        from tabexplorer import tabbar, theme
+        saved = theme._current.id
+        try:
+            theme.set_theme('light')
+            host = QWidget()
+            self.addCleanup(host.deleteLater)
+            host.resize(500, 40)
+            host.dpi_scale = 1.0
+            host.config = {'show_tab_group_markers': True}
+            cs = QStackedWidget(host)
+            host._content_stack_for = lambda _tw: cs
+            tw = tabbar.DragDropTabWidget(host)
+            bar = tabbar.CustomTabBar(tw)
+            bar.owner_tabwidget = tw
+            bar.main_window = host
+            tw.setTabBar(bar)
+            bar.setExpanding(False)
+            bar.setFixedHeight(34)
+            for label, color in (('active', ''), ('grouped', '#2563eb')):
+                pane = QWidget()
+                pane.bookmark_group_color = color
+                cs.addWidget(pane)
+                tw.addTab(QWidget(), label)
+            tw.setCurrentIndex(0)
+            tw.resize(400, 34)
+            host.show()
+            self.app.processEvents()
+            pixmap = bar.grab()
+            img = pixmap.toImage()
+            dpr = pixmap.devicePixelRatio()
+            rect = bar.tabRect(1)
+            cx = round(rect.center().x() * dpr)
+            top_col = img.pixelColor(cx, round((rect.top() + 5) * dpr))
+            bot_col = img.pixelColor(cx, round((rect.bottom() - 1) * dpr))
+            # 底部为鲜明蓝色分组色轨，顶部不再出现同色高饱和顶线
+            self.assertGreater(bot_col.blue() - bot_col.red(), 100)
+            self.assertLess(top_col.blue() - top_col.red(), 40)
+            host.close()
+        finally:
+            theme.set_theme(saved)
+
+    @unittest.skipIf(os.environ.get('QT_QPA_PLATFORM') == 'offscreen', 'offscreen 平台不渲染文字')
+    def test_tab_labels_render_left_aligned_not_centered(self):
+        """短标签文字严格靠左绘制（位于标签左半部），不再被 Qt 默认居中。"""
+        from tabexplorer import theme
+        saved = theme._current.id
+        try:
+            theme.set_theme('light')
+            bar = self.module.CustomTabBar()
+            self.addCleanup(bar.deleteLater)
+            bar.addTab('ab')
+            bar.setCurrentIndex(0)
+            bar.setExpanding(False)
+            bar.resize(260, 34)
+            bar.show()
+            self.app.processEvents()
+            pixmap = bar.grab()
+            img = pixmap.toImage()
+            dpr = pixmap.devicePixelRatio()
+            rect = bar.tabRect(0)
+            # 在标签中间行扫描深色文字像素，首个文字像素应靠近左边缘而非居中
+            y_start = round((rect.top() + 8) * dpr)
+            y_end = round((rect.bottom() - 6) * dpr)
+            x_left = round((rect.left() + 4) * dpr)
+            x_mid = round((rect.left() + rect.width() * 0.4) * dpr)
+            ink_x = [
+                x for x in range(x_left, x_mid)
+                if any(img.pixelColor(x, y).red() < 150 for y in range(y_start, y_end))
+            ]
+            self.assertTrue(ink_x)
+            self.assertLess(min(ink_x), round((rect.left() + 26) * dpr))
+            bar.close()
+        finally:
+            theme.set_theme(saved)
+
+    def test_toast_from_child_dialog_anchors_to_main_window_bottom_right(self):
+        """子页面/弹窗触发的消息弹框统一锚定到主窗口右下角，不遮挡子窗口操作区。"""
+        from PyQt5.QtWidgets import QDialog, QMainWindow
+        main_win = QMainWindow()
+        main_win.setGeometry(120, 80, 1000, 680)
+        self.addCleanup(main_win.deleteLater)
+        child_dlg = QDialog(main_win)
+        child_dlg.setGeometry(140, 100, 380, 260)
+        self.addCleanup(child_dlg.deleteLater)
+        main_win.show()
+        child_dlg.show()
+        self.app.processEvents()
+        with patch_all('_active_toasts', []):
+            toast = self.module.show_toast(child_dlg, '已保存', '书签已保存', level='success')
+            try:
+                self.app.processEvents()
+                self.assertIs(toast.parentWidget(), main_win)
+                bounds = self.module._toast_anchor_bounds(main_win)
+                self.assertAlmostEqual(toast.geometry().right(), bounds.right() - 16, delta=2)
+                self.assertAlmostEqual(toast.geometry().bottom(), bounds.bottom() - 16, delta=2)
+                self.assertFalse(toast.geometry().intersects(child_dlg.geometry()))
+            finally:
+                toast.close()
+                child_dlg.close()
+                main_win.close()
+
+    def test_enable_ai_mcp_default_is_disabled(self):
+        import TabEx
+        self.assertFalse(TabEx.ENABLE_AI_MCP)
+
+    def test_window_drag_grips_and_chrome_blank_areas_start_native_drag(self):
+        """工具栏满载时常驻拖动手柄、状态标签及标签栏/书签栏空白处均可拖拽移动窗口。"""
+        from PyQt5.QtCore import QEvent, QPoint, QPointF
+        from PyQt5.QtGui import QMouseEvent
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer import titlebar, tabbar
+        win = titlebar._WindowDragGrip(None, show_dots=True)
+        self.addCleanup(win.deleteLater)
+        with patch('tabexplorer.titlebar.start_native_window_drag', return_value=True) as drag:
+            ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(5, 5), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+            win.mousePressEvent(ev)
+            drag.assert_called_once_with(win)
+
+        lbl = titlebar._DraggableTitleLabel()
+        self.addCleanup(lbl.deleteLater)
+        with patch('tabexplorer.titlebar.start_native_window_drag', return_value=True) as drag:
+            p0 = QPoint(10, 10)
+            p1 = QPoint(40, 10)
+            lbl.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, QPointF(5, 5), QPointF(p0), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            lbl.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(35, 5), QPointF(p1), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+            drag.assert_called_once_with(lbl)
+
+        mb = tabbar.CustomMenuBar()
+        mb.resize(300, 32)
+        self.addCleanup(mb.deleteLater)
+        with patch('tabexplorer.tabbar.start_native_window_drag', return_value=True) as drag:
+            mb.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, QPointF(260, 16), QPointF(260, 16), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            mb.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(290, 16), QPointF(290, 16), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+            drag.assert_called_once_with(mb)
+
+        tw = tabbar.DragDropTabWidget()
+        bar = tabbar.CustomTabBar(tw)
+        bar.owner_tabwidget = tw
+        tw.setTabBar(bar)
+        tw.addTab(QWidget(), 'a')
+        tw.resize(400, 34)
+        self.addCleanup(tw.deleteLater)
+        with patch('tabexplorer.tabbar.start_native_window_drag', return_value=True) as drag:
+            tw.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, QPointF(350, 16), QPointF(350, 16), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            tw.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(385, 16), QPointF(385, 16), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+            drag.assert_called_once_with(tw)
+
+    def test_new_designer_themes_exist_and_keep_high_contrast_selected_tabs(self):
+        from tabexplorer import theme
+        saved = theme._current.id
+        try:
+            for tid in ('alabaster', 'obsidian'):
+                self.assertIn(tid, theme.THEME_MODES)
+                theme.set_theme(tid)
+                self.assertGreaterEqual(
+                    theme._contrast(theme.color('tab-selected-fg'), theme.color('tab-selected-bg')), 4.5, tid)
+                self.assertNotEqual(theme.color('tab-selected-bg'), theme.color('tab-bar-bg'), tid)
+        finally:
+            theme.set_theme(saved)
 
 
 if __name__ == '__main__':

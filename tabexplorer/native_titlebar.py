@@ -39,6 +39,28 @@ def supported():
     return True
 
 
+def start_native_window_drag(widget):
+    """通过 Win32 原生标题栏拖动移动主窗口（支持 Aero Snap、多屏 DPI 与最大化自动还原）。"""
+    if widget is None:
+        return False
+    win = widget.window()
+    if win is None:
+        return False
+    if sys.platform == 'win32':
+        try:
+            hwnd = int(win.winId())
+            user32 = ctypes.windll.user32
+            user32.ReleaseCapture()
+            user32.SendMessageW(hwnd, 0x00A1, 2, 0)  # WM_NCLBUTTONDOWN, HTCAPTION
+            return True
+        except Exception as error:
+            debug_print(f'Native window drag failed: {error}')
+    handle = win.windowHandle()
+    if handle is not None and hasattr(handle, 'startSystemMove'):
+        return bool(handle.startSystemMove())
+    return False
+
+
 class NativeTitlebar(QAbstractNativeEventFilter):
     def __init__(self, window):
         super().__init__()
@@ -193,7 +215,13 @@ class NativeTitlebar(QAbstractNativeEventFilter):
             raise ctypes.WinError(ctypes.get_last_error())
         scale = window.devicePixelRatioF()
         child = window.childAt(QPoint(int(point.x / scale), int(point.y / scale)))
-        if child in (window.titlebar_widget, window.titlebar_drag_space,
-                     window.titlebar_tools, window.toolbar_scroll.viewport()):
+        drag_targets = (
+            window.titlebar_widget,
+            window.titlebar_drag_space,
+            getattr(window, 'titlebar_right_drag_space', None),
+            window.titlebar_tools,
+            window.toolbar_scroll.viewport(),
+        )
+        if child in drag_targets:
             return True, 2
         return False, 0

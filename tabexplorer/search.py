@@ -633,10 +633,10 @@ class ElideLeftDelegate(QStyledItemDelegate):
             opt.text = ''
             style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
             fm = painter.fontMetrics()
-            elided_text = fm.elidedText(text, Qt.ElideLeft, max(10, opt.rect.width() - 12))
+            elided_text = fm.elidedText(text, Qt.ElideLeft, max(10, opt.rect.width() - 20))
             role = opt.palette.HighlightedText if (opt.state & QStyle.State_Selected) else opt.palette.Text
             painter.setPen(opt.palette.color(role))
-            painter.drawText(opt.rect.adjusted(6, 0, -6, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
+            painter.drawText(opt.rect.adjusted(10, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
             painter.restore()
         else:
             super().paint(painter, option, index)
@@ -877,7 +877,7 @@ class SearchDialog(QDialog):
         )
         # 关闭时立即销毁 C++ 对象（释放所有 Qt 子控件占用的内存）
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.resize(840, 540)  # 初始大小，但允许调整
+        self.resize(880, 580)  # 初始大小，但允许调整
         _theme.bind_style(self, _theme.DIALOG_CSS)
         self.search_path = search_path
         self.main_window = parent
@@ -905,99 +905,148 @@ class SearchDialog(QDialog):
         
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
-        
-        # 搜索选项区域
-        search_options = QHBoxLayout()
-        search_options.setSpacing(5)  # 设置控件间距为5像素
-        
-        # 搜索关键词（改为QComboBox支持历史记录）
-        search_label = QLabel(tr("搜索:"))
-        search_options.addWidget(search_label)
-        from PyQt5.QtWidgets import QComboBox, QGridLayout, QToolButton, QStyle
-        self.search_input = QComboBox()
+        layout.setSpacing(10)
+
+        from PyQt5.QtWidgets import QComboBox, QFrame, QGridLayout, QStyle, QToolButton, QWidget
+
+        # 顶部搜索与范围卡片
+        search_card = QFrame(self)
+        search_card.setObjectName('tabexSearchCard')
+        _theme.bind_style(
+            search_card,
+            "QFrame#tabexSearchCard { background-color: @chrome-bg; border: 1px solid @chrome-border;"
+            " border-radius: 8px; }"
+        )
+        card_layout = QVBoxLayout(search_card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(8)
+
+        top_grid = QGridLayout()
+        top_grid.setHorizontalSpacing(8)
+        top_grid.setVerticalSpacing(8)
+        top_grid.setColumnStretch(1, 1)
+
+        self.search_label = QLabel(tr("搜索:"), search_card)
+        top_grid.addWidget(self.search_label, 0, 0)
+
+        self.search_input = QComboBox(search_card)
         self.search_input.setEditable(True)
         self.search_input.setInsertPolicy(QComboBox.NoInsert)  # 不自动插入新条目
-        self.search_input.setMinimumWidth(140)
+        self.search_input.setMinimumWidth(110)
         self.search_input.lineEdit().setPlaceholderText(tr("输入搜索关键词..."))
         self.search_input.lineEdit().returnPressed.connect(self.start_search)
-        # 填充历史记录
         if self.search_history:
             self.search_input.addItems(self.search_history)
-        search_options.addWidget(self.search_input, 1)  # 添加stretch factor，让搜索框可以拉伸
-        
-        # 搜索按钮
-        self.search_btn = QPushButton(tr("搜索"))
-        _set_tool_icon(self.search_btn, 'edit-find', QStyle.SP_FileDialogContentsView)
+        top_grid.addWidget(self.search_input, 0, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
+        self.search_btn = QPushButton(tr("搜索"), search_card)
+        self.search_btn.setDefault(True)
+        _set_tool_icon(self.search_btn, 'edit-find', QStyle.SP_FileDialogContentsView, tone='button-fg')
         self.search_btn.clicked.connect(self.start_search)
-        search_options.addWidget(self.search_btn)
-        
-        # 停止按钮
-        self.stop_btn = QPushButton(tr("停止"))
+        btn_row.addWidget(self.search_btn)
+
+        self.stop_btn = QPushButton(tr("停止"), search_card)
         _set_tool_icon(self.stop_btn, 'process-stop', QStyle.SP_BrowserStop)
         self.stop_btn.clicked.connect(self.stop_search)
         self.stop_btn.setEnabled(False)
-        search_options.addWidget(self.stop_btn)
+        btn_row.addWidget(self.stop_btn)
+        top_grid.addLayout(btn_row, 0, 2)
 
-        # AI 总结按钮
-        self.ai_summary_btn = QPushButton(tr("AI总结结果"))
+        # AI 总结按钮（放入下方状态操作行）
+        self.ai_summary_btn = QPushButton(tr("AI总结结果"), self)
         _set_tool_icon(self.ai_summary_btn, 'help-contents', QStyle.SP_FileDialogInfoView)
         self.ai_summary_btn.clicked.connect(self.request_ai_search_summary)
-        
-        layout.addLayout(search_options)
-        
+
         # 搜索路径输入框（可编辑）
-        path_layout = QHBoxLayout()
-        path_layout.addWidget(QLabel(tr("搜索路径:")))
-        self.path_input = QLineEdit(search_path)
+        top_grid.addWidget(QLabel(tr("搜索路径:"), search_card), 1, 0)
+        self.path_input = QLineEdit(search_path, search_card)
         self.path_input.setClearButtonEnabled(True)
-        _theme.bind_style(self.path_input, "QLineEdit { color: @link-fg; font-weight: 600; padding: 4px 8px; }")
         self.path_input.setPlaceholderText(tr("输入要搜索的文件夹路径..."))
-        path_layout.addWidget(self.path_input)
-        layout.addLayout(path_layout)
-        
-        # 搜索类型选择
+        top_grid.addWidget(self.path_input, 1, 1)
+
+        self.presets_btn = QToolButton(search_card)
+        self.presets_btn.setText(tr("常用搜索"))
+        self.presets_btn.setToolTip(tr("保存或套用搜索条件（不含搜索路径）"))
+        self.presets_btn.setPopupMode(QToolButton.InstantPopup)
+        _theme.bind_style(
+            self.presets_btn,
+            "QToolButton { background: @editor-bg; color: @fg; border: 1px solid @chrome-border;"
+            " border-radius: 6px; padding: 5px 20px 5px 12px; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; }"
+            "QToolButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: right center; right: 6px; }"
+        )
+        self.presets_menu = QMenu(self.presets_btn)
+        _theme.apply_menu_style(self.presets_menu)
+        self.presets_menu.aboutToShow.connect(self._rebuild_presets_menu)
+        self.presets_btn.setMenu(self.presets_menu)
+        top_grid.addWidget(self.presets_btn, 1, 2)
+        card_layout.addLayout(top_grid)
+
+        # 搜索类型与更多筛选开关
         type_options = QHBoxLayout()
-        type_options.setSpacing(10)
-        self.search_filename_cb = QCheckBox(tr("搜索文件名"))
+        type_options.setContentsMargins(0, 0, 0, 0)
+        type_options.setSpacing(14)
+        self.search_filename_cb = QCheckBox(tr("搜索文件名"), search_card)
         self.search_filename_cb.setChecked(True)
         type_options.addWidget(self.search_filename_cb)
-        
-        self.search_content_cb = QCheckBox(tr("搜索文件内容"))
+
+        self.search_content_cb = QCheckBox(tr("搜索文件内容"), search_card)
         self.search_content_cb.setChecked(True)  # 默认也选中
         type_options.addWidget(self.search_content_cb)
 
-        type_options.addStretch(1)
-        self.more_filters = QToolButton(self)
-        self.more_filters.setText(tr("更多筛选"))
-        self.more_filters.setCheckable(True)
-        type_options.addWidget(self.more_filters)
-        layout.addLayout(type_options)
-        self.filter_summary = QLabel(self)
+        self.filter_summary = QLabel(search_card)
         self.filter_summary.setTextFormat(Qt.PlainText)
         self.filter_summary.setWordWrap(True)
         self.filter_summary.setMinimumWidth(0)
-        self.filter_summary.setMaximumHeight(2 * self.fontMetrics().lineSpacing() + 4)
-        layout.addWidget(self.filter_summary)
-        self.advanced_filters = QWidget(self)
+        _theme.bind_style(self.filter_summary, "QLabel { color: @fg-muted; font-size: 8.5pt; }")
+        type_options.addWidget(self.filter_summary, 1)
+
+        self.more_filters = QToolButton(search_card)
+        self.more_filters.setText(tr("更多筛选"))
+        self.more_filters.setCheckable(True)
+        _theme.bind_style(
+            self.more_filters,
+            "QToolButton { background: @editor-bg; color: @fg; border: 1px solid @chrome-border;"
+            " border-radius: 6px; padding: 4px 12px; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; }"
+            "QToolButton:checked { background: @toolbar-checked-bg; border-color: @toolbar-checked-border; font-weight: 600; }"
+        )
+        type_options.addWidget(self.more_filters)
+        card_layout.addLayout(type_options)
+
+        # 折叠的高级筛选区
+        self.advanced_filters = QFrame(search_card)
+        self.advanced_filters.setObjectName('tabexSearchAdvanced')
+        _theme.bind_style(
+            self.advanced_filters,
+            "QFrame#tabexSearchAdvanced { background: @editor-bg; border: 1px solid @chrome-border;"
+            " border-radius: 6px; }"
+        )
         advanced = QVBoxLayout(self.advanced_filters)
-        advanced.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.advanced_filters)
+        advanced.setContentsMargins(12, 10, 12, 10)
+        advanced.setSpacing(8)
+        card_layout.addWidget(self.advanced_filters)
         self.more_filters.toggled.connect(self.advanced_filters.setVisible)
         self.advanced_filters.hide()
-        flags = QGridLayout()
+        layout.addWidget(search_card)
+
+        flags = QHBoxLayout()
+        flags.setSpacing(16)
         advanced.addLayout(flags)
         self.match_case_cb = QCheckBox(tr("区分大小写"))
         self.match_case_cb.setToolTip(tr("区分大小写匹配文件名和文件内容"))
-        flags.addWidget(self.match_case_cb, 0, 0)
+        flags.addWidget(self.match_case_cb)
 
         self.match_whole_word_cb = QCheckBox(tr("全词匹配"))
         self.match_whole_word_cb.setToolTip(tr("仅匹配完整单词，避免命中更长字符串的一部分"))
-        flags.addWidget(self.match_whole_word_cb, 0, 1)
+        flags.addWidget(self.match_whole_word_cb)
 
         self.use_regex_cb = QCheckBox(tr("正则"))
         self.use_regex_cb.setToolTip(tr("按正则表达式匹配文件名和文件内容（Python 语法）"))
-        flags.addWidget(self.use_regex_cb, 1, 0)
+        flags.addWidget(self.use_regex_cb)
         
         # Everything搜索选项
         self.use_everything_cb = QCheckBox("Everything")
@@ -1009,63 +1058,62 @@ class SearchDialog(QDialog):
             self.use_everything_cb.setToolTip(tr("未检测到Everything，请从 https://www.voidtools.com/ 下载安装"))
         self.use_everything_cb.stateChanged.connect(self.on_everything_toggled)
         self.on_everything_toggled(self.use_everything_cb.isChecked())
-        flags.addWidget(self.use_everything_cb, 1, 1)
+        flags.addWidget(self.use_everything_cb)
+        flags.addStretch(1)
         
-        # 文件类型过滤
-        file_type_layout = QHBoxLayout()
-        file_type_layout.addWidget(QLabel(tr("文件类型:")))
+        adv_grid = QGridLayout()
+        adv_grid.setHorizontalSpacing(10)
+        adv_grid.setVerticalSpacing(8)
+        adv_grid.setColumnStretch(1, 1)
+
+        adv_grid.addWidget(QLabel(tr("文件类型:")), 0, 0)
         self.file_type_input = QLineEdit()
         self.file_type_input.setClearButtonEnabled(True)
         self.file_type_input.setPlaceholderText(tr("例如: *.c,*.h,*.xml (留空表示搜索所有类型)"))
-        self.file_type_input.setStyleSheet("QLineEdit { padding: 5px; }")
-        file_type_layout.addWidget(self.file_type_input)
-        advanced.addLayout(file_type_layout)
+        adv_grid.addWidget(self.file_type_input, 0, 1)
 
-        scope_layout = QHBoxLayout()
-        scope_layout.addWidget(QLabel(tr("搜索范围:")))
+        adv_grid.addWidget(QLabel(tr("搜索范围:")), 1, 0)
+        scope_row = QHBoxLayout()
+        scope_row.setContentsMargins(0, 0, 0, 0)
+        scope_row.setSpacing(8)
         self.scope_combo = QComboBox(self)
         self.scope_combo.addItem(tr("全量搜索"), False)
         self.scope_combo.addItem(tr("工程文件"), True)
-        scope_layout.addWidget(self.scope_combo)
+        scope_row.addWidget(self.scope_combo)
         self.exclusions_input = QLineEdit(self)
         self.exclusions_input.setPlaceholderText(tr("排除规则，如 build/;*.log;vendor/**"))
         self.exclusions_input.setClearButtonEnabled(True)
-        scope_layout.addWidget(self.exclusions_input, 1)
-        advanced.addLayout(scope_layout)
+        scope_row.addWidget(self.exclusions_input, 1)
+        adv_grid.addLayout(scope_row, 1, 1)
         self.scope_combo.setToolTip(tr("工程模式遵守 Git/ripgrep 忽略规则，排除隐藏项、依赖和构建目录；只返回文件"))
         self.exclusions_input.setToolTip(tr("规则相对于搜索目录；启用排除规则后只返回文件，需要 ripgrep"))
         self.scope_combo.currentIndexChanged.connect(self.on_scope_changed)
         self.exclusions_input.textChanged.connect(self.on_scope_changed)
 
-        # 大小 / 修改时间筛选与常用搜索
+        # 大小 / 修改时间筛选
+        adv_grid.addWidget(QLabel(tr("大小:")), 2, 0)
         filter_layout = QHBoxLayout()
-        filter_layout.addWidget(QLabel(tr("大小:")))
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        filter_layout.setSpacing(8)
         self.min_size_input = QLineEdit()
         self.max_size_input = QLineEdit()
         for edit, hint in ((self.min_size_input, tr("最小，如 10KB")), (self.max_size_input, tr("最大，如 5MB"))):
             edit.setPlaceholderText(hint)
             edit.setClearButtonEnabled(True)
             edit.setToolTip(tr("支持 B、KB、MB、GB；设置大小后只显示文件"))
-            edit.setMaximumWidth(130)
+            edit.setMaximumWidth(110)
         filter_layout.addWidget(self.min_size_input)
         filter_layout.addWidget(QLabel("~"))
         filter_layout.addWidget(self.max_size_input)
-        filter_layout.addSpacing(10)
+        filter_layout.addSpacing(8)
         filter_layout.addWidget(QLabel(tr("修改时间:")))
         self.modified_combo = QComboBox()
         for label, days in SEARCH_MODIFIED_RANGES:
             self.modified_combo.addItem(tr(label), days)
         filter_layout.addWidget(self.modified_combo)
         filter_layout.addStretch(1)
-        self.presets_btn = QToolButton()
-        self.presets_btn.setText(tr("常用搜索"))
-        self.presets_btn.setToolTip(tr("保存或套用搜索条件（不含搜索路径）"))
-        self.presets_btn.setPopupMode(QToolButton.InstantPopup)
-        self.presets_menu = QMenu(self.presets_btn)
-        self.presets_menu.aboutToShow.connect(self._rebuild_presets_menu)
-        self.presets_btn.setMenu(self.presets_menu)
-        path_layout.addWidget(self.presets_btn)
-        advanced.addLayout(filter_layout)
+        adv_grid.addLayout(filter_layout, 2, 1)
+        advanced.addLayout(adv_grid)
         for check in (self.use_regex_cb, self.match_case_cb, self.match_whole_word_cb, self.use_everything_cb):
             check.toggled.connect(self._update_filter_summary)
         for edit in (self.file_type_input, self.exclusions_input, self.min_size_input, self.max_size_input):
@@ -1078,12 +1126,14 @@ class SearchDialog(QDialog):
         self.status_label = QLabel(tr("就绪"))
         self.status_label.setWordWrap(True)
         self.status_label.setMinimumWidth(0)
+        _theme.bind_style(self.status_label, "QLabel { color: @fg-muted; padding: 0 2px; }")
         status_row = QHBoxLayout()
+        status_row.setSpacing(8)
         status_row.addWidget(self.status_label, 1)
         self.result_filter_input = QLineEdit(self)
         self.result_filter_input.setClearButtonEnabled(True)
         self.result_filter_input.setPlaceholderText(tr("筛选当前结果..."))
-        self.result_filter_input.setMaximumWidth(220)
+        self.result_filter_input.setMaximumWidth(230)
         self.result_filter_input.textChanged.connect(self._on_result_filter_changed)
         status_row.addWidget(self.result_filter_input)
         status_row.addWidget(self.ai_summary_btn)
@@ -1095,6 +1145,7 @@ class SearchDialog(QDialog):
         self.result_list = QTableView()
         self.result_list.setModel(self.result_model)
         self.result_list.horizontalHeader().setStretchLastSection(False)
+        self.result_list.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.result_list.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.result_list.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
         self.result_list.horizontalHeader().setSectionResizeMode(2, QHeaderView.Fixed)
@@ -1114,7 +1165,8 @@ class SearchDialog(QDialog):
         # 设置自定义委托，让文件名列的省略号显示在开头
         self.result_list.setItemDelegateForColumn(0, ElideLeftDelegate(self.result_list))
         # 设置行高和网格线
-        self.result_list.verticalHeader().setDefaultSectionSize(max(28, self.fontMetrics().height() + 10))
+        self.result_list.verticalHeader().setVisible(False)
+        self.result_list.verticalHeader().setDefaultSectionSize(max(32, self.fontMetrics().height() + 12))
         self.result_list.setShowGrid(False)
         self.result_list.setAlternatingRowColors(True)  # 启用交替行颜色
         # 设置现代风格表格与表头样式
@@ -1123,19 +1175,36 @@ class SearchDialog(QDialog):
                 background-color: @editor-bg;
                 alternate-background-color: @chrome-bg;
                 border: 1px solid @chrome-border;
-                border-radius: 6px;
+                border-radius: 8px;
                 outline: 0;
                 selection-background-color: @selection-bg;
                 selection-color: @selection-fg;
             }
+            QTableView::item {
+                padding: 4px 8px;
+            }
+            QTableView::item:hover:!selected {
+                background-color: @list-hover-bg;
+            }
             QHeaderView::section {
                 background-color: @chrome-bg;
-                color: @fg;
-                padding: 6px 8px;
+                color: @fg-muted;
+                padding: 7px 20px 7px 10px;
                 border: none;
                 border-bottom: 1px solid @chrome-border;
                 border-right: 1px solid @chrome-border;
                 font-weight: 600;
+            }
+            QHeaderView::down-arrow, QHeaderView::up-arrow {
+                subcontrol-origin: padding;
+                subcontrol-position: right center;
+                right: 6px;
+                width: 10px;
+                height: 10px;
+            }
+            QHeaderView::section:hover {
+                color: @fg;
+                background-color: @toolbar-hover-bg;
             }
             QHeaderView::section:last {
                 border-right: none;

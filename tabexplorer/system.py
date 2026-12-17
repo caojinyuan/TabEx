@@ -64,6 +64,20 @@ def _init_win_process_api():
     class FILETIME(ctypes.Structure):
         _fields_ = [('dwLowDateTime', wintypes.DWORD), ('dwHighDateTime', wintypes.DWORD)]
 
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', ctypes.c_long),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', ctypes.c_wchar * 260),
+        ]
+
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     psapi = ctypes.WinDLL('psapi', use_last_error=True)
     user32 = ctypes.WinDLL('user32', use_last_error=True)
@@ -72,6 +86,13 @@ def _init_win_process_api():
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    pe_ptr = ctypes.POINTER(PROCESSENTRY32W)
+    kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, pe_ptr]
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = [wintypes.HANDLE, pe_ptr]
+    kernel32.Process32NextW.restype = wintypes.BOOL
     filetime_ptr = ctypes.POINTER(FILETIME)
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, filetime_ptr, filetime_ptr, filetime_ptr, filetime_ptr]
     kernel32.GetProcessTimes.restype = wintypes.BOOL
@@ -81,7 +102,8 @@ def _init_win_process_api():
     user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     user32.GetGuiResources.restype = wintypes.DWORD
     return types.SimpleNamespace(ctypes=ctypes, wintypes=wintypes, kernel32=kernel32, psapi=psapi,
-                                 user32=user32, Counters=PROCESS_MEMORY_COUNTERS_EX, FILETIME=FILETIME)
+                                 user32=user32, Counters=PROCESS_MEMORY_COUNTERS_EX, FILETIME=FILETIME,
+                                 ProcessEntry=PROCESSENTRY32W)
 
 
 try:
@@ -257,6 +279,115 @@ def get_system_memory_status():
         return (used_mb, total_mb, int(stat.dwMemoryLoad))
     except Exception:
         return None
+
+
+def get_system_memory_details():
+    """返回整机物理内存与提交内存详情字典；非 Windows 或失败返回 None。"""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ('dwLength', wintypes.DWORD),
+                ('dwMemoryLoad', wintypes.DWORD),
+                ('ullTotalPhys', ctypes.c_ulonglong),
+                ('ullAvailPhys', ctypes.c_ulonglong),
+                ('ullTotalPageFile', ctypes.c_ulonglong),
+                ('ullAvailPageFile', ctypes.c_ulonglong),
+                ('ullTotalVirtual', ctypes.c_ulonglong),
+                ('ullAvailVirtual', ctypes.c_ulonglong),
+                ('ullAvailExtendedVirtual', ctypes.c_ulonglong),
+            ]
+
+        stat = MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(stat)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return None
+        mb = 1024 * 1024
+        total_mb = stat.ullTotalPhys / mb
+        avail_mb = stat.ullAvailPhys / mb
+        used_mb = max(0.0, total_mb - avail_mb)
+        commit_total_mb = stat.ullTotalPageFile / mb
+        commit_avail_mb = stat.ullAvailPageFile / mb
+        commit_used_mb = max(0.0, commit_total_mb - commit_avail_mb)
+        commit_pct = int(round((commit_used_mb / commit_total_mb) * 100)) if commit_total_mb > 0 else 0
+        return {
+            'used_mb': used_mb,
+            'avail_mb': avail_mb,
+            'total_mb': total_mb,
+            'percent': int(stat.dwMemoryLoad),
+            'commit_used_mb': commit_used_mb,
+            'commit_total_mb': commit_total_mb,
+            'commit_percent': max(0, min(100, commit_pct)),
+        }
+    except Exception:
+        return None
+
+
+def get_top_memory_processes(limit=8):
+    """按进程名汇总工作集内存占用，返回占用最高的若干项：[{name, count, working_set_mb, private_mb}]。"""
+    api = _WIN_PROCESS_API
+    if api is None or limit <= 0:
+        return []
+    snap = None
+    try:
+        snap = api.kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        invalid_handle = (1 << (api.ctypes.sizeof(api.wintypes.HANDLE) * 8)) - 1
+        if not snap or snap == invalid_handle:
+            snap = None
+            return []
+        entry = api.ProcessEntry()
+        entry.dwSize = api.ctypes.sizeof(entry)
+        if not api.kernel32.Process32FirstW(snap, api.ctypes.byref(entry)):
+            return []
+        grouped = {}
+        while True:
+            pid = int(entry.th32ProcessID)
+            name = str(entry.szExeFile or '').strip()
+            if pid > 0 and name:
+                # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+                handle = api.kernel32.OpenProcess(0x1010, False, pid)
+                if not handle:
+                    handle = api.kernel32.OpenProcess(0x1000, False, pid)
+                if handle:
+                    try:
+                        counters = _process_counters(handle)
+                        if counters is not None:
+                            ws_mb = float(counters.WorkingSetSize) / (1024 * 1024)
+                            priv_mb = float(counters.PrivateUsage) / (1024 * 1024)
+                            key = name.casefold()
+                            item = grouped.get(key)
+                            if item is None:
+                                grouped[key] = {
+                                    'name': name,
+                                    'count': 1,
+                                    'working_set_mb': ws_mb,
+                                    'private_mb': priv_mb,
+                                }
+                            else:
+                                item['count'] += 1
+                                item['working_set_mb'] += ws_mb
+                                item['private_mb'] += priv_mb
+                    finally:
+                        api.kernel32.CloseHandle(handle)
+            if not api.kernel32.Process32NextW(snap, api.ctypes.byref(entry)):
+                break
+        rows = sorted(grouped.values(), key=lambda r: (r['working_set_mb'], r['private_mb']), reverse=True)
+        for row in rows:
+            row['working_set_mb'] = round(row['working_set_mb'], 1)
+            row['private_mb'] = round(row['private_mb'], 1)
+        return rows[:int(limit)]
+    except Exception:
+        return []
+    finally:
+        if snap:
+            try:
+                api.kernel32.CloseHandle(snap)
+            except Exception:
+                pass
 
 
 # 启动外部进程时与当前进程解耦，避免主程序退出时连带关闭子进程

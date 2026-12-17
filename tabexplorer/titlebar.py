@@ -1,14 +1,138 @@
 """主窗口标题栏与工具按钮的构建。"""
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget
+from PyQt5.QtCore import pyqtSignal, QPointF, Qt
+from PyQt5.QtWidgets import (
+    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget,
+)
 
 from . import theme as _theme
 from .constants import ENABLE_AI_MCP
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
+from .native_titlebar import start_native_window_drag
 from .title_shortcuts import TitleShortcutBar
 from .widgets import _refresh_menu_action_icons, _set_tool_icon
+
+
+class _WindowDragGrip(QWidget):
+    """常驻标题栏的精简拖动手柄（不被工具栏溢出挤压）：绘制 2×3 微点纹，支持直接拖动与双击最大化。"""
+
+    def __init__(self, parent=None, show_dots=True):
+        super().__init__(parent)
+        self._show_dots = bool(show_dots)
+        self._hovered = False
+        self.setCursor(Qt.SizeAllCursor)
+        self.setToolTip(tr("按住拖动窗口（双击最大化/还原）"))
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            if start_native_window_drag(self):
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            win = self.window()
+            if win is not None:
+                if win.isMaximized():
+                    win.showNormal()
+                else:
+                    win.showMaximized()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        if not self._show_dots:
+            return
+        from PyQt5.QtGui import QPainter
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        col = _theme.qcolor('titlebar-fg' if self._hovered else 'drag-grip-fg')
+        painter.setBrush(col)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        r = 1.25
+        for dx in (-2.6, 2.6):
+            for dy in (-4.8, 0.0, 4.8):
+                painter.drawEllipse(QPointF(cx + dx, cy + dy), r, r)
+        painter.end()
+
+
+class _DraggableTitleLabel(QLabel):
+    """标题栏状态芯片：保留悬停提示，同时按住左键拖动即可移动主窗口。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._drag_origin = None
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._drag_origin = event.globalPos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_origin is not None and (event.buttons() & Qt.LeftButton):
+            if (event.globalPos() - self._drag_origin).manhattanLength() >= QApplication.startDragDistance():
+                self._drag_origin = None
+                start_native_window_drag(self)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_origin = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            win = self.window()
+            if win is not None:
+                if win.isMaximized():
+                    win.showNormal()
+                else:
+                    win.showMaximized()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+
+class _ResourceChipLabel(QLabel):
+    """可点击的顶部资源状态标签，保持 QLabel 原有外观与尺寸语义。"""
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pressed = False
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._pressed = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._pressed:
+            self._pressed = False
+            if self.rect().contains(event.pos()):
+                self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class TitlebarMixin:
@@ -25,10 +149,10 @@ class TitlebarMixin:
         _theme.bind_style(titlebar, "* { background-color: @titlebar-bg; }"
                                     "QWidget#tabexTitleBar { border-bottom: 1px solid @titlebar-border; }")
         titlebar_layout = QHBoxLayout(titlebar)
-        titlebar_layout.setContentsMargins(10, 0, 8, 0)
+        titlebar_layout.setContentsMargins(6, 0, 4, 0)
         titlebar_layout.setSpacing(2)
-        self.titlebar_drag_space = QWidget(titlebar)
-        self.titlebar_drag_space.setFixedWidth(int(12 * self.dpi_scale))
+        self.titlebar_drag_space = _WindowDragGrip(titlebar, show_dots=True)
+        self.titlebar_drag_space.setFixedWidth(int(26 * self.dpi_scale))
         titlebar_layout.addWidget(self.titlebar_drag_space)
 
         self.toolbar_scroll = QScrollArea(titlebar)
@@ -45,16 +169,21 @@ class TitlebarMixin:
         resource_layout = QHBoxLayout(self.resource_label)
         resource_layout.setContentsMargins(0, 0, 0, 0)
         resource_layout.setSpacing(4)
-        self.cpu_usage_label = QLabel(self.resource_label)
-        self.memory_usage_label = QLabel(self.resource_label)
+        self.cpu_usage_label = _ResourceChipLabel(self.resource_label)
+        self.memory_usage_label = _ResourceChipLabel(self.resource_label)
         for label in (self.cpu_usage_label, self.memory_usage_label):
-            _theme.bind_style(label, "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
-                                     " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }")
+            _theme.bind_style(
+                label,
+                "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
+                " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }"
+                "QLabel:hover { background: @toolbar-hover-bg; border-color: @focus-border; }"
+            )
+            label.clicked.connect(lambda lbl=label: self.show_resource_details_popup(anchor=lbl))
             resource_layout.addWidget(label, 0, Qt.AlignVCenter)
         self.resource_label.hide()
         tools_layout.addWidget(self.resource_label)
-        self.git_status_label = QLabel(tools)
-        self.folder_size_label = QLabel(tools)
+        self.git_status_label = _DraggableTitleLabel(tools)
+        self.folder_size_label = _DraggableTitleLabel(tools)
         _theme.bind_style(self.git_status_label,
                           "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
                           " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 8px; }")
@@ -71,6 +200,10 @@ class TitlebarMixin:
         # Clip the left side first when the available width changes.
         scrollbar.rangeChanged.connect(lambda low, high: scrollbar.setValue(high))
         titlebar_layout.addWidget(self.toolbar_scroll, 1)
+        # 右侧常驻拖动缓冲带（工具栏满载溢出时仍保留与系统按钮相邻的抓手区）
+        self.titlebar_right_drag_space = _WindowDragGrip(titlebar, show_dots=False)
+        self.titlebar_right_drag_space.setFixedWidth(int(22 * self.dpi_scale))
+        titlebar_layout.addWidget(self.titlebar_right_drag_space)
         titlebar_layout = tools_layout
         
         # 保存引用（兼容其他代码对 titlebar_widget 的引用）
@@ -188,6 +321,15 @@ class TitlebarMixin:
 
         from PyQt5.QtWidgets import QStyle
 
+        # 搜索/工作区功能与导航按钮组之间的分隔线
+        view_separator = QFrame()
+        view_separator.setFrameShape(QFrame.VLine)
+        view_separator.setFrameShadow(QFrame.Plain)
+        _theme.bind_style(view_separator, "background-color: @chrome-border; max-width: 1px;")
+        view_separator.setFixedWidth(1)
+        view_separator.setFixedHeight(int(18 * getattr(self, 'dpi_scale', 1.0)))
+        titlebar_layout.addWidget(view_separator)
+
         # 搜索按钮
         self.search_button = QPushButton("⌕")
         self.search_button.setToolTip(_toolbar_hotkey_tooltip(self, 'search_button'))
@@ -202,12 +344,16 @@ class TitlebarMixin:
         self.workspace_tools_button.setFixedSize(btn_size, btn_size)
         self.workspace_tools_button.setPopupMode(QToolButton.InstantPopup)
         tools_menu = QMenu(self.workspace_tools_button)
-        _theme.bind_style(tools_menu, _theme.GLOBAL_CSS)
         self._populate_workspace_tools_menu(tools_menu)
+        _theme.apply_menu_style(tools_menu)
         self.workspace_tools_menu = tools_menu
         self.workspace_tools_button.setMenu(tools_menu)
         tools_menu.setToolTipsVisible(True)
-        tools_menu.aboutToShow.connect(lambda: (_refresh_menu_action_icons(tools_menu), self._refresh_context_actions()))
+        tools_menu.aboutToShow.connect(lambda: (
+            _theme.apply_menu_style(tools_menu),
+            _refresh_menu_action_icons(tools_menu),
+            self._refresh_context_actions(),
+        ))
         titlebar_layout.addWidget(self.workspace_tools_button)
 
         self.file_tasks_button = QToolButton(self)
@@ -237,6 +383,15 @@ class TitlebarMixin:
         bookmark_btn.setToolTip(tr("书签管理"))
         bookmark_btn.clicked.connect(self.show_bookmark_manager_dialog)
         titlebar_layout.addWidget(bookmark_btn)
+
+        # 系统设置与 AI 分隔线
+        sys_separator = QFrame()
+        sys_separator.setFrameShape(QFrame.VLine)
+        sys_separator.setFrameShadow(QFrame.Plain)
+        _theme.bind_style(sys_separator, "background-color: @chrome-border; max-width: 1px;")
+        sys_separator.setFixedWidth(1)
+        sys_separator.setFixedHeight(int(18 * getattr(self, 'dpi_scale', 1.0)))
+        titlebar_layout.addWidget(sys_separator)
         
         # 设置按钮
         settings_btn = QPushButton("⚙")

@@ -33,7 +33,8 @@ from .constants import (
 )
 from .debuglog import debug_print, set_debug_mode, set_explorer_monitor_debug
 from .system import (
-    get_process_memory_usage_mb, get_process_resources, get_system_cpu_percent, get_system_memory_status, HAS_PYWIN,
+    get_process_memory_usage_mb, get_process_resources, get_system_cpu_percent, get_system_memory_details,
+    get_system_memory_status, get_top_memory_processes, HAS_PYWIN,
     format_file_size,
     is_supported_title_shortcut_path, launch_detached, launch_shell_tool, normalize_external_launch_dir,
     normalize_terminal_tool_name, _retain_thread_until_finished, _retained_background_threads,
@@ -50,7 +51,7 @@ from .titlebar import TitlebarMixin
 from .native_titlebar import NativeTitlebar, supported as native_titlebar_supported
 from .preview import file_view_has_focus, is_typing_key, TYPING_GUARD_SECONDS
 from .widgets import (
-    _active_toasts, _build_te_icon, _pinned_tab_icon, _refresh_menu_action_icons,
+    _active_toasts, _build_te_icon, _pinned_tab_icon, _position_toasts, _refresh_menu_action_icons,
     ResizableSplitter, _set_action_icon, _set_tool_icon, show_toast,
 )
 from .updates import (
@@ -728,6 +729,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 bars.append(self.split_tab_widget.tabBar())
             height = max([height] + [bar._row_height for bar in bars])
         self._tab_bar_container.setFixedHeight(height)
+        right_container = getattr(self, '_right_tab_bar_container', None)
+        if right_container is not None:
+            right_container.setFixedHeight(height)
         self.tab_widget.setMaximumHeight(height)
         self.split_tab_widget.setMaximumHeight(height)
 
@@ -1295,6 +1299,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             content_widget.tab_group_separator_color = ""
             content_widget.tab_group_separator_name = ""
         # 从源组移除（先内容栈后标签栏，保持索引同步）
+        if hasattr(self, '_undock_single_pathbar'):
+            self._undock_single_pathbar(content_widget)
         src_cs.removeWidget(content_widget)
         _remove_tab_and_page(src_tw, src_index)
         # 插入到目标组（占位标签 + 实际内容，索引保持同步）
@@ -2149,32 +2155,107 @@ class MainWindow(QMainWindow, TitlebarMixin):
         return None
 
     def _sync_split_tabbar_width(self):
-        """让右侧标签栏宽度跟随右侧内容面板宽度，使其与右侧内容上下对齐。"""
-        if not getattr(self, '_split_active', False):
+        """分屏模式下左右标签栏已分别内嵌于各自面板顶部，随分割器自动对齐。"""
+        return
+
+    def _undock_single_pathbar(self, only_tab=None):
+        """将当前停靠在单屏顶部地址槽中的 path_bar 归还其所属标签页。"""
+        from PyQt5 import sip
+        docked_tab = getattr(self, '_docked_pathbar_tab', None)
+        docked_bar = getattr(self, '_docked_pathbar_widget', None)
+        if docked_tab is None and docked_bar is None:
             return
-        stw = getattr(self, 'split_tab_widget', None)
-        scs = getattr(self, 'split_content_stack', None)
-        if stw is None or scs is None:
+        if only_tab is not None and docked_tab is not only_tab:
             return
-        try:
-            w = scs.width()
-            # 仅在宽度变化时才 setFixedWidth，避免拖动分隔条时高频触发布局重算导致卡顿
-            if w > 0 and stw.maximumWidth() != w:
-                stw.setFixedWidth(w)
-        except Exception:
-            pass
+        self._docked_pathbar_tab = None
+        self._docked_pathbar_widget = None
+        slot_layout = getattr(self, '_single_pathbar_layout', None)
+        if docked_bar is not None and not sip.isdeleted(docked_bar):
+            if slot_layout is not None:
+                try:
+                    slot_layout.removeWidget(docked_bar)
+                except RuntimeError:
+                    pass
+            if docked_tab is not None and not sip.isdeleted(docked_tab):
+                tab_layout = docked_tab.layout()
+                if tab_layout is not None:
+                    tab_layout.insertWidget(0, docked_bar)
+                else:
+                    docked_bar.setParent(docked_tab)
+                docked_bar.show()
+
+    def _sync_single_pane_pathbar(self, *_args):
+        """单屏 Chrome 模式下把当前活动标签的 path_bar 无缝停靠在标签栏正下方、书签栏正上方；分屏时归还各自面板。"""
+        from PyQt5 import sip
+        slot = getattr(self, '_single_pathbar_slot', None)
+        slot_layout = getattr(self, '_single_pathbar_layout', None)
+        if slot is None or slot_layout is None:
+            return
+        if getattr(self, '_split_active', False):
+            self._undock_single_pathbar()
+            slot.setVisible(False)
+            return
+        cs = getattr(self, 'content_stack', None)
+        tab = cs.currentWidget() if cs is not None else None
+        bar = getattr(tab, 'path_bar', None)
+        if (tab is getattr(self, '_docked_pathbar_tab', None)
+                and bar is getattr(self, '_docked_pathbar_widget', None)
+                and isinstance(bar, QWidget) and not sip.isdeleted(bar)):
+            slot.setVisible(True)
+            return
+        self._undock_single_pathbar()
+        if isinstance(bar, QWidget) and not sip.isdeleted(bar):
+            tab_layout = tab.layout() if tab is not None else None
+            if tab_layout is not None:
+                tab_layout.removeWidget(bar)
+            slot_layout.addWidget(bar)
+            bar.show()
+            h = bar.height() or bar.sizeHint().height()
+            if h > 0:
+                slot.setFixedHeight(h)
+            slot.setVisible(True)
+            self._docked_pathbar_tab = tab
+            self._docked_pathbar_widget = bar
+        else:
+            slot.setVisible(False)
+
+    def _sync_bookmark_bar_placement(self):
+        """单屏时书签栏位于地址栏下方（Chrome 秩序）；分屏时移至全局顶部，让左右面板各自保持「标签↔地址→文件」纯净工作台。"""
+        menu_bar = getattr(self, 'menu_bar', None)
+        single_slot = getattr(self, '_single_bookmark_slot', None)
+        single_layout = getattr(self, '_single_bookmark_layout', None)
+        global_slot = getattr(self, '_global_bookmark_slot', None)
+        global_layout = getattr(self, '_global_bookmark_layout', None)
+        if menu_bar is None or single_slot is None or global_slot is None:
+            return
+        if getattr(self, '_split_active', False):
+            single_layout.removeWidget(menu_bar)
+            global_layout.addWidget(menu_bar)
+            menu_bar.show()
+            single_slot.setVisible(False)
+            global_slot.setVisible(True)
+        else:
+            global_layout.removeWidget(menu_bar)
+            single_layout.addWidget(menu_bar)
+            menu_bar.show()
+            global_slot.setVisible(False)
+            single_slot.setVisible(True)
 
     def _activate_split_layout(self):
-        """显示右侧分屏组的 UI 布局（加入分割器、显示、设置尺寸与折叠属性）。
+        """显示右侧分屏组的 UI 布局（加入分割器、切换全局书签栏、设置尺寸与折叠属性）。
 
         供“进入分屏”与“启动/崩溃恢复”共用，只负责布局，不涉及具体标签内容。"""
-        if self.splitter.indexOf(self.split_content_stack) < 0:
-            self.splitter.insertWidget(1, self.split_content_stack)
+        self._split_active = True
+        self._sync_single_pane_pathbar()
+        self._sync_bookmark_bar_placement()
+        right_pane = getattr(self, '_right_pane_widget', self.split_content_stack)
+        if self.splitter.indexOf(right_pane) < 0:
+            self.splitter.insertWidget(1, right_pane)
+        right_pane.setVisible(True)
         self.split_content_stack.setVisible(True)
         self.split_tab_widget.setVisible(True)
-        self._split_active = True
         self._update_tab_bar_height()
-        # 分屏后：左侧内容(0)、右侧内容(1) 不可折叠，AI 面板(2) 可折叠（如果存在）
+        # 分屏后：左侧面板(0)、右侧面板(1) 不可折叠，AI 面板(2) 可折叠（如果存在）
         try:
             self.splitter.setCollapsible(0, False)
             self.splitter.setCollapsible(1, False)
@@ -2193,8 +2274,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 self.splitter.setSizes([half, half])
         except Exception:
             pass
-        from PyQt5.QtCore import QTimer as _QTimer
-        _QTimer.singleShot(0, self._sync_split_tabbar_width)
         if hasattr(self, 'split_view_btn'):
             self.split_view_btn.setChecked(True)
         self._refresh_context_actions()
@@ -2218,7 +2297,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         idx = self.content_stack.indexOf(content)
         if idx < 0:
             return
-        # 从左侧分离（先 content_stack 再 tab_widget，保持索引同步）
+        # 先归还单屏停靠的地址栏，再从左侧分离（先 content_stack 再 tab_widget，保持索引同步）
+        self._undock_single_pathbar(content)
         self.content_stack.removeWidget(content)
         _remove_tab_and_page(self.tab_widget, idx)
         # 显示右侧分屏 UI 布局（加入分割器并设置尺寸）
@@ -2262,25 +2342,35 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._schedule_session_snapshot()
 
     def _teardown_split_group(self):
-        """收起右侧标签组：隐藏其标签栏与内容栈，从分割器移除并恢复单组布局。"""
+        """收起右侧标签组：隐藏右侧独立面板，恢复单屏 Chrome 布局（标签↔地址→书签→文件）。"""
         self._split_active = False
         self._update_tab_bar_height()
         if getattr(self, '_sync_browse', False):
             self._set_sync_browse(False)
         stw = getattr(self, 'split_tab_widget', None)
         scs = getattr(self, 'split_content_stack', None)
+        right_pane = getattr(self, '_right_pane_widget', None)
         if stw is not None:
             stw.setVisible(False)
             stw.setMinimumWidth(0)
             stw.setMaximumWidth(16777215)
         if scs is not None:
             scs.setVisible(False)
+        if right_pane is not None:
+            right_pane.setVisible(False)
             try:
-                scs.setParent(None)  # 从分割器移除，恢复 [content_stack, chat_panel] 两元素布局
+                right_pane.setParent(None)  # 从分割器移除，恢复 [left_pane, chat_panel] 布局
             except Exception:
                 pass
+        elif scs is not None:
+            try:
+                scs.setParent(None)
+            except Exception:
+                pass
+        self._sync_bookmark_bar_placement()
+        self._sync_single_pane_pathbar()
         self._active_pane = None
-        # 恢复 splitter 折叠属性：content_stack(0) 不可折叠，AI 面板(1) 可折叠
+        # 恢复 splitter 折叠属性：左侧面板(0) 不可折叠，AI 面板(1) 可折叠
         self._update_active_pane_indicator()
         try:
             self.splitter.setCollapsible(0, False)
@@ -2448,6 +2538,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             # 先从 content_stack 移除（这样 on_tab_changed 触发时两者已同步）
             if content_stack is not None and index < content_stack.count():
                 widget = content_stack.widget(index)
+                if hasattr(self, '_undock_single_pathbar'):
+                    self._undock_single_pathbar(widget)
                 content_stack.removeWidget(widget)
                 if widget:
                     widget.deleteLater()
@@ -2460,6 +2552,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 # 关闭右侧分屏组的最后一个标签 → 折叠分屏，回到单组
                 if content_stack is not None and index < content_stack.count():
                     widget = content_stack.widget(index)
+                    if hasattr(self, '_undock_single_pathbar'):
+                        self._undock_single_pathbar(widget)
                     content_stack.removeWidget(widget)
                     if widget:
                         widget.deleteLater()
@@ -3853,6 +3947,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
                     except Exception as error:
                         debug_print(f"[Workspace] Refresh shutdown failed during switch: {error}")
                 if tab is not None:
+                    if hasattr(self, '_undock_single_pathbar'):
+                        self._undock_single_pathbar(tab)
                     content_stack.removeWidget(tab)
                     tab.deleteLater()
                 _remove_tab_and_page(tab_widget, index)
@@ -5245,13 +5341,215 @@ class MainWindow(QMainWindow, TitlebarMixin):
             used_mb, total_mb, pct = mem
             self.memory_usage_label.setText(f"<span style='color:{_color(pct)}'>{tr('内存')} {pct}%</span>")
             self.memory_usage_label.setToolTip(
-                f"{tr('内存')}: {used_mb/1024:.1f} / {total_mb/1024:.1f} GB ({pct}%)")
+                f"{tr('内存')}: {used_mb/1024:.1f} / {total_mb/1024:.1f} GB ({pct}%)\n{tr('点击查看详细内存占用')}")
             self.memory_usage_label.show()
         else:
             self.memory_usage_label.clear()
             self.memory_usage_label.setToolTip('')
             self.memory_usage_label.hide()
         self.resource_label.show()
+
+    def show_resource_details_popup(self, anchor=None):
+        """点击顶部 CPU/内存芯片时弹出详细的系统与进程内存占用卡片。"""
+        from PyQt5.QtWidgets import QProgressBar, QTreeWidget, QTreeWidgetItem, QHeaderView
+
+        existing = getattr(self, '_resource_popup', None)
+        if existing is not None:
+            try:
+                was_visible = existing.isVisible()
+                existing.close()
+                if was_visible:
+                    self._resource_popup = None
+                    return existing
+            except RuntimeError:
+                pass
+            self._resource_popup = None
+
+        popup = QFrame(self, Qt.Popup | Qt.FramelessWindowHint)
+        popup.setObjectName('tabexResourcePopup')
+        popup.setAttribute(Qt.WA_DeleteOnClose, True)
+        popup.setMinimumWidth(int(410 * getattr(self, 'dpi_scale', 1.0)))
+        _theme.bind_style(
+            popup,
+            _theme.DIALOG_CSS +
+            "QFrame#tabexResourcePopup { background: @widget-bg; border: 1px solid @widget-border;"
+            " border-radius: 8px; }"
+            "QTreeWidget { background: @editor-bg; alternate-background-color: @chrome-bg;"
+            " border: 1px solid @chrome-border; border-radius: 6px; color: @fg; outline: 0; }"
+            "QHeaderView::section { background: @chrome-bg; color: @fg; padding: 4px 6px;"
+            " border: none; border-bottom: 1px solid @chrome-border; font-weight: 600; }"
+            "QProgressBar { background: @chrome-bg; border: 1px solid @chrome-border;"
+            " border-radius: 4px; height: 10px; text-align: center; }"
+            "QProgressBar::chunk { background: @focus-border; border-radius: 3px; }"
+        )
+
+        layout = QVBoxLayout(popup)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+
+        header = QHBoxLayout()
+        title_lbl = QLabel(tr("内存与系统资源详情"), popup)
+        _theme.bind_style(title_lbl, "QLabel { font-weight: 600; font-size: 10.5pt; color: @widget-fg; }")
+        header.addWidget(title_lbl)
+        header.addStretch()
+        refresh_btn = QPushButton(tr("刷新"), popup)
+        refresh_btn.setFocusPolicy(Qt.NoFocus)
+        header.addWidget(refresh_btn)
+        layout.addLayout(header)
+
+        sys_summary_lbl = QLabel(popup)
+        sys_summary_lbl.setWordWrap(True)
+        _theme.bind_style(sys_summary_lbl, "QLabel { color: @fg; }")
+        layout.addWidget(sys_summary_lbl)
+
+        mem_bar = QProgressBar(popup)
+        mem_bar.setRange(0, 100)
+        mem_bar.setTextVisible(False)
+        layout.addWidget(mem_bar)
+
+        app_summary_lbl = QLabel(popup)
+        app_summary_lbl.setWordWrap(True)
+        _theme.bind_style(
+            app_summary_lbl,
+            "QLabel { color: @fg-muted; background: @chrome-bg; border: 1px solid @chrome-border;"
+            " border-radius: 6px; padding: 6px 8px; }"
+        )
+        layout.addWidget(app_summary_lbl)
+
+        top_title = QLabel(tr("内存占用较高进程 (Top 8)"), popup)
+        _theme.bind_style(top_title, "QLabel { font-weight: 600; color: @fg; }")
+        layout.addWidget(top_title)
+
+        tree = QTreeWidget(popup)
+        tree.setHeaderLabels([tr("进程"), tr("数量"), tr("工作集"), tr("私有提交")])
+        tree.setRootIsDecorated(False)
+        tree.setAlternatingRowColors(True)
+        tree.setSelectionMode(QTreeWidget.NoSelection)
+        tree.setFocusPolicy(Qt.NoFocus)
+        tree.setFixedHeight(int(196 * getattr(self, 'dpi_scale', 1.0)))
+        hdr = tree.header()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        layout.addWidget(tree)
+
+        footer = QHBoxLayout()
+        taskmgr_btn = QPushButton(tr("打开任务管理器"), popup)
+        taskmgr_btn.setFocusPolicy(Qt.NoFocus)
+        close_btn = QPushButton(tr("关闭"), popup)
+        close_btn.setFocusPolicy(Qt.NoFocus)
+        footer.addWidget(taskmgr_btn)
+        footer.addStretch()
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        def _fmt_mb(mb):
+            if mb is None:
+                return '--'
+            if mb >= 1024.0:
+                return f"{mb / 1024.0:.2f} GB"
+            return f"{mb:.0f} MB"
+
+        def _populate():
+            details = get_system_memory_details()
+            cpu = get_system_cpu_percent()
+            if details:
+                mem_bar.setValue(int(details['percent']))
+                cpu_str = f"{cpu:.0f}%" if cpu is not None else "--"
+                sys_summary_lbl.setText(
+                    tr("物理内存: {} / {} ({}%) · 可用 {} | 提交: {} / {} ({}%) | CPU {}")
+                    .format(
+                        _fmt_mb(details['used_mb']),
+                        _fmt_mb(details['total_mb']),
+                        details['percent'],
+                        _fmt_mb(details['avail_mb']),
+                        _fmt_mb(details['commit_used_mb']),
+                        _fmt_mb(details['commit_total_mb']),
+                        details['commit_percent'],
+                        cpu_str,
+                    )
+                )
+            else:
+                mem_bar.setValue(0)
+                sys_summary_lbl.setText(tr("无法读取系统内存详情"))
+
+            ws_mb = get_process_memory_usage_mb()
+            proc_res = get_process_resources() or {}
+            total_tabs = 0
+            hibernated_tabs = 0
+            for _tw, cs in (self._all_groups() if hasattr(self, '_all_groups') else []):
+                if cs is None:
+                    continue
+                for idx in range(cs.count()):
+                    total_tabs += 1
+                    w = cs.widget(idx)
+                    if getattr(w, '_hibernated', False):
+                        hibernated_tabs += 1
+            app_summary_lbl.setText(
+                tr("TabEx 本进程: 工作集 {} · 私有提交 {} · 标签 {} (休眠 {}) · 句柄 {} · GDI/USER {}/{}")
+                .format(
+                    _fmt_mb(ws_mb),
+                    _fmt_mb(proc_res.get('commit_mb')),
+                    total_tabs,
+                    hibernated_tabs,
+                    proc_res.get('handles', '--'),
+                    proc_res.get('gdi_objects', '--'),
+                    proc_res.get('user_objects', '--'),
+                )
+            )
+
+            tree.clear()
+            rows = get_top_memory_processes(limit=8)
+            if not rows:
+                item = QTreeWidgetItem([tr("暂无可读取的进程信息"), '', '', ''])
+                tree.addTopLevelItem(item)
+            else:
+                for row in rows:
+                    item = QTreeWidgetItem([
+                        row['name'],
+                        str(row['count']),
+                        _fmt_mb(row['working_set_mb']),
+                        _fmt_mb(row['private_mb']),
+                    ])
+                    item.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+                    item.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+                    item.setTextAlignment(3, Qt.AlignRight | Qt.AlignVCenter)
+                    tree.addTopLevelItem(item)
+
+        def _open_taskmgr():
+            popup.close()
+            try:
+                launch_detached(['taskmgr.exe'])
+            except Exception as err:
+                show_toast(self, tr("打开任务管理器失败"), str(err), level="warning")
+
+        refresh_btn.clicked.connect(_populate)
+        taskmgr_btn.clicked.connect(_open_taskmgr)
+        close_btn.clicked.connect(popup.close)
+        popup.destroyed.connect(lambda: setattr(self, '_resource_popup', None)
+                                if getattr(self, '_resource_popup', None) is popup else None)
+
+        _populate()
+        popup.adjustSize()
+
+        target = anchor if anchor is not None else getattr(self, 'memory_usage_label', None)
+        if target is not None and target.isVisible():
+            pos = target.mapToGlobal(target.rect().bottomLeft())
+            pos.setY(pos.y() + 4)
+        else:
+            pos = self.mapToGlobal(self.rect().topLeft())
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 4, min(pos.x(), avail.right() - popup.width() - 4))
+            y = max(avail.top() + 4, min(pos.y(), avail.bottom() - popup.height() - 4))
+            pos = type(pos)(x, y)
+        popup.move(pos)
+        self._resource_popup = popup
+        popup.show()
+        return popup
 
     def _update_git_status_display(self):
         """只显示当前活动面板、当前路径对应的 Git 缓存。"""
@@ -5421,6 +5719,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
     def init_ui(self):
         # 获取DPI缩放因子
         from PyQt5.QtWidgets import QApplication
+        _i18n.install_qt_translator()
         screen = QApplication.primaryScreen()
         dpi = screen.logicalDotsPerInch()
         self.dpi_scale = dpi / 96.0
@@ -5484,13 +5783,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tabbar = self.tab_widget.tabBar()
         tabbar.setAcceptDrops(True)
         
-        # Windows 11 资源管理器式标签：顶部圆角，活动标签与下方书签栏、地址栏同色连成一体
-        tab_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
+        # Chrome 两层材质标签：
+        # 通道正交 —— 「当前选中」以 @toolbar-surface-bg 实体纸页 + 底部微弧倒角无缝融入正下方地址栏（零边框噪音）；
+        # 「标签分组」由 CustomTabBar 用底部贯通彩色细轨 + 组首胶囊表达，绝不与选中态冲突。
+        tab_bar_height = int(34 * getattr(self, 'dpi_scale', 1.0))
         self._single_tab_bar_height = tab_bar_height
         tab_margin_top = int(4 * self.dpi_scale)
         tab_padding_h = int(10 * self.dpi_scale)
-        tab_radius = int(6 * self.dpi_scale)
-        tab_active_indicator_width = max(2, int(round(3 * self.dpi_scale)))
+        tab_radius = int(8 * self.dpi_scale)
         tab_height = tab_bar_height - tab_margin_top
 
         tab_css = f"""
@@ -5500,59 +5800,57 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 border: none;
                 border-top-left-radius: {tab_radius}px;
                 border-top-right-radius: {tab_radius}px;
-                margin: {tab_margin_top}px 1px 0px 1px;
+                margin: {tab_margin_top}px 2px 0px 2px;
                 padding: 0px {tab_padding_h}px;
                 height: {tab_height}px;
                 text-align: left;
             }}
             QTabBar::tab:first {{
-                margin-left: {int(6 * self.dpi_scale)}px;
+                margin-left: {int(8 * self.dpi_scale)}px;
             }}
             QTabBar::tab:hover:!selected {{
                 background: @toolbar-hover-bg;
                 color: @fg;
-                border-radius: {tab_radius}px;
+                border-top-left-radius: {tab_radius}px;
+                border-top-right-radius: {tab_radius}px;
             }}
             QTabBar::tab:selected {{
-                background: @tab-active-bg;
-                color: @tab-active-fg;
+                background: @toolbar-surface-bg;
+                color: @tab-selected-fg;
                 font-weight: 600;
-                height: {tab_height - tab_active_indicator_width}px;
+                height: {tab_height}px;
                 border: none;
-                border-top: {tab_active_indicator_width}px solid @tab-active-border-top;
                 border-top-left-radius: {tab_radius}px;
                 border-top-right-radius: {tab_radius}px;
                 border-bottom-left-radius: 0px;
                 border-bottom-right-radius: 0px;
             }}
             QTabBar[activePane="false"]::tab:selected {{
+                background: @tab-active-bg;
                 color: @tab-unfocused-active-fg;
                 font-weight: normal;
-                border-top-color: @tab-unfocused-border-top;
+                height: {tab_height}px;
+                border: none;
             }}
         """
         _theme.bind_style(tabbar, tab_css)
-        # 活动标签直接与下方书签栏相接，不需要 Fusion 风格在标签栏边缘画的基线
+        tabbar.setProperty('chromeSeamlessTabs', True)
         tabbar.setDrawBase(False)
-        # 设置标签文本省略模式 - 左边省略，保留右侧文件/文件夹名称
         tabbar.setElideMode(Qt.ElideLeft)
 
-        # 创建标签栏容器（只显示标签和按钮，不显示内容）
+        # 左侧标签栏容器（位于左侧工作台顶部，活动标签直连下方地址栏）
         tab_bar_container = QWidget()
         self._tab_bar_container = tab_bar_container
-        tab_bar_container.setFixedHeight(tab_bar_height)  # 固定高度，只显示标签栏
+        tab_bar_container.setFixedHeight(tab_bar_height)
         _theme.bind_style(tab_bar_container, "background-color: @tab-bar-bg;")
         tab_bar_layout = QHBoxLayout(tab_bar_container)
         tab_bar_layout.setContentsMargins(0, 0, 0, 0)
         tab_bar_layout.setSpacing(0)
-        
-        # 将 tab_widget 添加到标签栏容器（只显示标签栏部分）
-        self.tab_widget.setMaximumHeight(tab_bar_height)  # 限制最大高度
+        self.tab_widget.setMaximumHeight(tab_bar_height)
         _theme.bind_style(self.tab_widget, "QTabWidget::pane { border: none; }")
         tab_bar_layout.addWidget(self.tab_widget)
 
-        # 右侧分屏标签组（默认隐藏，F3 时显示）：与左侧标签栏并排于书签栏上方，
-        # 拥有自己的标签栏，支持双击新建、关闭、拖拽等原生标签功能。
+        # 右侧分屏标签组（默认隐藏，F3 时随右侧独立工作台一起显示，标签↔地址无缝直连）
         self.split_tab_widget = DragDropTabWidget(self)
         self.split_tab_widget.setTabsClosable(False)
         self.split_tab_widget.currentChanged.connect(self._on_split_tab_changed)
@@ -5563,9 +5861,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         split_tabbar.setExpanding(False)
         split_tabbar.setAcceptDrops(True)
         _theme.bind_style(split_tabbar, tab_css)
+        split_tabbar.setProperty('chromeSeamlessTabs', True)
         split_tabbar.setDrawBase(False)
         split_tabbar.setElideMode(Qt.ElideLeft)
-        # 右侧分屏标签栏也支持右键菜单（固定/取消固定/书签等），与左侧一致
         split_tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
         split_tabbar.customContextMenuRequested.connect(
             lambda pos: self.tab_context_menu(pos, self.split_tab_widget))
@@ -5573,36 +5871,43 @@ class MainWindow(QMainWindow, TitlebarMixin):
         _theme.bind_style(self.split_tab_widget, "QTabWidget::pane { border: none; }")
         self.split_tab_widget.setVisible(False)
         self._split_active = False
-        tab_bar_layout.addWidget(self.split_tab_widget)
+
+        right_tab_bar_container = QWidget()
+        self._right_tab_bar_container = right_tab_bar_container
+        right_tab_bar_container.setFixedHeight(tab_bar_height)
+        _theme.bind_style(right_tab_bar_container, "background-color: @tab-bar-bg;")
+        right_tab_bar_layout = QHBoxLayout(right_tab_bar_container)
+        right_tab_bar_layout.setContentsMargins(0, 0, 0, 0)
+        right_tab_bar_layout.setSpacing(0)
+        right_tab_bar_layout.addWidget(self.split_tab_widget)
+
         custom_tabbar.rowsHeightChanged.connect(self._update_tab_bar_height)
         split_tabbar.rowsHeightChanged.connect(self._update_tab_bar_height)
         self.apply_multi_row_tabs_config()
-        
-        # 将标签栏容器添加到主布局
-        main_layout.addWidget(tab_bar_container)
-        
+
         # 右键标签页支持固定/取消固定
         tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
         tabbar.customContextMenuRequested.connect(
             lambda pos: self.tab_context_menu(pos, self.tab_widget))
 
-        # 书签栏（使用自定义菜单栏）
+        # 书签栏（Chrome 抬升工具面底边，只在最底端留一条 1px 分隔线隔开文件列表）
         self.menu_bar = CustomMenuBar(self)
         menu_bar_height = int(32 * getattr(self, 'dpi_scale', 1.0))
-        self.menu_bar.setFixedHeight(menu_bar_height)  # 设置菜单栏高度
-        # 设置菜单栏的大小策略，允许它被压缩
+        self.menu_bar.setFixedHeight(menu_bar_height)
         self.menu_bar.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         _theme.bind_style(self.menu_bar, """
             QMenuBar {
-                background-color: @editor-bg;
+                background-color: @toolbar-surface-bg;
                 border: none;
                 border-bottom: 1px solid @chrome-border;
-                padding: 2px 4px;
+                padding: 2px 8px;
+                spacing: 2px;
             }
             QMenuBar::item {
-                padding: 4px 8px;
+                padding: 4px 10px;
+                margin: 0px 1px;
                 background: transparent;
-                border-radius: 4px;
+                border-radius: 6px;
                 min-width: 0px;
                 color: @fg;
             }
@@ -5614,8 +5919,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
             }
         """ + _theme.GLOBAL_CSS)
         self.populate_bookmark_bar_menu()
-        # 将菜单栏添加到主布局
-        main_layout.addWidget(self.menu_bar)
 
         self.split_controls = QWidget(self)
         self.split_controls.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -5645,43 +5948,89 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.split_controls.hide()
         main_layout.addWidget(self.split_controls)
 
-        # 主分割器，左树右标签
+        # 全局书签栏槽（分屏时显示，将全局书签与双侧独立工作台清晰分层）
+        self._global_bookmark_slot = QWidget(self)
+        self._global_bookmark_slot.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._global_bookmark_slot.setFixedHeight(menu_bar_height)
+        self._global_bookmark_layout = QVBoxLayout(self._global_bookmark_slot)
+        self._global_bookmark_layout.setContentsMargins(0, 0, 0, 0)
+        self._global_bookmark_layout.setSpacing(0)
+        self._global_bookmark_slot.hide()
+        main_layout.addWidget(self._global_bookmark_slot)
+
+        # 主分割器：单屏含 [左侧工作台]，分屏含 [左侧独立工作台, 右侧独立工作台]
         self.splitter = ResizableSplitter()
         self.splitter.setOrientation(Qt.Horizontal)
-        # 加宽分割条，便于鼠标识别与抓取（自定义手柄会显示左右调整光标与抓取条）
         self.splitter.setHandleWidth(8)
-        # content_stack 占据剩余全部空间
         self.splitter.setStretchFactor(0, 1)
 
-        # 右侧标签页内容区域（使用 StackedWidget 独立显示，不依赖 tab_widget）
         from PyQt5.QtWidgets import QStackedWidget
         self.content_stack = QStackedWidget()
         _theme.bind_style(self.content_stack, "background: @editor-bg;")
         self.content_stack.setAutoFillBackground(True)
-        # 允许右侧内容在窗口缩小时被压缩，避免阻止左侧目录树向左拖动
         self.content_stack.setMinimumWidth(0)
-        
-        self.splitter.addWidget(self.content_stack)
-        
-        self.splitter.setCollapsible(0, False)  # content_stack 不允许折叠
 
-        # 右侧分屏内容栈（默认不加入分割器，F3 时插入到索引 1）
+        # 左侧工作台：单屏 = 标签栏 ↔ 无缝地址栏 → 书签栏 → 文件列表；分屏 = 标签栏 ↔ 无缝地址栏 → 文件列表
+        self._left_pane_widget = QWidget()
+        self._left_pane_widget.setMinimumWidth(0)
+        _theme.bind_style(self._left_pane_widget, "background: @editor-bg;")
+        left_pane_layout = QVBoxLayout(self._left_pane_widget)
+        left_pane_layout.setContentsMargins(0, 0, 0, 0)
+        left_pane_layout.setSpacing(0)
+        left_pane_layout.addWidget(tab_bar_container)
+
+        self._docked_pathbar_tab = None
+        self._docked_pathbar_widget = None
+        self._single_pathbar_slot = QWidget(self._left_pane_widget)
+        self._single_pathbar_slot.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        _theme.bind_style(self._single_pathbar_slot, "background: @toolbar-surface-bg;")
+        self._single_pathbar_layout = QVBoxLayout(self._single_pathbar_slot)
+        self._single_pathbar_layout.setContentsMargins(0, 0, 0, 0)
+        self._single_pathbar_layout.setSpacing(0)
+        self._single_pathbar_slot.hide()
+        left_pane_layout.addWidget(self._single_pathbar_slot)
+
+        self._single_bookmark_slot = QWidget(self._left_pane_widget)
+        self._single_bookmark_slot.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._single_bookmark_slot.setFixedHeight(menu_bar_height)
+        _theme.bind_style(self._single_bookmark_slot, "background: @toolbar-surface-bg;")
+        self._single_bookmark_layout = QVBoxLayout(self._single_bookmark_slot)
+        self._single_bookmark_layout.setContentsMargins(0, 0, 0, 0)
+        self._single_bookmark_layout.setSpacing(0)
+        self._single_bookmark_layout.addWidget(self.menu_bar)
+        left_pane_layout.addWidget(self._single_bookmark_slot)
+        left_pane_layout.addWidget(self.content_stack, 1)
+
+        self.content_stack.currentChanged.connect(self._sync_single_pane_pathbar)
+        self.content_stack.widgetRemoved.connect(lambda _idx: self._sync_single_pane_pathbar())
+
+        self.splitter.addWidget(self._left_pane_widget)
+        self.splitter.setCollapsible(0, False)
+
+        # 右侧独立工作台（默认隐藏，分屏时插入 splitter 索引 1）：标签栏 ↔ 无缝地址栏 → 文件列表
         self.split_content_stack = QStackedWidget()
         _theme.bind_style(self.split_content_stack, "background: @editor-bg;")
         self.split_content_stack.setAutoFillBackground(True)
         self.split_content_stack.setMinimumWidth(0)
         self.split_content_stack.setVisible(False)
-        # 分割器拖动时让右侧标签栏宽度跟随右侧内容宽度对齐
-        self.splitter.splitterMoved.connect(lambda *a: self._sync_split_tabbar_width())
+
+        self._right_pane_widget = QWidget()
+        self._right_pane_widget.setMinimumWidth(0)
+        _theme.bind_style(self._right_pane_widget, "background: @editor-bg;")
+        right_pane_layout = QVBoxLayout(self._right_pane_widget)
+        right_pane_layout.setContentsMargins(0, 0, 0, 0)
+        right_pane_layout.setSpacing(0)
+        right_pane_layout.addWidget(right_tab_bar_container)
+        right_pane_layout.addWidget(self.split_content_stack, 1)
+        self._right_pane_widget.setVisible(False)
 
         # 右侧 AI 聊天面板（延迟加载，点击 🤖 按钮后才创建）
         self.chat_panel = None  # 延迟创建
-        # 先设置 splitter 只有 content_stack
         right_width = int(1200 * self.dpi_scale)
         self.splitter.setSizes([right_width, 0])
     
-        # 将分割器添加到主容器
-        main_layout.addWidget(self.splitter)
+        # 将分割器添加到主容器（stretch=1 确保内容区独占剩余垂直空间）
+        main_layout.addWidget(self.splitter, 1)
         
         # 将内容布局添加到主容器
         container_layout.addLayout(main_layout)
@@ -5715,6 +6064,13 @@ class MainWindow(QMainWindow, TitlebarMixin):
         titlebar = getattr(self, '_native_titlebar', None)
         if titlebar is not None:
             titlebar.update_caption_width()
+        if _active_toasts:
+            _position_toasts()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if _active_toasts:
+            _position_toasts()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -6601,10 +6957,68 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.bookmark_actions = {}
         self.bookmark_menus = {}  # 存储QMenu到节点的映射
         action_group_colors = {}
-        
-        def add_menu_items(parent_menu, node):
+
+        def _clean_bm_label(raw_name, leaf_only=False):
+            text = str(raw_name or '').strip()
+            for prefix in ('🖥️', '🖥', '🗔', '🗑️', '🗑', '⬇️', '⬇', '📁', '📑', '⭐', '📌'):
+                if text.startswith(prefix):
+                    text = text[len(prefix):].lstrip()
+            if leaf_only and text and ('\\' in text or '/' in text):
+                from pathlib import PureWindowsPath
+                parts = PureWindowsPath(text).parts
+                if parts:
+                    text = str(parts[-1])
+            return text or str(raw_name or '').strip()
+
+        def _builtin_icon_name(node):
+            url = str(node.get('url', '') or '').strip().lower()
+            if url == 'shell:mycomputerfolder':
+                return 'bm-computer'
+            if url == 'shell:desktop':
+                return 'menu-workspace'
+            if url == 'shell:recyclebinfolder':
+                return 'menu-permanent-delete'
+            if 'downloads' in url or str(node.get('builtin_id', '')).lower() == 'downloads':
+                return 'menu-check-updates'
+            return 'user-bookmarks'
+
+        def _create_url_action(parent_widget, node, is_top_level=False):
+            is_group_separator = self._is_group_separator_node(node)
+            name = _clean_bm_label(node.get('name', ''), leaf_only=(not is_group_separator))
+            if is_builtin_bookmark(node):
+                action = parent_widget.addAction(name)
+                if not is_top_level:
+                    _set_action_icon(action, _builtin_icon_name(node))
+            elif is_group_separator:
+                collapsed = bool(node.get('group_collapsed', False))
+                member_count = int(group_member_map.get(node.get('id'), 0))
+                open_count = int(open_count_map.get(str(node.get('group_color', '')).strip().lower(), 0))
+                badge = tr("成员 {} | 开页 {}").format(member_count, open_count)
+                label = f"▸ {name} · {member_count}" if collapsed else name
+                action = parent_widget.addAction(label)
+                if not is_top_level:
+                    _set_action_icon(action, 'view-group')
+                action.setToolTip(f"{name} ({badge})")
+            else:
+                action = parent_widget.addAction(name)
+                if not is_top_level:
+                    _set_action_icon(action, 'user-bookmarks')
+                url = str(node.get('url', '') or '').strip()
+                if url:
+                    action.setToolTip(url)
+            action.triggered.connect(lambda checked, n=node: self.open_bookmark_node(n))
+            self.bookmark_actions[action] = node
+            return action
+
+        def add_menu_items(parent_menu, node, is_top_level=False):
             if node.get('type') == 'folder':
-                menu = parent_menu.addMenu(f"📁 {node.get('name', '')}")
+                folder_name = _clean_bm_label(node.get('name', ''))
+                # 顶层书签栏遵循极简排版（Qt QMenuBar 设置图标会隐藏文字），子菜单显示精致矢量图标
+                menu_title = f"{folder_name} ▾" if is_top_level else folder_name
+                menu = parent_menu.addMenu(menu_title)
+                if not is_top_level:
+                    _set_action_icon(menu.menuAction(), 'bm-folder')
+                _theme.apply_menu_style(menu)
                 # 存储QMenu和节点的映射
                 self.bookmark_menus[menu] = node
                 # 也为QMenu的menuAction存储映射（用于事件过滤）
@@ -6612,50 +7026,23 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 # 为子菜单安装事件过滤器
                 menu.installEventFilter(self)
                 for child in node.get('children', []):
-                    add_menu_items(menu, child)
+                    add_menu_items(menu, child, is_top_level=False)
             elif node.get('type') == 'url':
-                name = node.get('name', '')
-                is_group_separator = self._is_group_separator_node(node)
-                if is_builtin_bookmark(node):
-                    action = parent_menu.addAction(name)
-                elif is_group_separator:
-                    prefix = "◨" if bool(node.get('group_collapsed', False)) else "◧"
-                    member_count = int(group_member_map.get(node.get('id'), 0))
-                    open_count = int(open_count_map.get(str(node.get('group_color', '')).strip().lower(), 0))
-                    badge = tr("成员 {} | 开页 {}").format(member_count, open_count)
-                    action = parent_menu.addAction(f"{prefix} {name} [{badge}]")
-                else:
-                    action = parent_menu.addAction(f"📑 {name}")
-                action.triggered.connect(lambda checked, n=node: self.open_bookmark_node(n))
-                # 存储action和节点的映射
-                self.bookmark_actions[action] = node
-        # 直接在菜单栏顶层添加
+                _create_url_action(parent_menu, node, is_top_level=is_top_level)
+
+        # 直接在菜单栏顶层添加（Safari 式纯净文字书签栏，告别杂乱 Emoji 与重复图标）
         menubar = self.menu_bar
         # 先添加所有书签和文件夹
         for child in bookmark_bar['children']:
             if child.get('id') in hidden_top_level_ids:
                 continue
             if child.get('type') == 'folder':
-                add_menu_items(menubar, child)
+                add_menu_items(menubar, child, is_top_level=True)
                 effective_color = self._bookmark_effective_colors.get(child.get('id'))
                 if effective_color and menubar.actions():
                     action_group_colors[menubar.actions()[-1]] = effective_color
             elif child.get('type') == 'url':
-                name = child.get('name', '')
-                is_group_separator = self._is_group_separator_node(child)
-                if is_builtin_bookmark(child):
-                    action = menubar.addAction(name)
-                elif is_group_separator:
-                    prefix = "◨" if bool(child.get('group_collapsed', False)) else "◧"
-                    member_count = int(group_member_map.get(child.get('id'), 0))
-                    open_count = int(open_count_map.get(str(child.get('group_color', '')).strip().lower(), 0))
-                    badge = tr("成员 {} | 开页 {}").format(member_count, open_count)
-                    action = menubar.addAction(f"{prefix} {name} [{badge}]")
-                else:
-                    action = menubar.addAction(f"📑 {name}")
-                action.triggered.connect(lambda checked, n=child: self.open_bookmark_node(n))
-                # 存储action和节点的映射
-                self.bookmark_actions[action] = child
+                action = _create_url_action(menubar, child, is_top_level=True)
                 effective_color = self._bookmark_effective_colors.get(child.get('id'))
                 if effective_color:
                     action_group_colors[action] = effective_color

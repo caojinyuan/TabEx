@@ -54,9 +54,11 @@ def main():
     # 禁用 Qt 的警告输出（在创建 QApplication 之前设置）
     os.environ['QT_LOGGING_RULES'] = '*.debug=false;qt.qpa.*=false'
     
-    # 启用高DPI支持（在创建QApplication之前）
+    # 启用高DPI支持并全局关闭对话框标题栏问号按钮（在创建QApplication之前）
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    if hasattr(Qt, 'AA_DisableWindowContextHelpButton'):
+        QApplication.setAttribute(Qt.AA_DisableWindowContextHelpButton, True)
 
     from PyQt5.QtCore import qInstallMessageHandler
     qInstallMessageHandler(qt_message_handler)
@@ -64,6 +66,8 @@ def main():
     # 启动新实例
     app = QApplication(sys.argv)
     app.setApplicationName("TabEx")
+    from .i18n import install_qt_translator
+    install_qt_translator(app)
     
     # 获取屏幕DPI和缩放因子
     screen = app.primaryScreen()

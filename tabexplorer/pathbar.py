@@ -30,16 +30,16 @@ class SimplePathBar(QWidget):
     pathChanged = pyqtSignal(str)
     activated = pyqtSignal()
 
-    _S_BAR  = ("SimplePathBar { background: @editor-bg; border: none; }")
-    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1.5px solid @focus-border; border-radius: 6px;"
-               " color: @input-fg; padding: 0px 8px; selection-background-color: @selection-bg;"
+    _S_BAR  = ("SimplePathBar { background: @toolbar-surface-bg; border: none; }")
+    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1.5px solid @focus-border; border-radius: 13px;"
+               " color: @input-fg; padding: 0px 12px; selection-background-color: @selection-bg;"
                " selection-color: @selection-fg; }")
 
     # 绘制配色取主题令牌（普通段淡色，当前段与悬停段高亮）
     _CHEVRON   = '\u203a'    # ›
     _PAD       = 7           # 段内文字左右内边距
     _SEP_W     = 16          # 分隔符宽度
-    _MARGIN_X  = 8           # Windows 11 式圆角地址框与控件边缘的距离
+    _MARGIN_X  = 10          # Chrome Omnibox 胶囊与边缘的呼吸间距
     _MARGIN_Y  = 4
     _ACTION_W  = 24          # 右侧快捷操作按钮宽度
 
@@ -64,14 +64,14 @@ class SimplePathBar(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         _theme.bind_style(self, self._S_BAR)
 
-        # 测算、绘制和编辑共用放大后的界面字体。
+        # 测算、绘制和编辑共用适当放大的界面字体（兼顾可读性与整体比例）。
         self._font = QApplication.font()
         if self._font.pointSizeF() > 0:
-            self._font.setPointSizeF(self._font.pointSizeF() + 2)
+            self._font.setPointSizeF(self._font.pointSizeF() + 1.0)
         else:
-            self._font.setPixelSize(max(1, round(self._font.pixelSize() * 1.2)))
+            self._font.setPixelSize(max(1, round(self._font.pixelSize() * 1.1)))
         self.setFont(self._font)
-        self.setFixedHeight(max(36, self.fontMetrics().height() + 2 * self._MARGIN_Y + 4))
+        self.setFixedHeight(max(34, self.fontMetrics().height() + 2 * self._MARGIN_Y + 4))
         # 编辑框：常驻子控件，编辑模式下覆盖显示，不参与常态绘制
         self._edit = QLineEdit(self)
         _theme.bind_style(self._edit, self._S_EDIT)
@@ -213,28 +213,32 @@ class SimplePathBar(QWidget):
         from PyQt5.QtGui import QPainter, QFont, QPen
         from PyQt5.QtCore import QPointF, QRectF
         painter = QPainter(self)
-        painter.fillRect(self.rect(), _theme.qcolor('editor-bg'))
+        bg_token = 'toolbar-surface-bg' if (not self._split_indicator or self._pane_active) else 'tab-active-bg'
+        painter.fillRect(self.rect(), _theme.qcolor(bg_token))
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
         box = self._box_rect()
         if self._split_indicator:
-            token = 'focus-border' if self._pane_active else 'pane-inactive-border'
-            painter.fillRect(0, self.height() - 2, self.width(), 2, _theme.qcolor(token))
+            if self._pane_active:
+                painter.fillRect(0, self.height() - 2, self.width(), 2, _theme.qcolor('focus-border'))
+            else:
+                painter.fillRect(0, self.height() - 1, self.width(), 1, _theme.qcolor('pane-inactive-border'))
         box_border = ('focus-border' if (self._split_indicator and self._pane_active)
-                      else 'input-border')
+                      else 'pathbar-border')
+        pill_r = min(14.0, max(6.0, box.height() / 2.0))
         painter.setPen(QPen(_theme.qcolor(box_border), 1.5 if (self._split_indicator and self._pane_active) else 1.0))
-        painter.setBrush(_theme.qcolor('input-bg'))
-        painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+        painter.setBrush(_theme.qcolor('pathbar-bg'))
+        painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), pill_r, pill_r)
         painter.setFont(self._font)
         fm = painter.fontMetrics()
         y = int(box.top() + (box.height() + fm.ascent() - fm.descent()) / 2)
 
         # 右侧内置快捷按钮（返回上级 + 复制路径）
         action_regions = []
-        right_limit = box.right() - 4
+        right_limit = box.right() - 8
         if self._current_path and box.width() >= 180:
             aw = self._ACTION_W
-            ax = box.right() - 3 - aw
+            ax = box.right() - 6 - aw
             action_regions.append({'kind': 'copy', 'x0': ax, 'x1': ax + aw,
                                    'tooltip': tr("复制路径")})
             right_limit = ax - 2
@@ -260,7 +264,7 @@ class SimplePathBar(QWidget):
         pad = self._PAD
         sep_w = self._SEP_W
         chevron = self._CHEVRON
-        x = box.left() + 4
+        x = box.left() + 8
 
         def hover_bg(x0, x1):
             painter.save()

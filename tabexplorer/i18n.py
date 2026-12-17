@@ -6,11 +6,79 @@ from .paths import get_app_config_path
 
 
 _app_language = "zh"  # default; overridden from config.json at startup
+_qt_translator = None
+
+_QT_BUILTIN_ZH = {
+    'OK': '确定',
+    '&OK': '确定',
+    'Cancel': '取消',
+    '&Cancel': '取消',
+    'Yes': '是',
+    '&Yes': '是',
+    'No': '否',
+    '&No': '否',
+    'Close': '关闭',
+    '&Close': '关闭',
+    'Apply': '应用',
+    '&Apply': '应用',
+    'Reset': '重置',
+    '&Reset': '重置',
+    'Save': '保存',
+    '&Save': '保存',
+    'Discard': '放弃',
+    '&Discard': '放弃',
+    'Restore Defaults': '恢复默认',
+    'Retry': '重试',
+    '&Retry': '重试',
+    'Ignore': '忽略',
+    '&Ignore': '忽略',
+    'Abort': '中止',
+    '&Abort': '中止',
+    'Help': '帮助',
+    '&Help': '帮助',
+    'Enter a value:': '请输入：',
+    '&Undo': '撤销',
+    '&Redo': '重做',
+    'Cu&t': '剪切',
+    '&Copy': '复制',
+    '&Paste': '粘贴',
+    'Delete': '删除',
+    'Select All': '全选',
+}
+
+
+def install_qt_translator(qt_app=None):
+    """安装 Qt 内置控件翻译器并全局隐藏对话框标题栏问号按钮，确保标准按钮随界面语言切换。"""
+    global _qt_translator
+    try:
+        from PyQt5.QtCore import Qt, QTranslator
+        from PyQt5.QtWidgets import QApplication
+    except Exception:
+        return None
+    if hasattr(Qt, 'AA_DisableWindowContextHelpButton'):
+        QApplication.setAttribute(Qt.AA_DisableWindowContextHelpButton, True)
+    app_inst = qt_app or QApplication.instance()
+    if app_inst is None:
+        return None
+    if _qt_translator is None:
+        class _QtBuiltinTranslator(QTranslator):
+            def isEmpty(self):
+                return False
+
+            def translate(self, context, source_text, disambiguation=None, n=-1):
+                if _app_language != 'en':
+                    return _QT_BUILTIN_ZH.get(source_text)
+                return None
+
+        _qt_translator = _QtBuiltinTranslator(app_inst)
+        app_inst.installTranslator(_qt_translator)
+    return _qt_translator
 
 
 def _set_app_language(lang):
     global _app_language
     _app_language = lang if lang in ("zh", "en") else "zh"
+    install_qt_translator()
 
 
 def tr(zh_text):
@@ -1651,6 +1719,24 @@ _LANG_EN = {
     "新建文件失败": "Failed to Create File",
     "正在加载...": "Loading...",
     "已创建文件": "File Created",
+    # ── Memory & system resource popup ───────────────────────────────────
+    "点击查看详细内存占用": "Click to view detailed memory usage",
+    "内存与系统资源详情": "Memory & System Resource Details",
+    "物理内存: {} / {} ({}%) · 可用 {} | 提交: {} / {} ({}%) | CPU {}": "Physical RAM: {} / {} ({}%) · Free {} | Commit: {} / {} ({}%) | CPU {}",
+    "无法读取系统内存详情": "Unable to read system memory details",
+    "TabEx 本进程: 工作集 {} · 私有提交 {} · 标签 {} (休眠 {}) · 句柄 {} · GDI/USER {}/{}": "TabEx Process: Working Set {} · Private Commit {} · Tabs {} (Hibernated {}) · Handles {} · GDI/USER {}/{}",
+    "内存占用较高进程 (Top 8)": "Top Memory Processes (Top 8)",
+    "进程": "Process",
+    "数量": "Count",
+    "工作集": "Working Set",
+    "私有提交": "Private Commit",
+    "暂无可读取的进程信息": "No readable process information",
+    "打开任务管理器": "Open Task Manager",
+    "打开任务管理器失败": "Failed to Open Task Manager",
+    # ── Settings sections ────────────────────────────────────────────────
+    "外观与语言": "Appearance & Language",
+    "版本与更新": "Version & Updates",
+    "按住拖动窗口（双击最大化/还原）": "Drag to move window (double-click to maximize/restore)",
 }
 
 

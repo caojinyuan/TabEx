@@ -3,10 +3,13 @@
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QMenu
 
+from . import theme as _theme
+
 
 def exec_menu(menu, pos, action=None):
     """同步弹出临时菜单并在返回后释放；每个残留菜单约占 2 个 GDI + 2 个 USER 对象。"""
     try:
+        _theme.apply_menu_style(menu)
         return menu.exec_(pos, action) if action is not None else menu.exec_(pos)
     finally:
         menu.deleteLater()

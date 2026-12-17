@@ -44,6 +44,7 @@ _TOOL_ICON_FILES = {
     'menu-screenshot': 'scissors', 'menu-screenshot-history': 'images',
     'menu-permanent-delete': 'trash-2', 'menu-diagnostics': 'bug',
     'menu-check-updates': 'download', 'menu-about': 'info',
+    'bm-folder': 'folder', 'bm-computer': 'monitor',
 }
 _TOOL_ASSET_CACHE = {}
 _TOOL_NATIVE_CACHE = {}
@@ -78,6 +79,8 @@ def _tool_asset_icon(name, tone=None):
     path = os.path.join(root, 'icons', name + '.svg')
     if tone == 'tab-active':
         color = _theme.color('tab-active-icon-fg') or _theme.icon_color()
+    elif tone == 'button-fg':
+        color = _theme.color('button-fg') or '#ffffff'
     elif tone == 'danger':
         color = '#f87171' if _theme.is_dark() else '#dc2626'
     else:
@@ -183,6 +186,10 @@ def _set_tool_icon(button, theme_name, fallback, size=18, tone=None):
 
 
 def _refresh_themed_icon(widget):
+    from PyQt5.QtWidgets import QMenuBar
+    if isinstance(widget, QMenuBar):
+        _refresh_menu_action_icons(widget)
+        return
     spec = widget.property('tabexIconSpec')
     if not spec:
         return
@@ -231,19 +238,82 @@ def _refresh_menu_action_icons(menu):
 _theme.add_widget_hook(_refresh_themed_icon)
 
 
+def _resolve_toast_anchor(parent):
+    """始终优先定位到应用主窗口（QMainWindow），确保所有子页面/弹窗的消息提示都统一在主界面右下角显示。"""
+    from PyQt5 import sip
+    from PyQt5.QtWidgets import QMainWindow
+
+    seen = set()
+    cur = parent
+    while isinstance(cur, QWidget) and id(cur) not in seen:
+        seen.add(id(cur))
+        if sip.isdeleted(cur):
+            break
+        if isinstance(cur, QMainWindow):
+            return cur
+        mw_attr = getattr(cur, 'main_window', None)
+        if isinstance(mw_attr, QMainWindow) and not sip.isdeleted(mw_attr):
+            return mw_attr
+        win = cur.window()
+        if isinstance(win, QMainWindow) and not sip.isdeleted(win):
+            return win
+        if isinstance(win, QWidget) and win is not cur and not sip.isdeleted(win):
+            mw_win = getattr(win, 'main_window', None)
+            if isinstance(mw_win, QMainWindow) and not sip.isdeleted(mw_win):
+                return mw_win
+            parent_of_win = win.parentWidget()
+            if parent_of_win is not None:
+                cur = parent_of_win
+                continue
+        cur = cur.parentWidget()
+
+    app_inst = QApplication.instance()
+    if app_inst is not None:
+        for top in app_inst.topLevelWidgets():
+            if isinstance(top, QMainWindow) and not sip.isdeleted(top) and top.isVisible():
+                return top
+
+    if isinstance(parent, QWidget) and not sip.isdeleted(parent):
+        return parent.window()
+    return None
+
+
+def _toast_anchor_bounds(anchor):
+    from PyQt5 import sip
+    screen = None
+    if anchor is not None and not sip.isdeleted(anchor):
+        win = anchor.window()
+        if win is not None and not sip.isdeleted(win) and not win.isMinimized():
+            bounds = win.geometry()
+            if bounds.isValid() and bounds.width() > 0 and bounds.height() > 0:
+                screen = QApplication.screenAt(bounds.center()) or QApplication.primaryScreen()
+                if screen is not None:
+                    avail = screen.availableGeometry()
+                    clipped = bounds.intersected(avail)
+                    if clipped.isValid() and clipped.width() >= 220 and clipped.height() >= 80:
+                        return clipped
+                return bounds
+    screen = QApplication.primaryScreen()
+    return screen.availableGeometry() if screen is not None else QApplication.desktop().availableGeometry()
+
+
 def _position_toasts():
     from PyQt5 import sip
     offsets = {}
+    margin = 16
     for toast in list(_active_toasts):
         if sip.isdeleted(toast):
             _active_toasts.remove(toast)
             continue
-        anchor = toast.parentWidget()
-        bounds = anchor.window().geometry() if anchor else QApplication.primaryScreen().availableGeometry()
-        offset = offsets.get(anchor, 0)
-        toast.move(bounds.right() - toast.width() - 20,
-                   bounds.bottom() - toast.height() - 20 - offset)
-        offsets[anchor] = offset + toast.height() + 10
+        anchor = getattr(toast, '_anchor', None) or toast.parentWidget()
+        if anchor is not None and sip.isdeleted(anchor):
+            anchor = None
+        bounds = _toast_anchor_bounds(anchor)
+        key = id(anchor) if anchor is not None else 0
+        offset = offsets.get(key, 0)
+        toast.move(bounds.right() - toast.width() - margin,
+                   bounds.bottom() - toast.height() - margin - offset)
+        offsets[key] = offset + toast.height() + 8
 
 
 class ToastMessage(QWidget):
@@ -251,6 +321,7 @@ class ToastMessage(QWidget):
 
     def __init__(self, parent, title, message, level="info", duration=5000, action_text='', action=None):
         super().__init__(parent)
+        self._anchor = parent
         self.duration = duration
         self.level = level
         self.remaining_seconds = duration // 1000  # 剩余秒数
@@ -375,17 +446,10 @@ class ToastMessage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        anchor = self.parent() if isinstance(self.parent(), QWidget) else None
-        
-        # 使用软件窗口的几何信息，而不是屏幕的几何信息
-        if anchor and anchor.window():
-            window_geo = anchor.window().geometry()
-        else:
-            # 如果没有父窗口，使用屏幕几何作为后备
-            window_geo = QApplication.primaryScreen().availableGeometry()
-        
-        margin = 20
-        self.setFixedWidth(min(420, max(220, window_geo.width() - margin * 2)))
+        anchor = getattr(self, '_anchor', None) or (self.parent() if isinstance(self.parent(), QWidget) else None)
+        window_geo = _toast_anchor_bounds(anchor)
+        margin = 16
+        self.setFixedWidth(min(340, max(220, window_geo.width() - margin * 2)))
         self.adjustSize()
         _position_toasts()
 
@@ -414,8 +478,8 @@ class ToastMessage(QWidget):
 
 
 def show_toast(parent, title, message, level="info", duration=5000, action_text='', action=None):
-    """在右下角显示非阻塞提示"""
-    anchor = parent.window() if isinstance(parent, QWidget) else None
+    """统一在主界面右下角显示非阻塞提示，避免遮挡子窗口与操作区。"""
+    anchor = _resolve_toast_anchor(parent)
     while len(_active_toasts) >= MAX_ACTIVE_TOASTS:
         old_toast = _active_toasts.pop(0)
         try:

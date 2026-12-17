@@ -94,68 +94,94 @@ class SettingsDialog(QDialog):
         # 设置为不可调边框的对话框
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         # 宽度固定，高度按内容自动计算
-        self.setFixedWidth(740)
+        self.setFixedWidth(760)
         _theme.bind_style(self, _theme.DIALOG_CSS)
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setContentsMargins(16, 14, 16, 14)
         main_layout.setSpacing(12)
 
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
-        from PyQt5.QtWidgets import QFrame, QScrollArea, QTabWidget, QWidget
+        from PyQt5.QtWidgets import QFrame, QGridLayout, QScrollArea, QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
         self._component_workers = {}
 
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
-        general_layout.setContentsMargins(10, 10, 10, 10)
-        general_layout.setSpacing(8)
+        general_layout.setContentsMargins(14, 12, 14, 12)
+        general_layout.setSpacing(10)
         general_scroll = QScrollArea()
         general_scroll.setFrameShape(QFrame.NoFrame)
         general_scroll.setWidgetResizable(True)
+        general_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         general_scroll.setWidget(general_page)
 
         input_page = QWidget()
         input_layout = QVBoxLayout(input_page)
-        input_layout.setContentsMargins(10, 10, 10, 10)
-        input_layout.setSpacing(8)
+        input_layout.setContentsMargins(14, 12, 14, 12)
+        input_layout.setSpacing(10)
 
         tools_page = QWidget()
         tools_page_layout = QVBoxLayout(tools_page)
-        tools_page_layout.setContentsMargins(10, 10, 10, 10)
-        tools_page_layout.setSpacing(8)
+        tools_page_layout.setContentsMargins(14, 12, 14, 12)
+        tools_page_layout.setSpacing(10)
 
         ai_page = QWidget()
         ai_page_layout = QVBoxLayout(ai_page)
-        ai_page_layout.setContentsMargins(10, 10, 10, 10)
-        ai_page_layout.setSpacing(8)
+        ai_page_layout.setContentsMargins(14, 12, 14, 12)
+        ai_page_layout.setSpacing(10)
         self.ai_page = ai_page
 
         mcp_page = QWidget()
         mcp_page_layout = QVBoxLayout(mcp_page)
-        mcp_page_layout.setContentsMargins(10, 10, 10, 10)
-        mcp_page_layout.setSpacing(8)
+        mcp_page_layout.setContentsMargins(14, 12, 14, 12)
+        mcp_page_layout.setSpacing(10)
         self.mcp_page = mcp_page
 
         advanced_page = QWidget()
         advanced_layout = QVBoxLayout(advanced_page)
-        advanced_layout.setContentsMargins(10, 10, 10, 10)
-        advanced_layout.setSpacing(8)
+        advanced_layout.setContentsMargins(14, 12, 14, 12)
+        advanced_layout.setSpacing(10)
 
-        # 紧凑化所有GroupBox和控件的布局
+        # 卡片内统一紧凑留白；控件样式交给 DIALOG_CSS 统一托管
         def compact_groupbox(groupbox):
             lay = groupbox.layout()
             if lay:
-                lay.setContentsMargins(10, 10, 10, 10)
-                lay.setSpacing(6)
+                lay.setContentsMargins(14, 12, 14, 12)
+                lay.setSpacing(8)
 
-        # 控件统一留白，外观交给主题样式表
         def compact_widget(_widget):
             pass
 
-        # 路径栏分隔符设置组
-        pathbar_group = QGroupBox(tr("路径栏分隔符设置"))
-        pathbar_layout = QHBoxLayout()
-        pathbar_layout.addWidget(QLabel(tr("路径栏拷贝分隔符:")))
+        # 外观与语言设置组
+        appearance_group = QGroupBox(tr("外观与语言"))
+        appearance_grid = QGridLayout()
+        appearance_grid.setHorizontalSpacing(12)
+        appearance_grid.setVerticalSpacing(8)
+
+        appearance_grid.addWidget(QLabel(tr("语言 / Language:")), 0, 0)
+        self.lang_combo = QComboBox(self)
+        self.lang_combo.addItem("中文", "zh")
+        self.lang_combo.addItem("English", "en")
+        current_lang = config.get("language", "zh")
+        self.lang_combo.setCurrentIndex(0 if current_lang == "zh" else 1)
+        self.lang_combo.setMinimumWidth(140)
+        appearance_grid.addWidget(self.lang_combo, 0, 1)
+
+        appearance_grid.addWidget(QLabel(tr("主题:")), 0, 2)
+        self.theme_combo = QComboBox(self)
+        previous_group = None
+        for theme_id, label, group in _theme.theme_choices():
+            if previous_group is not None and group != previous_group:
+                self.theme_combo.insertSeparator(self.theme_combo.count())
+            self.theme_combo.addItem(label, theme_id)
+            previous_group = group
+        self.theme_combo.setCurrentIndex(
+            max(0, self.theme_combo.findData(_theme.normalize_mode(config.get("theme", "system")))))
+        self.theme_combo.setToolTip(tr("跟随系统：随 Windows “应用模式”的浅色/深色设置自动切换"))
+        self.theme_combo.setMinimumWidth(170)
+        appearance_grid.addWidget(self.theme_combo, 0, 3)
+
+        appearance_grid.addWidget(QLabel(tr("路径栏拷贝分隔符:")), 1, 0)
         self.path_separator_combo = QComboBox(self)
         self.path_separator_combo.addItem("/", "/")
         self.path_separator_combo.addItem("\\", "\\")
@@ -163,61 +189,68 @@ class SettingsDialog(QDialog):
         idx = 0 if sep == "/" else 1
         self.path_separator_combo.setCurrentIndex(idx)
         self.path_separator_combo.setToolTip(tr("设置从路径栏拷贝时使用的分隔符"))
-        pathbar_layout.addWidget(self.path_separator_combo)
-        pathbar_layout.addStretch(1)
-        pathbar_group.setLayout(pathbar_layout)
-        compact_groupbox(pathbar_group)
-        for i in range(pathbar_layout.count()):
-            w = pathbar_layout.itemAt(i).widget()
-            if w: compact_widget(w)
-        general_layout.addWidget(pathbar_group)
+        self.path_separator_combo.setMinimumWidth(140)
+        appearance_grid.addWidget(self.path_separator_combo, 1, 1)
+        appearance_grid.setColumnStretch(4, 1)
+        appearance_group.setLayout(appearance_grid)
+        compact_groupbox(appearance_group)
+        general_layout.addWidget(appearance_group)
 
-        # Explorer监听设置组
+        # Explorer监听与系统设置组
         monitor_group = QGroupBox(tr("Explorer监听设置"))
         monitor_layout = QVBoxLayout()
+        self.auto_startup_cb = QCheckBox(tr("开机自动启动 TabEx"), self)
+        self.auto_startup_cb.setChecked(self._is_auto_startup_enabled())
+        self.auto_startup_cb.setToolTip(tr("在 Windows 启动时自动运行 TabEx.exe"))
+        monitor_layout.addWidget(self.auto_startup_cb)
+        stale_target = self._startup_target_mismatch()
+        if stale_target:
+            startup_hint = QLabel(tr("开机启动目前指向 {}，保持勾选并点击“确定”将改为当前程序。").format(stale_target))
+            startup_hint.setWordWrap(True)
+            _theme.bind_style(
+                startup_hint,
+                "QLabel { color: @fg; background: @editor-bg; border: 1px solid @chrome-border;"
+                " border-left: 3px solid #D97706; border-radius: 5px; padding: 6px 8px; }"
+            )
+            monitor_layout.addWidget(startup_hint)
         self.monitor_cb = QCheckBox(tr("监听新Explorer窗口"), self)
         self.monitor_cb.setChecked(config.get("enable_explorer_monitor", True))
-        self.monitor_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         monitor_layout.addWidget(self.monitor_cb)
         # 顶部 CPU/内存占用显示
         self.resource_usage_cb = QCheckBox(tr("顶部显示 CPU/内存占用"), self)
         self.resource_usage_cb.setChecked(config.get("show_resource_usage_in_statusbar", False))
-        self.resource_usage_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.resource_usage_cb.setToolTip(tr("在界面左上角显示整机 CPU 与内存占用，每2秒刷新"))
         monitor_layout.addWidget(self.resource_usage_cb)
-        # 监听间隔设置
-        interval_layout = QHBoxLayout()
-        interval_layout.addWidget(QLabel(tr("监听间隔（秒）:")))
+        # 数值参数对齐网格
+        monitor_grid = QGridLayout()
+        monitor_grid.setHorizontalSpacing(10)
+        monitor_grid.setVerticalSpacing(8)
+        monitor_grid.addWidget(QLabel(tr("监听间隔（秒）:")), 0, 0)
         from PyQt5.QtWidgets import QDoubleSpinBox
         self.interval_spinbox = QDoubleSpinBox()
         self.interval_spinbox.setRange(0.5, 10.0)
         self.interval_spinbox.setSingleStep(0.5)
+        self.interval_spinbox.setMinimumWidth(92)
         self.interval_spinbox.setValue(config.get("explorer_monitor_interval", 2.0))
         self.interval_spinbox.setToolTip(tr("系统窗口事件不可用时的轮询间隔；事件可用时新窗口即时嵌入，并至少每 10 秒兜底扫描一次"))
-        interval_layout.addWidget(self.interval_spinbox)
-        interval_layout.addWidget(QLabel(tr("（推荐: 2.0秒）")))
-        interval_layout.addStretch(1)
-        monitor_layout.addLayout(interval_layout)
-        hibernate_layout = QHBoxLayout()
-        hibernate_layout.addWidget(QLabel(tr("后台标签休眠（分钟，0=关闭）:")))
+        monitor_grid.addWidget(self.interval_spinbox, 0, 1)
+        hint_lbl = QLabel(tr("（推荐: 2.0秒）"))
+        _theme.bind_style(hint_lbl, "QLabel { color: @fg-muted; }")
+        monitor_grid.addWidget(hint_lbl, 0, 2)
+
+        monitor_grid.addWidget(QLabel(tr("截图历史保存天数:")), 1, 0)
         from PyQt5.QtWidgets import QSpinBox
-        self.tab_hibernate_spin = QSpinBox()
-        self.tab_hibernate_spin.setRange(0, 1440)
-        self.tab_hibernate_spin.setValue(int(config.get("tab_hibernate_minutes", 30) or 0))
-        self.tab_hibernate_spin.setToolTip(tr("后台标签超过该时间未访问时释放文件视图，切回时重新加载（滚动位置和选中项不保留）"))
-        hibernate_layout.addWidget(self.tab_hibernate_spin)
-        hibernate_layout.addStretch(1)
-        monitor_layout.addLayout(hibernate_layout)
+        self.screenshot_retention_spin = QSpinBox(self)
+        self.screenshot_retention_spin.setRange(0, 36500)
+        self.screenshot_retention_spin.setMinimumWidth(92)
+        self.screenshot_retention_spin.setSpecialValueText(tr("不自动删除"))
+        self.screenshot_retention_spin.setValue(config.get("screenshot_history_retention_days", 3))
+        self.screenshot_retention_spin.setToolTip(tr("按文件修改时间清理过期截图；0 表示不自动删除。清理后无法撤销。"))
+        monitor_grid.addWidget(self.screenshot_retention_spin, 1, 1)
+        monitor_grid.setColumnStretch(3, 1)
+        monitor_layout.addLayout(monitor_grid)
         monitor_group.setLayout(monitor_layout)
         compact_groupbox(monitor_group)
-        for i in range(monitor_layout.count()):
-            item = monitor_layout.itemAt(i)
-            if item.layout():
-                for j in range(item.layout().count()):
-                    w = item.layout().itemAt(j).widget()
-                    if w: compact_widget(w)
-            elif item.widget():
-                compact_widget(item.widget())
         general_layout.addWidget(monitor_group)
 
         # 调试设置组
@@ -225,21 +258,21 @@ class SettingsDialog(QDialog):
         debug_layout = QVBoxLayout()
         self.debug_mode_cb = QCheckBox(tr("启用调试记录（日志与诊断）"), self)
         self.debug_mode_cb.setChecked(config.get("debug_mode", False))
-        self.debug_mode_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.debug_mode_cb.setToolTip(
             tr("默认关闭。启用后会输出调试日志、记录诊断事件并定期采集快照，可能增加资源占用。"))
         debug_layout.addWidget(self.debug_mode_cb)
         self.explorer_monitor_debug_cb = QCheckBox(tr("启用 Explorer Monitor 调试记录"), self)
         self.explorer_monitor_debug_cb.setChecked(config.get("explorer_monitor_debug", False))
-        self.explorer_monitor_debug_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.explorer_monitor_debug_cb.setToolTip(tr("单独控制 Explorer Monitor 的日志输出（需要先启用调试记录）"))
         debug_layout.addWidget(self.explorer_monitor_debug_cb)
 
         file_op_workers_layout = QHBoxLayout()
+        file_op_workers_layout.setSpacing(10)
         file_op_workers_layout.addWidget(QLabel(tr("文件操作并发数（0=自动）:")))
         self.file_op_workers_spin = QSpinBox(self)
         self.file_op_workers_spin.setRange(0, 16)
         self.file_op_workers_spin.setSingleStep(1)
+        self.file_op_workers_spin.setMinimumWidth(92)
         self.file_op_workers_spin.setSpecialValueText(tr("自动"))
         self.file_op_workers_spin.setValue(int(config.get("file_op_max_workers", 0) or 0))
         self.file_op_workers_spin.setToolTip(tr("后台复制/删除的并发文件任务数。0=自动，建议机械盘 2-4，SSD 4-8"))
@@ -248,14 +281,6 @@ class SettingsDialog(QDialog):
         debug_layout.addLayout(file_op_workers_layout)
         debug_group.setLayout(debug_layout)
         compact_groupbox(debug_group)
-        for i in range(debug_layout.count()):
-            item = debug_layout.itemAt(i)
-            if item.layout():
-                for j in range(item.layout().count()):
-                    w = item.layout().itemAt(j).widget()
-                    if w: compact_widget(w)
-            elif item.widget():
-                compact_widget(item.widget())
         advanced_layout.addWidget(debug_group)
 
         # 标签页设置组
@@ -263,55 +288,44 @@ class SettingsDialog(QDialog):
         tabs_layout = QVBoxLayout()
         self.cache_tabs_cb = QCheckBox(tr("关闭时缓存当前标签页，下次启动时恢复"), self)
         self.cache_tabs_cb.setChecked(config.get("enable_cache_tabs", True))
-        self.cache_tabs_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.cache_tabs_cb.setToolTip(tr("关闭软件时保存非固定标签，下次启动时自动恢复（不包括固定标签）"))
         tabs_layout.addWidget(self.cache_tabs_cb)
         self.multi_row_tabs_cb = QCheckBox(tr("标签页自动换行显示"), self)
         self.multi_row_tabs_cb.setChecked(config.get("multi_row_tabs", False))
-        self.multi_row_tabs_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         tabs_layout.addWidget(self.multi_row_tabs_cb)
         self.show_tab_group_markers_cb = QCheckBox(tr("显示标签分组标记（颜色）"), self)
         self.show_tab_group_markers_cb.setChecked(config.get("show_tab_group_markers", True))
-        self.show_tab_group_markers_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.show_tab_group_markers_cb.setToolTip(
             tr("在标签页上显示分组颜色，关闭后仅保留分组逻辑不显示颜色")
         )
         tabs_layout.addWidget(self.show_tab_group_markers_cb)
         self.background_warmup_cb = QCheckBox(tr("空闲时预热未打开的标签视图（实验）"), self)
         self.background_warmup_cb.setChecked(bool(config.get("background_warmup", False)))
-        self.background_warmup_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.background_warmup_cb.setToolTip(
             tr("仅在你没有操作、系统空闲且可用内存充足时，依次预热所有符合条件的本地标签视图。"
                "资源不足时会暂停，条件恢复后继续；Shell 导航可能短暂占用界面线程。默认关闭，效果因机器而异。")
         )
         tabs_layout.addWidget(self.background_warmup_cb)
+        hibernate_layout = QHBoxLayout()
+        hibernate_layout.setSpacing(10)
+        hibernate_layout.addWidget(QLabel(tr("后台标签休眠（分钟，0=关闭）:")))
+        self.tab_hibernate_spin = QSpinBox()
+        self.tab_hibernate_spin.setRange(0, 1440)
+        self.tab_hibernate_spin.setMinimumWidth(92)
+        self.tab_hibernate_spin.setValue(int(config.get("tab_hibernate_minutes", 30) or 0))
+        self.tab_hibernate_spin.setToolTip(tr("后台标签超过该时间未访问时释放文件视图，切回时重新加载（滚动位置和选中项不保留）"))
+        hibernate_layout.addWidget(self.tab_hibernate_spin)
+        hibernate_layout.addStretch(1)
+        tabs_layout.addLayout(hibernate_layout)
         tabs_group.setLayout(tabs_layout)
         compact_groupbox(tabs_group)
-        for i in range(tabs_layout.count()):
-            w = tabs_layout.itemAt(i).widget()
-            if w: compact_widget(w)
         general_layout.addWidget(tabs_group)
-
-        screenshot_group = QGroupBox(tr("截图历史设置"))
-        screenshot_layout = QHBoxLayout()
-        screenshot_layout.addWidget(QLabel(tr("截图历史保存天数:")))
-        self.screenshot_retention_spin = QSpinBox(self)
-        self.screenshot_retention_spin.setRange(0, 36500)
-        self.screenshot_retention_spin.setSpecialValueText(tr("不自动删除"))
-        self.screenshot_retention_spin.setValue(config.get("screenshot_history_retention_days", 3))
-        self.screenshot_retention_spin.setToolTip(tr("按文件修改时间清理过期截图；0 表示不自动删除。清理后无法撤销。"))
-        screenshot_layout.addWidget(self.screenshot_retention_spin)
-        screenshot_layout.addStretch(1)
-        screenshot_group.setLayout(screenshot_layout)
-        compact_groupbox(screenshot_group)
-        general_layout.addWidget(screenshot_group)
 
         # 鼠标手势设置组
         gesture_group = QGroupBox(tr("鼠标手势设置"))
         gesture_layout = QVBoxLayout()
         self.mouse_gestures_cb = QCheckBox(tr("启用鼠标手势（按住右键画线）"), self)
         self.mouse_gestures_cb.setChecked(config.get("enable_mouse_gestures", True))
-        self.mouse_gestures_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.mouse_gestures_cb.setToolTip(tr("在文件区域按住鼠标右键画线即可触发导航操作；关闭后右键恢复为普通右键菜单"))
         gesture_layout.addWidget(self.mouse_gestures_cb)
         gesture_help = QLabel(
@@ -320,47 +334,23 @@ class SettingsDialog(QDialog):
         _theme.bind_style(
             gesture_help,
             "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
-            " padding: 8px 10px; border-radius: 6px; font-size: 9.5pt; }"
+            " padding: 10px 12px; border-radius: 6px; }"
         )
         gesture_layout.addWidget(gesture_help)
         gesture_group.setLayout(gesture_layout)
         compact_groupbox(gesture_group)
-        for i in range(gesture_layout.count()):
-            w = gesture_layout.itemAt(i).widget()
-            if w: compact_widget(w)
         input_layout.addWidget(gesture_group)
-
-        # 开机启动设置组
-        startup_group = QGroupBox(tr("开机启动设置"))
-        startup_layout = QVBoxLayout()
-        self.auto_startup_cb = QCheckBox(tr("开机自动启动 TabEx"), self)
-        self.auto_startup_cb.setChecked(self._is_auto_startup_enabled())
-        self.auto_startup_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
-        self.auto_startup_cb.setToolTip(tr("在 Windows 启动时自动运行 TabEx.exe"))
-        startup_layout.addWidget(self.auto_startup_cb)
-        stale_target = self._startup_target_mismatch()
-        if stale_target:
-            startup_hint = QLabel(tr("开机启动目前指向 {}，保持勾选并点击“确定”将改为当前程序。").format(stale_target))
-            startup_hint.setWordWrap(True)
-            _theme.bind_style(startup_hint, "color:#b26a00; font-size:8.5pt; padding:0 4px;")
-            startup_layout.addWidget(startup_hint)
-        startup_group.setLayout(startup_layout)
-        compact_groupbox(startup_group)
-        for i in range(startup_layout.count()):
-            w = startup_layout.itemAt(i).widget()
-            if w: compact_widget(w)
-        general_layout.addWidget(startup_group)
 
         # Git 工具设置组
         git_group = QGroupBox(tr("Git 工具设置"))
         git_layout = QVBoxLayout()
         self.tortoisegit_buttons_cb = QCheckBox(tr("显示 TortoiseGit 快捷按钮（标题栏）"), self)
         self.tortoisegit_buttons_cb.setChecked(config.get("enable_tortoisegit_buttons", False))
-        self.tortoisegit_buttons_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.tortoisegit_buttons_cb.setToolTip(tr("在标题栏显示 Git Log 和 Git Commit 快捷按钮"))
         git_layout.addWidget(self.tortoisegit_buttons_cb)
 
         terminal_pref_layout = QHBoxLayout()
+        terminal_pref_layout.setSpacing(10)
         terminal_pref_layout.addWidget(QLabel(tr("默认终端:")))
         self.preferred_terminal_combo = QComboBox(self)
         self.preferred_terminal_combo.addItem("CMD", "cmd")
@@ -369,36 +359,22 @@ class SettingsDialog(QDialog):
         preferred_terminal = normalize_terminal_tool_name(config.get("preferred_terminal_tool", "cmd"))
         terminal_idx = max(0, self.preferred_terminal_combo.findData(preferred_terminal))
         self.preferred_terminal_combo.setCurrentIndex(terminal_idx)
+        self.preferred_terminal_combo.setMinimumWidth(140)
         self.preferred_terminal_combo.setToolTip(tr("路径栏输入 terminal 或 term 时使用的默认终端"))
         terminal_pref_layout.addWidget(self.preferred_terminal_combo)
         terminal_pref_layout.addStretch(1)
         git_layout.addLayout(terminal_pref_layout)
         git_group.setLayout(git_layout)
         compact_groupbox(git_group)
-        for i in range(git_layout.count()):
-            item = git_layout.itemAt(i)
-            if item.layout():
-                for j in range(item.layout().count()):
-                    w = item.layout().itemAt(j).widget()
-                    if w: compact_widget(w)
-            elif item.widget():
-                compact_widget(item.widget())
         tools_page_layout.addWidget(git_group)
 
-        # 快捷方式设置组（右侧独立分组）
+        # 快捷方式设置组
         shortcuts_group = QGroupBox(tr("快捷方式设置"))
         shortcuts_layout = QVBoxLayout()
         self.title_shortcuts_cb = QCheckBox(tr("启用标题栏启动区（可拖拽应用、快捷方式或脚本并点击启动）"), self)
         self.title_shortcuts_cb.setChecked(config.get("enable_title_shortcuts", True))
-        self.title_shortcuts_cb.setStyleSheet("font-size: 11pt; padding: 5px;")
         self.title_shortcuts_cb.setToolTip(tr("拖拽应用、快捷方式或脚本到标题栏 Git 左侧区域，后续可一键启动"))
         shortcuts_layout.addWidget(self.title_shortcuts_cb)
-        shortcuts_group.setLayout(shortcuts_layout)
-        compact_groupbox(shortcuts_group)
-        for i in range(shortcuts_layout.count()):
-            w = shortcuts_layout.itemAt(i).widget()
-            if w: compact_widget(w)
-        tools_page_layout.addWidget(shortcuts_group)
         from .context_tools import configured_tools
         try:
             self.external_tools = configured_tools(config)
@@ -406,9 +382,15 @@ class SettingsDialog(QDialog):
         except ValueError as error:
             self.external_tools = None
             self._external_tools_error = str(error)
+        external_tools_row = QHBoxLayout()
         external_tools_button = QPushButton(tr("配置外部工具..."), self)
         external_tools_button.clicked.connect(self.edit_external_tools)
-        tools_page_layout.addWidget(external_tools_button)
+        external_tools_row.addWidget(external_tools_button)
+        external_tools_row.addStretch(1)
+        shortcuts_layout.addLayout(external_tools_row)
+        shortcuts_group.setLayout(shortcuts_layout)
+        compact_groupbox(shortcuts_group)
+        tools_page_layout.addWidget(shortcuts_group)
 
         components_group = QGroupBox(tr("可选功能组件"))
         components_layout = QVBoxLayout()
@@ -535,8 +517,8 @@ class SettingsDialog(QDialog):
         self.ai_key_tip_label = QLabel("")
         _theme.bind_style(
             self.ai_key_tip_label,
-            "color:#1565C0; font-size:8.5pt; padding:2px 4px;"
-            "background:#E3F2FD; border-radius:3px;"
+            "QLabel { color: @link-fg; background: @editor-bg; border: 1px solid @chrome-border;"
+            " border-left: 3px solid @focus-border; border-radius: 5px; padding: 6px 8px; font-size: 8.5pt; }"
         )
         self.ai_key_tip_label.setWordWrap(True)
         self.ai_key_tip_label.setVisible(False)
@@ -575,12 +557,13 @@ class SettingsDialog(QDialog):
         self.ai_api_key_edit.setText(config.get("ai_chat", {}).get("api_key", ""))
         # 显示/隐藏密钥按钮
         eye_btn = QPushButton("👁")
-        eye_btn.setFixedSize(26, 26)
+        eye_btn.setFixedSize(28, 28)
         eye_btn.setCheckable(True)
         _theme.bind_style(
             eye_btn,
-            "QPushButton{border:none;background:transparent;font-size:11pt;}"
-            "QPushButton:hover{background:#e5e5e5;border-radius:3px;}"
+            "QPushButton { border: 1px solid @chrome-border; background: @editor-bg; border-radius: 6px; padding: 0; }"
+            "QPushButton:hover { background: @toolbar-hover-bg; }"
+            "QPushButton:checked { background: @toolbar-checked-bg; border-color: @toolbar-checked-border; }"
         )
         def _toggle_key_visibility(checked):
             self.ai_api_key_edit.setEchoMode(
@@ -728,7 +711,11 @@ class SettingsDialog(QDialog):
             "HTTP 不加密；非本机访问请仅在可信网络使用，并通过 HTTPS 反向代理保护连接。"
         ))
         mcp_security_label.setWordWrap(True)
-        _theme.bind_style(mcp_security_label, "color:#8a4b08; font-size:9pt; padding:4px;")
+        _theme.bind_style(
+            mcp_security_label,
+            "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
+            " border-left: 3px solid #D97706; border-radius: 5px; padding: 6px 8px; font-size: 8.5pt; }"
+        )
         mcp_layout.addWidget(mcp_security_label)
 
         def _update_mcp_endpoint(*_args):
@@ -769,57 +756,49 @@ class SettingsDialog(QDialog):
         bottom_layout = QVBoxLayout()
         bottom_layout.setSpacing(8)
 
-        # 语言 / Language 设置行
-        lang_row = QHBoxLayout()
-        lang_row.addWidget(QLabel(tr("语言 / Language:")))
-        self.lang_combo = QComboBox(self)
-        self.lang_combo.addItem("中文", "zh")
-        self.lang_combo.addItem("English", "en")
-        current_lang = config.get("language", "zh")
-        self.lang_combo.setCurrentIndex(0 if current_lang == "zh" else 1)
-        lang_row.addWidget(self.lang_combo)
-        lang_row.addSpacing(16)
-        lang_row.addWidget(QLabel(tr("主题:")))
-        self.theme_combo = QComboBox(self)
-        previous_group = None
-        for theme_id, label, group in _theme.theme_choices():
-            if previous_group is not None and group != previous_group:
-                self.theme_combo.insertSeparator(self.theme_combo.count())
-            self.theme_combo.addItem(label, theme_id)
-            previous_group = group
-        self.theme_combo.setCurrentIndex(
-            max(0, self.theme_combo.findData(_theme.normalize_mode(config.get("theme", "system")))))
-        self.theme_combo.setToolTip(tr("跟随系统：随 Windows “应用模式”的浅色/深色设置自动切换"))
-        lang_row.addWidget(self.theme_combo)
-        lang_row.addStretch(1)
-        general_layout.insertLayout(general_layout.count() - 1, lang_row)
-        
-        # 检查更新链接：只显示“打开发布页”，不显示含作者账号的仓库地址
+        # 版本与更新卡片（保持链接与复选框左对齐）
+        update_group = QGroupBox(tr("版本与更新"))
+        update_group_layout = QVBoxLayout()
         update_link = QLabel()
         update_link.setText('{}: {} <a href="{}">{}</a>'.format(
             tr("检查更新"), tr("当前版本：v{}").format(APP_VERSION), UPDATE_RELEASES_PAGE, tr("打开发布页")))
         update_link.setOpenExternalLinks(True)
-        update_link.setStyleSheet("QLabel { padding: 4px 0; font-size: 10pt; }")
+        _theme.bind_style(update_link, "QLabel { padding: 2px 0; color: @fg; }")
         update_link.setTextFormat(Qt.RichText)
         update_link.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         update_link.setToolTip(tr("点击链接在浏览器中打开 GitHub Releases 页面"))
         update_link.setWordWrap(False)
         update_row = QHBoxLayout()
+        update_row.setContentsMargins(0, 0, 0, 0)
+        update_row.setSpacing(10)
         update_row.addWidget(update_link)
         self.check_update_button = QPushButton(tr("立即检查"), self)
         self.check_update_button.setToolTip(tr("查询 GitHub 上的最新发布版本，只提示不下载"))
         self.check_update_button.clicked.connect(self._check_updates_now)
         update_row.addWidget(self.check_update_button)
         update_row.addStretch(1)
-        general_layout.insertLayout(general_layout.count() - 1, update_row)
+        update_group_layout.addLayout(update_row)
         self.auto_update_cb = QCheckBox(tr("自动检查新版本（每天最多一次，只提示不下载）"), self)
         self.auto_update_cb.setChecked(bool(config.get("auto_update_check", False)))
-        general_layout.insertWidget(general_layout.count() - 1, self.auto_update_cb)
-        
+        update_group_layout.addWidget(self.auto_update_cb)
+        update_group.setLayout(update_group_layout)
+        compact_groupbox(update_group)
+        general_layout.insertWidget(general_layout.count() - 1, update_group)
+
         # 按钮区域
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        if ok_btn is not None:
+            ok_btn.setText(tr("确定"))
+            ok_btn.setDefault(True)
+            ok_btn.setMinimumWidth(84)
+        if cancel_btn is not None:
+            cancel_btn.setText(tr("取消"))
+            cancel_btn.setMinimumWidth(84)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        bottom_layout.setContentsMargins(0, 4, 0, 0)
         bottom_layout.addWidget(buttons)
         
         main_vertical_layout.addLayout(bottom_layout)
@@ -1005,7 +984,8 @@ class SettingsDialog(QDialog):
         tip_label.setWordWrap(True)
         _theme.bind_style(
             tip_label,
-            "QLabel { color: #666; background: #f0f0f0; padding: 8px; border-radius: 4px; font-size: 10pt; }"
+            "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
+            " padding: 8px 10px; border-radius: 6px; font-size: 8.5pt; }"
         )
         group_layout.addWidget(tip_label)
         reset_button = QPushButton(tr("恢复默认按键"), group)

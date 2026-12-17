@@ -454,6 +454,64 @@ class ContextControlsTests(unittest.TestCase):
         finally:
             i18n._set_app_language(original_language)
 
+    def test_clicking_memory_chip_shows_detailed_resource_popup_and_toggles(self):
+        """点击顶部内存/CPU 标签弹出系统内存、本进程与 Top 8 进程详情弹窗，再次点击关闭。"""
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QLabel, QTreeWidget
+        w = self.window
+        w.resize(1800, 650)
+        self.config['show_resource_usage_in_statusbar'] = True
+        with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=33), \
+                patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(8192, 16384, 50)):
+            w.apply_resource_usage_config()
+        w.show()
+        self.qt.processEvents()
+        self.assertIn(app.tr('点击查看详细内存占用'), w.memory_usage_label.toolTip())
+
+        mem_details = {
+            'used_mb': 8192.0, 'avail_mb': 8192.0, 'total_mb': 16384.0, 'percent': 50,
+            'commit_used_mb': 10240.0, 'commit_total_mb': 20480.0, 'commit_percent': 50,
+        }
+        top_procs = [
+            {'name': 'chrome.exe', 'count': 6, 'working_set_mb': 2048.5, 'private_mb': 1800.0},
+            {'name': 'TabEx.exe', 'count': 1, 'working_set_mb': 180.0, 'private_mb': 140.0},
+        ]
+        with patch('tabexplorer.mainwindow.get_system_memory_details', return_value=mem_details), \
+                patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=33), \
+                patch('tabexplorer.mainwindow.get_process_memory_usage_mb', return_value=180.0), \
+                patch('tabexplorer.mainwindow.get_process_resources', return_value={
+                    'commit_mb': 140.0, 'handles': 420, 'gdi_objects': 60, 'user_objects': 45}), \
+                patch('tabexplorer.mainwindow.get_top_memory_processes', return_value=top_procs):
+            QTest.mouseClick(w.memory_usage_label, Qt.LeftButton)
+            self.qt.processEvents()
+            popup = getattr(w, '_resource_popup', None)
+            self.assertIsNotNone(popup)
+            self.assertTrue(popup.isVisible())
+            labels_text = '\n'.join(lbl.text() for lbl in popup.findChildren(QLabel))
+            self.assertIn('50%', labels_text)
+            self.assertIn('180 MB', labels_text)
+            self.assertIn('140 MB', labels_text)
+            tree = popup.findChild(QTreeWidget)
+            self.assertIsNotNone(tree)
+            self.assertEqual(tree.topLevelItemCount(), 2)
+            self.assertEqual(tree.topLevelItem(0).text(0), 'chrome.exe')
+            self.assertEqual(tree.topLevelItem(0).text(1), '6')
+            # 再次点击内存芯片关闭弹窗
+            QTest.mouseClick(w.memory_usage_label, Qt.LeftButton)
+            self.qt.processEvents()
+            self.assertIsNone(getattr(w, '_resource_popup', None))
+
+        if os.name == 'nt':
+            from tabexplorer.system import get_system_memory_details, get_top_memory_processes
+            details = get_system_memory_details()
+            self.assertIsNotNone(details)
+            self.assertGreater(details['total_mb'], 0)
+            self.assertGreaterEqual(details['commit_total_mb'], details['commit_used_mb'])
+            procs = get_top_memory_processes(limit=5)
+            self.assertTrue(procs)
+            self.assertLessEqual(len(procs), 5)
+            self.assertGreater(procs[0]['working_set_mb'], 0)
+
     def test_explorer_layout_has_no_bottom_statusbar(self):
         from tabexplorer.explorer_tab import FileExplorerTab
 
@@ -744,3 +802,46 @@ class ContextControlsTests(unittest.TestCase):
         finally:
             app._set_app_language(old_language)
             self.qt.setFont(old_font)
+
+    def test_chrome_hierarchy_in_single_and_split_modes(self):
+        """单屏为 Chrome 秩序（标签栏↔地址栏→书签栏→文件区）；分屏为全局书签栏+左右独立（标签栏↔地址栏→文件区）。"""
+        w = self.window
+        w.resize(1200, 650)
+        self.qt.processEvents()
+
+        def top_y(widget):
+            return widget.mapTo(w, widget.rect().topLeft()).y()
+
+        def bottom_y(widget):
+            return widget.mapTo(w, widget.rect().bottomLeft()).y()
+
+        left_bar = self.panes[0].path_bar
+        # 单屏模式：标签栏 → 地址栏（紧贴无间隙） → 书签栏 → 文件内容栈
+        self.assertTrue(w._single_pathbar_slot.isVisible())
+        self.assertTrue(w._single_bookmark_slot.isVisible())
+        self.assertTrue(w._global_bookmark_slot.isHidden())
+        self.assertLessEqual(bottom_y(w.tab_widget), top_y(left_bar) + 1)
+        self.assertLessEqual(bottom_y(left_bar), top_y(w.menu_bar) + 1)
+        self.assertLessEqual(bottom_y(w.menu_bar), top_y(w.content_stack) + 1)
+
+        # 分屏模式：全局书签栏位于双侧面板上方；左右工作台各自保持「标签栏 → 地址栏」
+        w._activate_split_layout()
+        self.qt.processEvents()
+        self.assertTrue(w._global_bookmark_slot.isVisible())
+        self.assertTrue(w._single_bookmark_slot.isHidden())
+        self.assertTrue(w._single_pathbar_slot.isHidden())
+        self.assertLessEqual(bottom_y(w.menu_bar), top_y(w.tab_widget) + 1)
+        self.assertLessEqual(bottom_y(w.menu_bar), top_y(w.split_tab_widget) + 1)
+        self.assertLessEqual(bottom_y(w.tab_widget), top_y(left_bar) + 1)
+        self.assertLessEqual(bottom_y(w.split_tab_widget), top_y(self.panes[1].path_bar) + 1)
+        self.assertEqual(w._global_bookmark_slot.height(), w.menu_bar.height())
+
+        # 退出分屏：还原单屏 Chrome 秩序
+        w._teardown_split_group()
+        self.qt.processEvents()
+        self.assertTrue(w._single_pathbar_slot.isVisible())
+        self.assertTrue(w._single_bookmark_slot.isVisible())
+        self.assertTrue(w._global_bookmark_slot.isHidden())
+        self.assertLessEqual(bottom_y(w.tab_widget), top_y(left_bar) + 1)
+        self.assertLessEqual(bottom_y(left_bar), top_y(w.menu_bar) + 1)
+        self.assertLessEqual(bottom_y(w.menu_bar), top_y(w.content_stack) + 1)

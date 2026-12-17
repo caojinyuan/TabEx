@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
 from . import theme as _theme
 from .i18n import tr
 from .debuglog import debug_print
+from .native_titlebar import start_native_window_drag
 from .widgets import _set_tool_icon
 from .bookmarks import is_builtin_bookmark
 
@@ -25,17 +26,36 @@ class DragDropTabWidget(QTabWidget):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.main_window = parent
+        self._win_drag_origin = None
         self.currentChanged.connect(self._refresh_close_button)
 
     def _refresh_close_button(self, idx):
         tabbar = self.tabBar()
         if hasattr(tabbar, 'show_close_button_under_cursor'):
             tabbar.show_close_button_under_cursor()
-    """支持拖放文件夹的自定义QTabWidget"""
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.main_window = parent
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            tabbar = self.tabBar()
+            if event.pos().y() < tabbar.height():
+                tabbar_pos = tabbar.mapFrom(self, event.pos())
+                if not tabbar.rect().contains(tabbar_pos) or tabbar.tabAt(tabbar_pos) == -1:
+                    self._win_drag_origin = event.globalPos()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._win_drag_origin is not None and (event.buttons() & Qt.LeftButton):
+            from PyQt5.QtWidgets import QApplication
+            if (event.globalPos() - self._win_drag_origin).manhattanLength() >= QApplication.startDragDistance():
+                self._win_drag_origin = None
+                start_native_window_drag(self)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._win_drag_origin = None
+        super().mouseReleaseEvent(event)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -182,14 +202,15 @@ def tab_is_available(bar, index):
 
 
 class _GroupChip(QToolButton):
-    """分组首个标签左侧的名称标签；点击折叠/展开分组。"""
+    """分组首个标签左侧的极简胶囊徽章；点击折叠/展开分组。"""
 
     def set_group(self, text, color, tooltip, has_name):
         self.has_group_name = has_name
         background, foreground = _theme.group_chip_colors(color)
-        style = (f"QToolButton {{ background: {background}; color: {foreground}; border: 1px solid transparent;"
-                 f" border-radius: 6px; padding: 2px 6px; font-size: 8pt; font-weight: bold; }}"
-                 f"QToolButton:hover {{ border-color: {foreground}; }}")
+        pad_h = 6 if has_name else 4
+        style = (f"QToolButton {{ background: {background}; color: {foreground}; border: none;"
+                 f" border-radius: 5px; padding: 1px {pad_h}px; font-size: 8pt; font-weight: 600; }}"
+                 f"QToolButton:hover {{ opacity: 0.9; }}")
         if self.styleSheet() != style:
             self.setStyleSheet(style)
         self.setText(text)
@@ -204,13 +225,18 @@ class CustomMenuBar(QMenuBar):
         super().__init__(parent)
         self.main_window = parent
         self._action_group_colors = {}
+        self._win_drag_origin = None
 
     def set_action_group_colors(self, action_colors):
         self._action_group_colors = dict(action_colors or {})
         self.update()
     
     def mousePressEvent(self, event):
-        """处理菜单栏的鼠标点击"""
+        """处理菜单栏的鼠标点击（右键书签菜单；空白区左键拖拽移动主窗口）。"""
+        if event.button() == Qt.LeftButton and self.actionAt(event.pos()) is None:
+            self._win_drag_origin = event.globalPos()
+        else:
+            self._win_drag_origin = None
         if event.button() == Qt.RightButton:
             pos = event.pos()
             action = self.actionAt(pos)
@@ -236,54 +262,63 @@ class CustomMenuBar(QMenuBar):
         
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        if self._win_drag_origin is not None and (event.buttons() & Qt.LeftButton):
+            from PyQt5.QtWidgets import QApplication
+            if (event.globalPos() - self._win_drag_origin).manhattanLength() >= QApplication.startDragDistance():
+                self._win_drag_origin = None
+                start_native_window_drag(self)
+                event.accept()
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._win_drag_origin = None
+        super().mouseReleaseEvent(event)
+
     def paintEvent(self, event):
         super().paintEvent(event)
         if not self._action_group_colors:
             return
         try:
-            from PyQt5.QtGui import QPainter, QColor
+            from PyQt5.QtCore import QRectF
+            from PyQt5.QtGui import QPainter, QColor, QPainterPath
             painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setPen(Qt.NoPen)
             for action in self.actions():
                 color_hex = self._action_group_colors.get(action)
                 if not color_hex:
                     continue
                 rect = self.actionGeometry(action)
-                if not rect.isValid() or rect.width() <= 8:
+                if not rect.isValid() or rect.width() <= 14:
                     continue
-                marker_rect = rect.adjusted(4, rect.height() - 4, -4, -1)
-                painter.fillRect(marker_rect, QColor(color_hex))
+                inset = min(10.0, rect.width() * 0.18)
+                pill = QRectF(rect.left() + inset, rect.bottom() - 2.5,
+                              max(6.0, rect.width() - 2.0 * inset), 2.2)
+                path = QPainterPath()
+                path.addRoundedRect(pill, 1.1, 1.1)
+                painter.fillPath(path, QColor(color_hex))
             painter.end()
         except Exception:
             pass
 
 
 def _tab_display_labels(paths):
-    from collections import Counter
+    """标签标题仅显示路径最后一级名称（特殊目录显示中文名，盘符根保留如 D:\\），完整路径见悬停提示。"""
     from pathlib import PureWindowsPath
-    parsed = [PureWindowsPath(path) for path in paths]
-    normalized = [str(path).casefold() for path in parsed]
-    parts = [path.parts for path in parsed]
-    totals = Counter(normalized)
-    suffix_counts = Counter()
-    for key in totals:
-        segments = PureWindowsPath(key).parts
-        suffix_counts.update(segments[-depth:] for depth in range(1, len(segments) + 1))
-    seen = Counter()
-    labels = []
     special = {'shell:RecycleBinFolder': tr('回收站'), 'shell:MyComputerFolder': tr('此电脑'),
                'shell:Desktop': tr('桌面'), 'shell:NetworkPlacesFolder': tr('网络')}
-    for index, path in enumerate(paths):
+    labels = []
+    for path in paths:
         label = special.get(path)
         if label is None:
-            label = path or tr('新标签页')
-            for depth in range(1, len(parts[index]) + 1):
-                suffix = parts[index][-depth:]
-                label = str(PureWindowsPath(*suffix))
-                if suffix_counts[tuple(part.casefold() for part in suffix)] == 1:
-                    break
-        seen[normalized[index]] += 1
-        if totals[normalized[index]] > 1:
-            label += f' [{seen[normalized[index]]}]'
+            raw = str(path or '').strip()
+            if not raw:
+                label = tr('新标签页')
+            else:
+                parts = PureWindowsPath(raw).parts
+                label = str(parts[-1]) if parts else raw
         labels.append(label)
     return labels
 
@@ -301,6 +336,7 @@ class CustomTabBar(QTabBar):
         self.owner_tabwidget = None  # 所属标签组的 QTabWidget（左侧或右侧分屏组）
         self.hovered_tab = -1  # 当前鼠标悬停的标签页索引
         self.setMouseTracking(True)  # 启用鼠标追踪
+        self.setAttribute(Qt.WA_Hover, True)
         # 自行处理拖拽（组内重排 + 跨组转移），不用原生 setMovable：
         # 原生拖拽会把被拖标签夹在标签栏自身右边缘，拖出本栏时“卡在右侧看不到”，
         # 且无法给跨组拖拽提供清晰的落点预览。手动实现可全程显示跟随光标的浮动预览。
@@ -552,43 +588,172 @@ class CustomTabBar(QTabBar):
             self._schedule_row_layout()
 
     def _paint_tab_separators(self):
-        """Windows 11 式标签分隔：只在两个都未选中、未悬停的相邻标签之间画一条短竖线。"""
-        from PyQt5.QtGui import QPainter
+        """极简呼吸分隔：只在两个都未选中、未悬停的相邻标签之间画一条柔和短竖线。"""
+        from PyQt5.QtGui import QPainter, QColor
         current, hovered = self.currentIndex(), self.tabAt(self.mapFromGlobal(QCursor.pos()))
         if not self.underMouse():
             hovered = -1
         visible = [i for i in range(self.count()) if self.isTabVisible(i) and self.tabRect(i).width() > 4]
         painter = QPainter(self)
-        color = _theme.qcolor('tab-separator')
+        if not self._multi_row:
+            painter.setClipRect(self._single_row_clip_rect())
+        color = QColor(_theme.qcolor('tab-separator'))
+        if color.isValid():
+            color.setAlpha(min(color.alpha(), 110))
+        mw = getattr(self, 'main_window', None)
+        cs = mw._content_stack_for(self._owner_tw()) if mw is not None and hasattr(mw, '_content_stack_for') else None
         for left, right in zip(visible, visible[1:]):
             if self.tabRect(left).top() != self.tabRect(right).top():
                 continue
             if {left, right} & {current, hovered}:
                 continue
+            # 同分组相邻标签不画硬竖线，让同组视觉自然连成一体
+            if cs is not None and left < cs.count() and right < cs.count():
+                lc = _tab_group_color(cs.widget(left))
+                rc = _tab_group_color(cs.widget(right))
+                if lc and lc == rc:
+                    continue
             rect = self.tabRect(left)
-            inset = rect.height() // 4
-            painter.fillRect(rect.right(), rect.top() + inset, 1, rect.height() - 2 * inset, color)
+            inset = max(7, int(rect.height() * 0.28))
+            painter.fillRect(rect.right(), rect.top() + inset, 1, max(4, rect.height() - 2 * inset), color)
         painter.end()
+
+    def _paint_tab_label(self, painter, index, option, rect):
+        """靠左绘制标签图标与文字，修复 Qt QTabBar 忽略 QSS text-align: left 导致文字居中的问题。"""
+        from PyQt5.QtGui import QColor, QFont, QIcon
+        scale = float(getattr(getattr(self, 'main_window', None), 'dpi_scale', 1.0) or 1.0)
+        is_selected = (index == self.currentIndex())
+        is_hovered = (index == self.hovered_tab)
+        active_pane = self.property('activePane') is not False
+
+        margin_top = int(4 * scale)
+        pad_l = max(8, int(round(10 * scale)))
+        pad_r = max(6, int(round(8 * scale)))
+        body_top = rect.top() + margin_top
+        body_bottom = rect.bottom()
+        body_h = max(1, body_bottom - body_top + 1)
+
+        left = rect.left() + pad_l
+        left_btn = self.tabButton(index, QTabBar.LeftSide)
+        if left_btn is not None and left_btn.isVisible():
+            left = max(left, left_btn.geometry().right() + max(4, int(round(5 * scale))))
+
+        right = rect.right() - pad_r
+        right_btn = self.tabButton(index, QTabBar.RightSide)
+        if right_btn is not None and right_btn.isVisible():
+            eff = getattr(right_btn, '_close_opacity', None)
+            btn_shown = True if eff is None else (eff.opacity() > 0.05)
+            if btn_shown:
+                right = min(right, right_btn.geometry().left() - max(3, int(round(4 * scale))))
+
+        painter.save()
+        if not option.icon.isNull():
+            icon_sz = option.iconSize
+            iw = icon_sz.width() if icon_sz.isValid() and icon_sz.width() > 0 else max(14, int(round(16 * scale)))
+            ih = icon_sz.height() if icon_sz.isValid() and icon_sz.height() > 0 else iw
+            ih = min(ih, body_h)
+            iw = min(iw, max(1, right - left))
+            iy = body_top + (body_h - ih) // 2
+            mode = QIcon.Normal if self.isTabEnabled(index) else QIcon.Disabled
+            option.icon.paint(painter, QRect(left, iy, iw, ih), Qt.AlignCenter, mode)
+            left += iw + max(4, int(round(4 * scale)))
+
+        avail_w = right - left
+        if avail_w > 2:
+            font = QFont(self.font())
+            if is_selected and active_pane:
+                font.setWeight(QFont.DemiBold)
+            painter.setFont(font)
+
+            custom_color = self.tabTextColor(index)
+            if isinstance(custom_color, QColor) and custom_color.isValid():
+                fg = custom_color
+            elif is_selected:
+                fg = _theme.qcolor('tab-selected-fg' if active_pane else 'tab-unfocused-active-fg')
+            elif is_hovered:
+                fg = _theme.qcolor('fg')
+            else:
+                fg = _theme.qcolor('tab-inactive-fg')
+            painter.setPen(fg)
+
+            raw_text = self.tabText(index)
+            elide = self.elideMode()
+            if elide == Qt.ElideNone:
+                elide = Qt.ElideRight
+            shown = painter.fontMetrics().elidedText(raw_text, elide, avail_w)
+            painter.drawText(
+                QRect(left, body_top, avail_w, body_h),
+                Qt.AlignLeft | Qt.AlignVCenter | Qt.TextSingleLine,
+                shown,
+            )
+        painter.restore()
+
+    def _single_row_clip_rect(self):
+        """单行模式存在左右滚动箭头按钮时，裁掉按钮覆盖区避免标签文字穿透。"""
+        tab_btns = set()
+        for idx in range(self.count()):
+            for side in (QTabBar.LeftSide, QTabBar.RightSide):
+                btn = self.tabButton(idx, side)
+                if btn is not None:
+                    tab_btns.add(btn)
+        clip_right = self.width()
+        for child in self.findChildren(QToolButton):
+            if child in tab_btns or child.parentWidget() is not self or not child.isVisible():
+                continue
+            if child.geometry().left() > self.width() // 2:
+                clip_right = min(clip_right, child.geometry().left())
+        return QRect(0, 0, max(0, clip_right), self.height())
+
+    def _paint_chrome_active_tab(self, painter, rect, active_pane):
+        """Chrome 式无缝实体标签：顶部 8px 圆角 + 底部 6px 外扩微弧倒角，底边零分割线直接融进下方地址栏。"""
+        from PyQt5.QtCore import QRectF
+        from PyQt5.QtGui import QPainter, QPainterPath, QPen
+        scale = float(getattr(getattr(self, 'main_window', None), 'dpi_scale', 1.0) or 1.0)
+        top_r = max(6.0, 8.0 * scale)
+        foot_r = max(4.0, 6.0 * scale)
+        top = float(rect.top() + int(4 * scale))
+        bottom = float(self.height())
+        left = float(rect.left()) + 1.0
+        right = float(rect.right())
+        if right - left < top_r * 2 + 2:
+            return False
+
+        fill = _theme.qcolor('toolbar-surface-bg' if active_pane else 'tab-active-bg')
+        path = QPainterPath()
+        # 从左底外扩脚开始顺时针绘制整张纸页轮廓
+        path.moveTo(left - foot_r, bottom)
+        path.quadTo(left, bottom, left, bottom - foot_r)
+        path.lineTo(left, top + top_r)
+        path.quadTo(left, top, left + top_r, top)
+        path.lineTo(right - top_r, top)
+        path.quadTo(right, top, right, top + top_r)
+        path.lineTo(right, bottom - foot_r)
+        path.quadTo(right, bottom, right + foot_r, bottom)
+        path.closeSubpath()
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(fill)
+        painter.drawPath(path)
+        if getattr(_theme._current, 'high_contrast', False):
+            outline = QPainterPath()
+            outline.moveTo(left, bottom)
+            outline.lineTo(left, top + top_r)
+            outline.quadTo(left, top, left + top_r, top)
+            outline.lineTo(right - top_r, top)
+            outline.quadTo(right, top, right, top + top_r)
+            outline.lineTo(right, bottom)
+            painter.setPen(QPen(_theme.qcolor('tab-selected-border'), 1.0))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawPath(outline)
+        painter.restore()
+        return True
 
     def paintEvent(self, event):
         if self._multi_row:
             self._position_row_buttons()
-            painter = QStylePainter(self)
-            for index in range(self.count()):
-                rect = self.tabRect(index)
-                if not rect.isValid():
-                    continue
-                option = QStyleOptionTab()
-                self.initStyleOption(option, index)
-                option.rect = rect
-                if index == self.hovered_tab:
-                    option.state |= QStyle.State_MouseOver
-                else:
-                    option.state &= ~QStyle.State_MouseOver
-                painter.drawControl(QStyle.CE_TabBarTab, option)
-            painter.end()
         else:
-            super().paintEvent(event)
             index = self.currentIndex()
             chip = self.tabButton(index, QTabBar.LeftSide) if index >= 0 else None
             rect = self.tabRect(index) if chip is not None else QRect()
@@ -596,6 +761,39 @@ class CustomTabBar(QTabBar):
                 y = self._selected_chip_y(rect, chip.y(), chip.height())
                 if y != chip.y():
                     chip.move(chip.x(), y)
+
+        painter = QStylePainter(self)
+        if not self._multi_row:
+            painter.setClipRect(self._single_row_clip_rect())
+        current = self.currentIndex()
+        active_pane = self.property('activePane') is not False
+        order = [i for i in range(self.count()) if i != current]
+        if 0 <= current < self.count():
+            order.append(current)
+        for index in order:
+            if not self.isTabVisible(index):
+                continue
+            rect = self.tabRect(index)
+            if not rect.isValid() or rect.width() <= 0:
+                continue
+            option = QStyleOptionTab()
+            self.initStyleOption(option, index)
+            option.rect = rect
+            if self._multi_row:
+                if index == self.hovered_tab:
+                    option.state |= QStyle.State_MouseOver
+                else:
+                    option.state &= ~QStyle.State_MouseOver
+            use_chrome_shape = (
+                index == current and not self._multi_row
+                and bool(self.property('chromeSeamlessTabs'))
+            )
+            if use_chrome_shape and self._paint_chrome_active_tab(painter, rect, active_pane):
+                pass
+            else:
+                painter.drawControl(QStyle.CE_TabBarTabShape, option)
+            self._paint_tab_label(painter, index, option, rect)
+        painter.end()
         self._paint_tab_separators()
         try:
             mw = getattr(self, 'main_window', None)
@@ -608,40 +806,74 @@ class CustomTabBar(QTabBar):
             if cs is None:
                 return
 
-            from PyQt5.QtCore import QPoint
+            from PyQt5.QtCore import QPoint, QRectF
             from PyQt5.QtGui import QPainter, QColor, QPainterPath, QPen
             painter = QPainter(self)
             painter.setRenderHint(QPainter.Antialiasing, True)
+            if not self._multi_row:
+                painter.setClipRect(self._single_row_clip_rect())
             count = min(self.count(), cs.count())
             dpi_scale = float(getattr(mw, 'dpi_scale', 1.0) or 1.0)
             corner_radius = max(4.0, float(int(6 * dpi_scale)) - 0.5)
-            for i in range(count):
-                tab = cs.widget(i)
-                if tab is None:
-                    continue
-                color_hex = str(getattr(tab, 'bookmark_group_color', '') or '').strip()
-                if not color_hex:
-                    continue
-                rect = self.tabRect(i)
-                if not rect.isValid() or rect.width() <= 4:
-                    continue
-
-                # 分组使用圆角背景高亮，并内缩到标签内部，避免出现“比标签更大/尖角”的视觉问题；
-                # 深色主题加深底色，黑底上也能一眼看出同组。
+            rail_h = max(2.2, 2.5 * dpi_scale)
+            panes = [cs.widget(i) for i in range(count)]
+            for start, end, color_hex in tab_group_runs(panes):
                 base = QColor(color_hex)
-                fill = QColor(base)
-                fill.setAlpha(_theme.group_tab_fill_alpha(color_hex, i == self.currentIndex()))
-                if i == self.currentIndex():
-                    border = max(2, int(round(3 * dpi_scale)))
-                    inner = rect.adjusted(border, int(4 * dpi_scale) + border, -border, -border)
-                else:
-                    inner = rect.adjusted(2, 2, -2, -1)
-                if inner.width() <= 4 or inner.height() <= 4:
+                if not base.isValid():
                     continue
-                path = QPainterPath()
-                path.addRoundedRect(float(inner.x()), float(inner.y()), float(inner.width()), float(inner.height()),
-                                    corner_radius, corner_radius)
-                painter.fillPath(path, fill)
+                for i in range(start, end + 1):
+                    rect = self.tabRect(i)
+                    if not rect.isValid() or rect.width() <= 4:
+                        continue
+                    is_current = (i == self.currentIndex())
+                    margin_top = int(4 * dpi_scale)
+                    border = max(2, int(round(3 * dpi_scale)))
+
+                    # 视觉通道正交：
+                    # - 「当前选中」= 实体浮出卡片（无彩色顶线，纯亮底 + 1px 轮廓 + 底部直连内容区）；
+                    # - 「标签分类」= 底部贯通彩色细轨（非活动成员）+ 组首胶囊 / 活动成员左侧圆角微竖标。
+                    if not is_current:
+                        raw_alpha = _theme.group_tab_fill_alpha(color_hex, False)
+                        wash = QColor(base)
+                        wash.setAlpha(max(8, round(raw_alpha * 0.13)))
+                        inner = rect.adjusted(2, margin_top + 1, -2, -int(round(rail_h + 2)))
+                        if inner.width() > 4 and inner.height() > 4:
+                            wash_path = QPainterPath()
+                            wash_path.addRoundedRect(QRectF(inner), corner_radius, corner_radius)
+                            painter.fillPath(wash_path, wash)
+
+                        left_inset = 6.0 * dpi_scale if i == start else 0.0
+                        right_inset = 6.0 * dpi_scale if i == end else 0.0
+                        rail_y = float(rect.bottom()) - rail_h + 0.5
+                        rail_w = max(4.0, float(rect.width()) - left_inset - right_inset)
+                        rail_rect = QRectF(float(rect.left()) + left_inset, rail_y, rail_w, rail_h)
+                        rail_col = QColor(base)
+                        rail_col.setAlpha(225)
+                        rail_path = QPainterPath()
+                        rail_path.addRoundedRect(rail_rect, rail_h / 2.0, rail_h / 2.0)
+                        painter.fillPath(rail_path, rail_col)
+                    else:
+                        # 活动标签保持纯净实体浮出卡片（零顶线、绝不侵入文字区、不截断左右通透白边）：
+                        # 仅在卡片内部轻染一层极柔同色底韵；若非组首（无左侧胶囊），在底缘齐平位置点缀一枚居中短色标呼应同组底轨。
+                        raw_alpha = _theme.group_tab_fill_alpha(color_hex, True)
+                        wash = QColor(base)
+                        wash.setAlpha(max(8, round(raw_alpha * 0.10)))
+                        inner = rect.adjusted(border, margin_top + border, -border, -border)
+                        if inner.width() > 4 and inner.height() > 4:
+                            wash_path = QPainterPath()
+                            wash_path.addRoundedRect(QRectF(inner), corner_radius, corner_radius)
+                            painter.fillPath(wash_path, wash)
+                        chip = self.tabButton(i, QTabBar.LeftSide)
+                        if not isinstance(chip, _GroupChip):
+                            dash_w = max(14.0, min(28.0 * dpi_scale, float(rect.width()) * 0.28))
+                            dash_x = float(rect.center().x()) - dash_w / 2.0
+                            dash_y = float(rect.bottom()) - rail_h + 0.5
+                            dash_col = QColor(base)
+                            dash_col.setAlpha(245)
+                            dash_path = QPainterPath()
+                            dash_path.addRoundedRect(QRectF(dash_x, dash_y, dash_w, rail_h),
+                                                     rail_h / 2.0, rail_h / 2.0)
+                            painter.fillPath(dash_path, dash_col)
 
             # 拖拽时明确显示“将插入到这里”的位置指示线。
             if self._drop_indicator_active:
@@ -805,6 +1037,7 @@ class CustomTabBar(QTabBar):
                         pass
                 idx = self.tabAt(event.pos())
                 if idx >= 0:
+                    self._win_drag_origin = None
                     cs = self.main_window._content_stack_for(self._owner_tw())
                     if cs is not None and idx < cs.count():
                         self._press_content = cs.widget(idx)
@@ -812,6 +1045,9 @@ class CustomTabBar(QTabBar):
                         self._press_index = idx
                         self._press_pos = event.pos()
                         self._drag_button = Qt.LeftButton
+                else:
+                    # 点击标签栏右侧空白区：拖拽移动主窗口（双击仍正常新建标签）
+                    self._win_drag_origin = event.globalPos()
             elif event.button() == Qt.RightButton and self.main_window is not None:
                 if hasattr(self.main_window, 'set_active_pane_to_group'):
                     try:
@@ -845,8 +1081,19 @@ class CustomTabBar(QTabBar):
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        # 悬停追踪：更新鼠标下的标签索引（供关闭按钮显示等）
-        self.hovered_tab = self.tabAt(event.pos())
+        # 悬停追踪：更新鼠标下的标签索引，仅在活动/悬停标签显露关闭按钮
+        new_hover = self.tabAt(event.pos())
+        if new_hover != self.hovered_tab:
+            self.hovered_tab = new_hover
+            self._sync_close_visibility()
+        # 在标签栏空白处按住左键拖动 → 原生拖动主窗口
+        if getattr(self, '_win_drag_origin', None) is not None and (event.buttons() & Qt.LeftButton):
+            from PyQt5.QtWidgets import QApplication
+            if (event.globalPos() - self._win_drag_origin).manhattanLength() >= QApplication.startDragDistance():
+                self._win_drag_origin = None
+                start_native_window_drag(self)
+                event.accept()
+                return
         # 拖拽判定：左键按住并移动超过阈值 → 进入拖拽，显示跟随光标的浮动预览
         expected_btn = None
         if self._drag_button == Qt.LeftButton:
@@ -918,6 +1165,7 @@ class CustomTabBar(QTabBar):
             prev.hide()
 
     def mouseReleaseEvent(self, event):
+        self._win_drag_origin = None
         if event.button() == Qt.MiddleButton:
             # 与 VS Code、浏览器一致：中键点击标签即关闭
             index = self.tabAt(event.pos())
@@ -1045,8 +1293,18 @@ class CustomTabBar(QTabBar):
         return False
     
     def event(self, event):
-        # 拦截所有事件，确保双击事件能被处理
-        if self._multi_row and event.type() == QEvent.ToolTip:
+        # 拦截悬停与双击事件，确保鼠标在子控件（如关闭按钮）上移动时仍准确同步悬停态
+        ev_type = event.type()
+        if ev_type == QEvent.HoverMove:
+            new_hover = self.tabAt(event.pos())
+            if new_hover != self.hovered_tab:
+                self.hovered_tab = new_hover
+                self._sync_close_visibility()
+        elif ev_type == QEvent.HoverLeave:
+            if self.hovered_tab != -1:
+                self.hovered_tab = -1
+                self._sync_close_visibility()
+        if self._multi_row and ev_type == QEvent.ToolTip:
             index = self.tabAt(event.pos())
             if index >= 0 and self.tabToolTip(index):
                 QToolTip.showText(event.globalPos(), self.tabToolTip(index), self, self.tabRect(index))
@@ -1125,18 +1383,24 @@ class CustomTabBar(QTabBar):
     
     def leaveEvent(self, event):
         """鼠标离开标签栏"""
-        self.hovered_tab = -1
+        if self.hovered_tab != -1:
+            self.hovered_tab = -1
+            self._sync_close_visibility()
         super().leaveEvent(event)
     
     def _make_close_btn(self, index):
-        """创建关闭按钮，始终可见，hover 时变灰"""
-        from PyQt5.QtWidgets import QStyle
+        """创建关闭按钮：固定预留空间避免抖动，默认仅在活动或悬停标签显现，消除满屏 × 视觉噪音。"""
+        from PyQt5.QtWidgets import QGraphicsOpacityEffect, QStyle
         close_btn = QToolButton(self)
         close_btn.setToolTip(tr('关闭标签'))
         scale = float(getattr(getattr(self, 'main_window', None), 'dpi_scale', 1.0))
         tab_close_btn_size = max(16, int(16 * scale))
         _set_tool_icon(close_btn, 'window-close', QStyle.SP_TitleBarCloseButton, max(12, int(12 * scale)))
         close_btn.setFixedSize(tab_close_btn_size, tab_close_btn_size)
+        effect = QGraphicsOpacityEffect(close_btn)
+        effect.setOpacity(1.0 if index == self.currentIndex() else 0.0)
+        close_btn.setGraphicsEffect(effect)
+        close_btn._close_opacity = effect
         _theme.bind_style(close_btn, """
             QToolButton {
                 border: none;
@@ -1162,6 +1426,23 @@ class CustomTabBar(QTabBar):
         close_btn.clicked.connect(_on_click)
         return close_btn
 
+    def _sync_close_visibility(self):
+        """仅让当前活动标签与鼠标悬停标签显示关闭图标，保持其余标签安静整洁。"""
+        current = self.currentIndex()
+        hovered = getattr(self, 'hovered_tab', -1)
+        changed = False
+        for index in range(self.count()):
+            button = self.tabButton(index, QTabBar.RightSide)
+            effect = getattr(button, '_close_opacity', None) if button is not None else None
+            if effect is None:
+                continue
+            target = 0.95 if (index == current or index == hovered) else 0.0
+            if effect.opacity() != target:
+                effect.setOpacity(target)
+                changed = True
+        if changed:
+            self.update()
+
     def _sync_close_icons(self, *_args):
         """当前标签的关闭按钮按当前标签文字色着色（深色主题的当前标签是白底），其余按主题图标色。"""
         from PyQt5.QtWidgets import QStyle
@@ -1174,6 +1455,7 @@ class CustomTabBar(QTabBar):
             tone = 'tab-active' if index == current else ''
             if spec[3] != tone:
                 _set_tool_icon(button, spec[0], QStyle.StandardPixmap(spec[1]), spec[2], tone or None)
+        self._sync_close_visibility()
 
     def tabInserted(self, index):
         """标签添加时自动附加关闭按钮"""
