@@ -31,29 +31,33 @@ class SimplePathBar(QWidget):
     activated = pyqtSignal()
 
     _S_BAR  = ("SimplePathBar { background: @editor-bg; border: none; }")
-    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1px solid @focus-border; border-radius: 4px;"
-               " color: @input-fg; padding: 0px 7px; selection-background-color: @selection-bg;"
+    _S_EDIT = ("QLineEdit { background: @input-bg; border: 1.5px solid @focus-border; border-radius: 6px;"
+               " color: @input-fg; padding: 0px 8px; selection-background-color: @selection-bg;"
                " selection-color: @selection-fg; }")
 
     # 绘制配色取主题令牌（普通段淡色，当前段与悬停段高亮）
     _CHEVRON   = '\u203a'    # ›
-    _PAD       = 6           # 段内文字左右内边距
+    _PAD       = 7           # 段内文字左右内边距
     _SEP_W     = 16          # 分隔符宽度
     _MARGIN_X  = 8           # Windows 11 式圆角地址框与控件边缘的距离
     _MARGIN_Y  = 4
+    _ACTION_W  = 24          # 右侧快捷操作按钮宽度
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_path = ''
         self._segments = []            # [(显示名, 完整路径), …] 全部层级
         self._display_regions = []     # 绘制时记录的命中区: dict(kind,x0,x1,payload,label,is_current)
+        self._action_regions = []      # 右侧内置快捷按钮命中区: dict(kind,x0,x1,tooltip,enabled)
         self._hover_idx = -1
+        self._hover_action = ''
         self._in_edit = False
         self._pane_active = False
         self._split_indicator = False
         self._completer = None         # 编辑模式路径自动补全（首次进入编辑时惰性创建）
         self._press_pos = None         # 左键按下位置（用于拖拽判定）
         self._press_idx = -1           # 按下时命中的区索引
+        self._press_action = ''        # 按下时命中的内置快捷按钮
         self._dragging = False
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)    # hover 高亮需要
@@ -167,11 +171,47 @@ class SimplePathBar(QWidget):
                 return i
         return -1
 
+    def _action_at(self, x):
+        for r in self._action_regions:
+            if r['x0'] <= x < r['x1']:
+                return r
+        return None
+
+    def _parent_path(self):
+        path = str(self._current_path or '').strip()
+        if not path or path.startswith(('shell:', '::')):
+            return ''
+        norm = os.path.normpath(path)
+        parent = os.path.dirname(norm)
+        if not parent or os.path.normcase(parent) == os.path.normcase(norm):
+            return ''
+        return parent
+
+    def _copy_current_path(self, separator=None):
+        if not self._current_path:
+            return
+        mw = self.window()
+        if separator is None:
+            cfg = getattr(mw, 'config', None)
+            separator = cfg.get('breadcrumb_copy_separator', '/') if isinstance(cfg, dict) else '\\'
+        text = self.get_path_for_copy(separator) if not self._current_path.startswith(('shell:', '::')) else self._current_path
+        QApplication.clipboard().setText(text)
+        try:
+            from .widgets import show_toast
+            show_toast(self, tr("复制成功"), tr("路径: {}").format(text), level="info")
+        except Exception:
+            pass
+
+    def _go_up_parent(self):
+        parent = self._parent_path()
+        if parent:
+            self.pathChanged.emit(parent)
+
     def paintEvent(self, event):
         if self._in_edit:
             return
-        from PyQt5.QtGui import QPainter
-        from PyQt5.QtCore import QRectF
+        from PyQt5.QtGui import QPainter, QFont, QPen
+        from PyQt5.QtCore import QPointF, QRectF
         painter = QPainter(self)
         painter.fillRect(self.rect(), _theme.qcolor('editor-bg'))
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -180,13 +220,31 @@ class SimplePathBar(QWidget):
         if self._split_indicator:
             token = 'focus-border' if self._pane_active else 'pane-inactive-border'
             painter.fillRect(0, self.height() - 2, self.width(), 2, _theme.qcolor(token))
-        painter.setPen(_theme.qcolor('input-border'))
+        box_border = ('focus-border' if (self._split_indicator and self._pane_active)
+                      else 'input-border')
+        painter.setPen(QPen(_theme.qcolor(box_border), 1.5 if (self._split_indicator and self._pane_active) else 1.0))
         painter.setBrush(_theme.qcolor('input-bg'))
-        painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0)
+        painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
         painter.setFont(self._font)
         fm = painter.fontMetrics()
         y = int(box.top() + (box.height() + fm.ascent() - fm.descent()) / 2)
+
+        # 右侧内置快捷按钮（返回上级 + 复制路径）
+        action_regions = []
         right_limit = box.right() - 4
+        if self._current_path and box.width() >= 180:
+            aw = self._ACTION_W
+            ax = box.right() - 3 - aw
+            action_regions.append({'kind': 'copy', 'x0': ax, 'x1': ax + aw,
+                                   'tooltip': tr("复制路径")})
+            right_limit = ax - 2
+            if self._parent_path():
+                ax_up = ax - aw - 2
+                action_regions.append({'kind': 'up', 'x0': ax_up, 'x1': ax_up + aw,
+                                       'tooltip': tr("返回上级目录")})
+                right_limit = ax_up - 2
+        self._action_regions = action_regions
+
         regions = []
         parts = self._segments
         if not parts:
@@ -202,13 +260,13 @@ class SimplePathBar(QWidget):
         pad = self._PAD
         sep_w = self._SEP_W
         chevron = self._CHEVRON
-        x = box.left() + 3
+        x = box.left() + 4
 
         def hover_bg(x0, x1):
             painter.save()
             painter.setPen(Qt.NoPen)
             painter.setBrush(col_hover)
-            painter.drawRoundedRect(QRectF(float(x0), box.top() + 3.0, float(x1 - x0), box.height() - 6.0), 3.0, 3.0)
+            painter.drawRoundedRect(QRectF(float(x0), box.top() + 3.0, float(x1 - x0), box.height() - 6.0), 4.0, 4.0)
             painter.restore()
 
         idx = 0
@@ -235,12 +293,15 @@ class SimplePathBar(QWidget):
             x += sep_w
             idx += 1
 
+        bold_font = QFont(self._font)
+        bold_font.setWeight(QFont.DemiBold)
         for i, (label, full) in enumerate(display_parts):
             if i > 0:
                 # 分隔符下拉列出左侧段的子文件夹（即当前段的同级）
                 parent = display_parts[i - 1][1]
                 if self._hover_idx == idx and parent:
                     hover_bg(x, x + sep_w)
+                painter.setFont(self._font)
                 painter.setPen(col_sep)
                 painter.drawText(x + (sep_w - fm.horizontalAdvance(chevron)) // 2, y, chevron)
                 regions.append({'kind': 'separator', 'x0': x, 'x1': x + sep_w,
@@ -248,9 +309,12 @@ class SimplePathBar(QWidget):
                 x += sep_w
                 idx += 1
             is_current = (full == self._current_path)
+            seg_font = bold_font if is_current else self._font
+            painter.setFont(seg_font)
+            seg_fm = painter.fontMetrics()
             max_text_w = max(0, right_limit - x - pad * 2)
             shown = self._elide_crumb_text(label, is_current=is_current, max_text_width=max_text_w)
-            w = fm.horizontalAdvance(shown) + pad * 2
+            w = seg_fm.horizontalAdvance(shown) + pad * 2
             hovered = (self._hover_idx == idx)
             if hovered:
                 hover_bg(x, x + w)
@@ -260,6 +324,28 @@ class SimplePathBar(QWidget):
                             'payload': full, 'label': label, 'is_current': is_current})
             x += w
             idx += 1
+
+        # 绘制右侧快捷操作图标（极简线条，复用主题前景色）
+        for act in action_regions:
+            x0, x1 = act['x0'], act['x1']
+            is_hot = (self._hover_action == act['kind'])
+            if is_hot:
+                hover_bg(x0, x1)
+            pen = QPen(col_active if is_hot else col_seg, 1.35)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            cx = (x0 + x1) / 2.0
+            cy = box.center().y() + 0.5
+            if act['kind'] == 'up':
+                painter.drawLine(QPointF(cx, cy - 4.0), QPointF(cx, cy + 4.0))
+                painter.drawLine(QPointF(cx - 3.5, cy - 0.5), QPointF(cx, cy - 4.0))
+                painter.drawLine(QPointF(cx + 3.5, cy - 0.5), QPointF(cx, cy - 4.0))
+            elif act['kind'] == 'copy':
+                painter.drawRoundedRect(QRectF(cx - 4.0, cy - 2.0, 6.0, 6.5), 1.2, 1.2)
+                painter.drawLine(QPointF(cx - 1.5, cy - 4.5), QPointF(cx + 4.0, cy - 4.5))
+                painter.drawLine(QPointF(cx + 4.0, cy - 4.5), QPointF(cx + 4.0, cy + 1.5))
 
         self._display_regions = regions
         painter.end()
@@ -283,10 +369,17 @@ class SimplePathBar(QWidget):
                     self._press_idx = -1
                     drag.exec_(Qt.CopyAction | Qt.MoveAction)
                     return
-        idx = self._region_at(int(event.pos().x()))
-        if idx != self._hover_idx:
+        ex = int(event.pos().x())
+        act = self._action_at(ex)
+        act_kind = act['kind'] if act is not None else ''
+        idx = -1 if act is not None else self._region_at(ex)
+        if idx != self._hover_idx or act_kind != self._hover_action:
             self._hover_idx = idx
-            if idx >= 0:
+            self._hover_action = act_kind
+            if act is not None:
+                self.setCursor(Qt.PointingHandCursor)
+                self.setToolTip(act.get('tooltip') or '')
+            elif idx >= 0:
                 r = self._display_regions[idx]
                 clickable = (r['kind'] == 'segment' or
                              (r['kind'] == 'separator' and r['payload']) or
@@ -302,8 +395,11 @@ class SimplePathBar(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and not self._in_edit:
             self.activated.emit()
+            ex = int(event.pos().x())
+            act = self._action_at(ex)
             self._press_pos = event.pos()
-            self._press_idx = self._region_at(int(event.pos().x()))
+            self._press_action = act['kind'] if act is not None else ''
+            self._press_idx = -1 if act is not None else self._region_at(ex)
             self._dragging = False
         super().mousePressEvent(event)
 
@@ -316,12 +412,25 @@ class SimplePathBar(QWidget):
             return super().mouseReleaseEvent(event)
         was_dragging = self._dragging
         press_idx = self._press_idx
+        press_action = self._press_action
         self._press_pos = None
         self._press_idx = -1
+        self._press_action = ''
         self._dragging = False
         if was_dragging:
             return super().mouseReleaseEvent(event)
-        idx = self._region_at(int(event.pos().x()))
+        ex = int(event.pos().x())
+        act = self._action_at(ex)
+        if press_action:
+            if act is not None and act['kind'] == press_action:
+                if press_action == 'copy':
+                    self._copy_current_path()
+                elif press_action == 'up':
+                    self._go_up_parent()
+            return super().mouseReleaseEvent(event)
+        if act is not None:
+            return super().mouseReleaseEvent(event)
+        idx = self._region_at(ex)
         if idx < 0:
             # 空白区域 → 进入编辑模式（与旧行为一致）
             if press_idx < 0:
@@ -346,11 +455,40 @@ class SimplePathBar(QWidget):
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event):
-        if self._hover_idx != -1:
+        if self._hover_idx != -1 or self._hover_action:
             self._hover_idx = -1
+            self._hover_action = ''
             self.setToolTip('')
             self.update()
         super().leaveEvent(event)
+
+    def contextMenuEvent(self, event):
+        if self._in_edit or not self._current_path:
+            return super().contextMenuEvent(event)
+        menu = QMenu(self)
+        copy_default = menu.addAction(tr("复制路径"))
+        copy_default.triggered.connect(lambda: self._copy_current_path())
+        if not self._current_path.startswith(('shell:', '::')):
+            copy_slash = menu.addAction(tr("复制路径 (/)"))
+            copy_slash.triggered.connect(lambda: self._copy_current_path('/'))
+            copy_backslash = menu.addAction(tr("复制路径 (\\)"))
+            copy_backslash.triggered.connect(lambda: self._copy_current_path('\\'))
+        menu.addSeparator()
+        edit_act = menu.addAction(tr("编辑地址"))
+        edit_act.triggered.connect(self.enter_edit_mode)
+        parent = self._parent_path()
+        if parent:
+            up_act = menu.addAction(tr("返回上级目录"))
+            up_act.triggered.connect(self._go_up_parent)
+        mw = self.window()
+        if mw is not None and hasattr(mw, 'add_new_tab'):
+            menu.addSeparator()
+            new_tab_act = menu.addAction(tr("在新标签页中打开"))
+            new_tab_act.triggered.connect(
+                lambda: mw.add_new_tab(self._current_path, is_shell=self._current_path.startswith('shell:'))
+            )
+        exec_menu(menu, event.globalPos())
+        event.accept()
 
     def get_path_for_copy(self, separator='\\'):
         p = self._current_path
@@ -439,7 +577,11 @@ class SimplePathBar(QWidget):
                 return parts
 
             fm = self.fontMetrics()
-            avail = max(120, int(self.width() or 0) - 2 * self._MARGIN_X - 12)
+            box_w = max(0, int(self.width() or 0) - 2 * self._MARGIN_X)
+            reserved = 0
+            if self._current_path and box_w >= 180:
+                reserved = self._ACTION_W * (2 if self._parent_path() else 1) + 10
+            avail = max(100, box_w - 14 - reserved)
             sep_w = 18
             ellipsis_w = max(24, fm.horizontalAdvance('...') + 8)
 

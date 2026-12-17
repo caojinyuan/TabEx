@@ -3,8 +3,8 @@
 # 版本号唯一来源：程序、打包脚本 2_build_exe.bat 与旧版本的检查更新都读取这一行。
 APP_VERSION = "4.47"
 
-# Set to True and restart (or rebuild the executable) to enable these features.
-ENABLE_AI_MCP = False
+# Set to False and restart (or rebuild the executable) to disable these features.
+ENABLE_AI_MCP = True
 
 from tabexplorer.optional_components import activate_optional_component_paths
 
@@ -15,7 +15,10 @@ if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()
     import sys
-    if len(sys.argv) > 1 and sys.argv[1] == '--shell-worker':
+    if len(sys.argv) > 1 and sys.argv[1] == '--mcp-server':
+        from tabexplorer.mcp_server import main
+        sys.exit(main(sys.argv[2:]))
+    elif len(sys.argv) > 1 and sys.argv[1] == '--shell-worker':
         from tabexplorer.shell_worker_process import main
         sys.exit(main())
     elif len(sys.argv) == 4 and sys.argv[1] == '--shell-recycle-worker':

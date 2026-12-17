@@ -87,7 +87,11 @@ class TitleShortcutBar(QWidget):
         self._layout.setSpacing(2)
 
         self._hint_label = QLabel(tr("拖入应用或快捷方式"))
-        _theme.bind_style(self._hint_label, "QLabel { color: #666; font-size: 9pt; padding: 0 4px; }")
+        _theme.bind_style(
+            self._hint_label,
+            "QLabel { color: @fg-muted; font-size: 8.5pt; padding: 2px 8px;"
+            " border: 1px dashed @chrome-border; border-radius: 6px; background: @cc-bg; }"
+        )
         self._hint_label.setAcceptDrops(True)
         self._hint_label.installEventFilter(self)
         self._layout.addWidget(self._hint_label)

@@ -34,6 +34,16 @@ _TOOL_ICON_FILES = {
     'process-stop': 'square', 'accessories-calculator': 'calculator',
     'app-cmd': 'terminal', 'app-powershell': 'square-terminal', 'app-git-bash': 'git-fork',
     'app-tortoisegit-log': 'git-branch', 'app-tortoisegit-commit': 'git-commit-horizontal',
+    'menu-command-palette': 'command', 'menu-quick-open': 'zap', 'menu-color-theme': 'palette',
+    'menu-new-file': 'file-plus', 'menu-dir-compare': 'git-compare', 'menu-batch-rename': 'pencil-line',
+    'menu-copy-pane': 'copy', 'menu-move-pane': 'arrow-right-left', 'menu-folder-size': 'hard-drive',
+    'menu-basket-add': 'package-plus', 'menu-basket': 'shopping-basket',
+    'menu-frequent-dirs': 'star', 'menu-sync-browse': 'link-2', 'menu-workspace': 'layout-grid',
+    'menu-undo-workspace': 'rotate-ccw', 'menu-external-tools': 'wrench', 'menu-sliders': 'sliders-horizontal',
+    'menu-device-manager': 'cpu', 'menu-system-props': 'monitor-cog',
+    'menu-screenshot': 'scissors', 'menu-screenshot-history': 'images',
+    'menu-permanent-delete': 'trash-2', 'menu-diagnostics': 'bug',
+    'menu-check-updates': 'download', 'menu-about': 'info',
 }
 _TOOL_ASSET_CACHE = {}
 _TOOL_NATIVE_CACHE = {}
@@ -68,6 +78,8 @@ def _tool_asset_icon(name, tone=None):
     path = os.path.join(root, 'icons', name + '.svg')
     if tone == 'tab-active':
         color = _theme.color('tab-active-icon-fg') or _theme.icon_color()
+    elif tone == 'danger':
+        color = '#f87171' if _theme.is_dark() else '#dc2626'
     else:
         color = _theme.icon_color() if tone is None else None
     if color:
@@ -185,6 +197,37 @@ def _refresh_themed_icon(widget):
     _set_tool_icon(widget, theme_name, QStyle.StandardPixmap(fallback), size, tone or None)
 
 
+def _set_action_icon(action, theme_name, fallback=None, tone=None):
+    """为菜单项或子菜单设置随主题自适应的工具图标。"""
+    from PyQt5.QtGui import QIcon
+    icon = QIcon()
+    if theme_name in _TOOL_ICON_FILES:
+        icon = _tool_asset_icon(_TOOL_ICON_FILES[theme_name], tone)
+    if icon.isNull():
+        if fallback is not None:
+            icon = QApplication.style().standardIcon(fallback)
+        else:
+            icon = QIcon.fromTheme(theme_name)
+    action.setIcon(icon)
+    action.setProperty('tabexIconSpec', [theme_name, int(fallback) if fallback is not None else -1, tone or ''])
+
+
+def _refresh_menu_action_icons(menu):
+    """递归刷新菜单及其子菜单中带有 tabexIconSpec 的图标。"""
+    if menu is None:
+        return
+    from PyQt5.QtWidgets import QStyle
+    for action in menu.actions():
+        spec = action.property('tabexIconSpec')
+        if spec:
+            theme_name, fallback_val, tone = spec
+            fallback = QStyle.StandardPixmap(fallback_val) if fallback_val >= 0 else None
+            _set_action_icon(action, theme_name, fallback, tone or None)
+        submenu = action.menu()
+        if submenu is not None:
+            _refresh_menu_action_icons(submenu)
+
+
 _theme.add_widget_hook(_refresh_themed_icon)
 
 
@@ -218,49 +261,52 @@ class ToastMessage(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.destroyed.connect(lambda: _active_toasts.remove(self) if self in _active_toasts else None)
 
-        bg_map = {
-            "info": "#1767b5",
-            "warning": "#946000",
-            "error": "#b42318",
-            "critical": "#b42318",
-            "success": "#18733b",
+        accent_map = {
+            "info": "#2563EB",
+            "warning": "#D97706",
+            "error": "#DC2626",
+            "critical": "#DC2626",
+            "success": "#16A34A",
         }
-        bg_color = bg_map.get(level, bg_map['info'])
+        self._accent_color = accent_map.get(level, accent_map['info'])
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 10, 12, 10)
+        layout.setSpacing(5)
 
-        # 标题行（标题 + 倒计时）
+        # 标题行（标题 + 倒计时 + 关闭按钮）
         title_layout = QHBoxLayout()
         title_layout.setContentsMargins(0, 0, 0, 0)
         title_layout.setSpacing(8)
-        
+
         title_label = QLabel(title)
         title_label.setTextFormat(Qt.PlainText)
         title_label.setWordWrap(True)
-        title_label.setStyleSheet("font-weight: bold; color: #ffffff; background: transparent;")
+        _theme.bind_style(title_label, "font-weight: 600; color: @widget-fg; background: transparent;")
         title_layout.addWidget(title_label)
-        
+
         title_layout.addStretch()
-        
+
         self.countdown_label = QLabel(f"{self.remaining_seconds}s")
-        self.countdown_label.setStyleSheet("color: #ffffff; background: transparent; font-size: 11px;")
+        _theme.bind_style(self.countdown_label,
+                          "color: @fg-muted; background: @cc-bg; border-radius: 4px;"
+                          " padding: 1px 5px; font-size: 10px;")
         title_layout.addWidget(self.countdown_label)
         from PyQt5.QtWidgets import QStyle
         self.close_button = QToolButton(self)
         self.close_button.setToolTip(tr('关闭'))
-        self.close_button.setFixedSize(24, 24)
-        _set_tool_icon(self.close_button, 'window-close', QStyle.SP_TitleBarCloseButton, 14, tone='dark')
+        self.close_button.setFixedSize(22, 22)
+        _set_tool_icon(self.close_button, 'window-close', QStyle.SP_TitleBarCloseButton, 13)
         self.close_button.clicked.connect(self.close)
         title_layout.addWidget(self.close_button)
-        
+
         layout.addLayout(title_layout)
-        
+
         msg_label = QLabel(message)
         msg_label.setTextFormat(Qt.PlainText)
         msg_label.setWordWrap(True)
-        msg_label.setStyleSheet("color: #ffffff; background: transparent;")
+        _theme.bind_style(msg_label, "color: @fg-muted; background: transparent;")
         msg_label.setMinimumWidth(0)
         msg_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
@@ -271,7 +317,7 @@ class ToastMessage(QWidget):
             self.action_button.setText(action_text)
             self.action_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             self.action_button.setToolTip(action_text)
-            _set_tool_icon(self.action_button, 'document-open', QStyle.SP_DirOpenIcon, 16, tone='dark')
+            _set_tool_icon(self.action_button, 'document-open', QStyle.SP_DirOpenIcon, 15)
 
             def activate():
                 self.close()
@@ -281,12 +327,13 @@ class ToastMessage(QWidget):
             layout.addWidget(self.action_button, 0, Qt.AlignRight)
 
         self.setObjectName('tabexToast')
-        self.setStyleSheet(
-            f"QWidget#tabexToast {{ background: {bg_color}; border: 1px solid rgba(0, 0, 0, 40); border-radius: 6px; }}"
-            "QToolButton { color: #202020; background: #ffffff; padding: 3px; border: 1px solid #d3deea; border-radius: 3px; }"
-            "QToolButton:hover { background: #edf3f9; }"
-            "QToolButton:pressed { background: #d9e4f0; }"
-            "QToolButton:focus { border-color: #202020; }"
+        _theme.bind_style(
+            self,
+            "QToolButton { color: @widget-fg; background: transparent; padding: 2px 6px;"
+            " border: 1px solid transparent; border-radius: 5px; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; border-color: @chrome-border; }"
+            "QToolButton:pressed { background: @toolbar-active-bg; }"
+            "QToolButton:focus { border-color: @focus-border; }"
         )
 
         # 倒计时定时器（每秒更新一次）
@@ -299,6 +346,23 @@ class ToastMessage(QWidget):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.close)
         self._timer.start(self.duration)
+
+    def paintEvent(self, event):
+        from PyQt5.QtCore import QRectF
+        from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        card = QPainterPath()
+        card.addRoundedRect(rect, 8.0, 8.0)
+        painter.fillPath(card, _theme.qcolor('widget-bg'))
+        painter.save()
+        painter.setClipPath(card)
+        painter.fillRect(QRectF(0.0, 0.0, 4.5, float(self.height())), QColor(self._accent_color))
+        painter.restore()
+        painter.setPen(QPen(_theme.qcolor('widget-border'), 1.0))
+        painter.drawPath(card)
+        painter.end()
 
     def _update_countdown(self):
         """更新倒计时显示"""

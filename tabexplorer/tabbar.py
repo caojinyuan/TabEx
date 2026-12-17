@@ -187,8 +187,9 @@ class _GroupChip(QToolButton):
     def set_group(self, text, color, tooltip, has_name):
         self.has_group_name = has_name
         background, foreground = _theme.group_chip_colors(color)
-        style = (f"QToolButton {{ background: {background}; color: {foreground}; border: none; border-radius: 5px;"
-                 f" padding: 2px 5px; font-size: 8pt; font-weight: bold; }}")
+        style = (f"QToolButton {{ background: {background}; color: {foreground}; border: 1px solid transparent;"
+                 f" border-radius: 6px; padding: 2px 6px; font-size: 8pt; font-weight: bold; }}"
+                 f"QToolButton:hover {{ border-color: {foreground}; }}")
         if self.styleSheet() != style:
             self.setStyleSheet(style)
         self.setText(text)
@@ -897,12 +898,12 @@ class CustomTabBar(QTabBar):
             prev.setAttribute(Qt.WA_ShowWithoutActivating, True)
             self._drag_preview = prev
         cross = (dest_tw is not None and dest_tw is not self._owner_tw())
-        border = "#4a90d9" if cross else "#b0b0b0"
+        border_token = "@focus-border" if cross else "@widget-border"
         title = getattr(self, '_press_title', '') or tr("标签页")
         prefix = "\u21a6 " if cross else ""  # ↦ 表示将转移到另一组
         prev.setStyleSheet(_theme.qss(
-            f"QLabel {{ background: #ffffff; border: 1px solid {border};"
-            f" border-radius: 4px; padding: 4px 10px; color: #202020; font-size: 12px; }}"
+            f"QLabel {{ background: @widget-bg; border: 1.5px solid {border_token};"
+            f" border-radius: 6px; padding: 5px 12px; color: @widget-fg; font-size: 12px; font-weight: 500; }}"
         ))
         prev.setText(prefix + title)
         prev.adjustSize()

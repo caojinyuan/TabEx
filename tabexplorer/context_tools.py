@@ -21,7 +21,8 @@ from PyQt5.QtWidgets import (
 from .debuglog import debug_print
 from .i18n import tr
 from .system import _retain_thread_until_finished
-from .widgets import show_toast
+from .title_shortcuts import TitleShortcutBar, uniform_icon
+from .widgets import _set_action_icon, _TOOL_NATIVE_CACHE, show_toast
 
 _tool_readiness = {}
 
@@ -227,14 +228,28 @@ def launch_context_tool(owner, tool, context):
     return worker
 
 
+def _external_tool_icon(resolved):
+    if resolved and os.path.isfile(resolved):
+        key = ('external', os.path.normcase(resolved))
+        if key not in _TOOL_NATIVE_CACHE:
+            extracted = TitleShortcutBar._extract_icon_fast(resolved)
+            _TOOL_NATIVE_CACHE[key] = uniform_icon(extracted) if extracted is not None and not extracted.isNull() else None
+        cached = _TOOL_NATIVE_CACHE.get(key)
+        if cached is not None and not cached.isNull():
+            return cached
+    return None
+
+
 def populate_tools_menu(menu, tools, context, owner):
     menu.clear()
     for tool in tools:
         action = menu.addAction(str(tool.get('name', tr("外部工具"))))
+        resolved_path = ''
         try:
             args, cwd = prepare_tool(tool, context)
             action.setToolTip(subprocess.list2cmdline(args) + '\n' + cwd)
             resolved, error = _tool_readiness.get(tool['program'], ('', ''))
+            resolved_path = resolved
             if error:
                 action.setEnabled(False)
                 action.setProperty('unavailable_reason', error)
@@ -247,6 +262,11 @@ def populate_tools_menu(menu, tools, context, owner):
             action.setEnabled(False)
             action.setProperty('unavailable_reason', str(error))
             action.setToolTip(str(error))
+        icon = _external_tool_icon(resolved_path)
+        if icon is not None:
+            action.setIcon(icon)
+        else:
+            _set_action_icon(action, 'menu-external-tools')
 
 
 class ContextToolsDialog(QDialog):

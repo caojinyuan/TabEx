@@ -726,23 +726,107 @@ _DECLARATION = re.compile(r'([A-Za-z-]+)(\s*:\s*)([^;{}]*)')
 _COLOR = re.compile(r'#[0-9A-Fa-f]{3,8}\b|\b(?:white|black)\b')
 _TOKEN = re.compile(r'@([a-z][a-z0-9-]*)')
 
-# 主窗口及其子窗口共用的菜单、提示、滚动条样式（VS Code 风格）
+# 主窗口及其子窗口共用的菜单、提示、滚动条样式（Windows 11 / VS Code 现代风格）
 GLOBAL_CSS = """
-QMenu { background-color: @menu-bg; color: @menu-fg; border: 1px solid @menu-border; padding: 4px 0px; }
-QMenu::item { background: transparent; color: @menu-fg; padding: 5px 24px 5px 12px; margin: 0px 4px;
+QMenu { background-color: @menu-bg; color: @menu-fg; border: 1px solid @menu-border; border-radius: 6px; padding: 4px 2px; }
+QMenu::item { background: transparent; color: @menu-fg; padding: 6px 24px 6px 12px; margin: 1px 4px;
               border: 1px solid transparent; border-radius: 4px; }
 QMenu::item:selected { background: @menu-selection-bg; color: @menu-selection-fg; border-color: @menu-selection-border; }
 QMenu::item:disabled { color: @fg-disabled; background: transparent; border-color: transparent; }
 QMenu::separator { height: 1px; background: @menu-separator; margin: 4px 10px; }
-QToolTip { background-color: @tooltip-bg; color: @tooltip-fg; border: 1px solid @tooltip-border; padding: 4px 6px; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 0px; border: none; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 0px; border: none; }
-QScrollBar::handle:vertical { background: @scrollbar-bg; min-height: 24px; border: none; }
-QScrollBar::handle:horizontal { background: @scrollbar-bg; min-width: 24px; border: none; }
+QToolTip { background-color: @tooltip-bg; color: @tooltip-fg; border: 1px solid @tooltip-border; border-radius: 5px; padding: 5px 8px; }
+QScrollBar:vertical { background: transparent; width: 9px; margin: 2px 1px; border: none; }
+QScrollBar:horizontal { background: transparent; height: 9px; margin: 1px 2px; border: none; }
+QScrollBar::handle:vertical { background: @scrollbar-bg; min-height: 24px; border: none; border-radius: 3px; }
+QScrollBar::handle:horizontal { background: @scrollbar-bg; min-width: 24px; border: none; border-radius: 3px; }
 QScrollBar::handle:hover { background: @scrollbar-hover-bg; }
 QScrollBar::handle:pressed { background: @scrollbar-active-bg; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; border: none; background: none; }
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
+"""
+
+# 弹窗与面板共用的现代卡片/表单样式（跟随主题自动换色）
+DIALOG_CSS = GLOBAL_CSS + """
+QDialog { background-color: @editor-bg; color: @fg; }
+QGroupBox {
+    background-color: @chrome-bg;
+    border: 1px solid @chrome-border;
+    border-radius: 8px;
+    margin-top: 10px;
+    padding: 12px 10px 10px 10px;
+    font-weight: 600;
+    color: @fg;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 10px;
+    padding: 0 6px;
+    color: @fg;
+}
+QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background-color: @input-bg;
+    color: @input-fg;
+    border: 1px solid @input-border;
+    border-radius: 5px;
+    padding: 4px 8px;
+    selection-background-color: @selection-bg;
+    selection-color: @selection-fg;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
+QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: @focus-border;
+}
+QPushButton {
+    background-color: @palette-button;
+    color: @fg;
+    border: 1px solid @chrome-border;
+    border-radius: 6px;
+    padding: 5px 12px;
+}
+QPushButton:hover:!disabled {
+    background-color: @toolbar-hover-bg;
+}
+QPushButton:pressed:!disabled {
+    background-color: @toolbar-active-bg;
+}
+QPushButton:default {
+    background-color: @button-bg;
+    color: @button-fg;
+    border-color: @button-bg;
+}
+QPushButton:default:hover:!disabled {
+    background-color: @button-hover-bg;
+}
+QPushButton:disabled {
+    color: @fg-disabled;
+}
+QTabWidget::pane {
+    border: 1px solid @chrome-border;
+    border-radius: 6px;
+    background-color: @editor-bg;
+    top: -1px;
+}
+QTabWidget > QTabBar::tab {
+    background-color: @chrome-bg;
+    color: @fg-muted;
+    border: 1px solid transparent;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+    padding: 6px 14px;
+    margin-right: 2px;
+}
+QTabWidget > QTabBar::tab:hover:!selected {
+    background-color: @toolbar-hover-bg;
+    color: @fg;
+}
+QTabWidget > QTabBar::tab:selected {
+    background-color: @editor-bg;
+    color: @fg;
+    border: 1px solid @chrome-border;
+    border-bottom-color: @editor-bg;
+    font-weight: 600;
+}
 """
 
 
@@ -757,14 +841,9 @@ def _role_for(prop):
     return None
 
 
-def qss(css):
-    """把按浅色主题书写的样式表换算为当前主题：先换算字面颜色，再填入 @令牌。
-
-    selection-background-color 等强调色保持不变。"""
-    if not css:
-        return css
-    theme_id = _current.id
-    if _current.remap is not None:
+@lru_cache(maxsize=512)
+def _qss_cached(css, theme_id, has_remap):
+    if has_remap:
         def convert(match):
             role = _role_for(match.group(1))
             if role is None:
@@ -776,6 +855,15 @@ def qss(css):
     if '@' in css:
         css = _TOKEN.sub(lambda found: color(found.group(1)) or found.group(0), css)
     return css
+
+
+def qss(css):
+    """把按浅色主题书写的样式表换算为当前主题：先换算字面颜色，再填入 @令牌。
+
+    selection-background-color 等强调色保持不变。"""
+    if not css:
+        return css
+    return _qss_cached(css, _current.id, _current.remap is not None)
 
 
 def bind_style(widget, css):

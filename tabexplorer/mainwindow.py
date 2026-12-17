@@ -50,7 +50,8 @@ from .titlebar import TitlebarMixin
 from .native_titlebar import NativeTitlebar, supported as native_titlebar_supported
 from .preview import file_view_has_focus, is_typing_key, TYPING_GUARD_SECONDS
 from .widgets import (
-    _active_toasts, _build_te_icon, _pinned_tab_icon, ResizableSplitter, _set_tool_icon, show_toast,
+    _active_toasts, _build_te_icon, _pinned_tab_icon, _refresh_menu_action_icons,
+    ResizableSplitter, _set_action_icon, _set_tool_icon, show_toast,
 )
 from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
@@ -1602,6 +1603,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
                                             else tr('同步导航：关'))
             self.split_scope_label.setText(tr('当前操作：{}').format(side))
             self.split_scope_label.setToolTip(path)
+        action = getattr(self, 'create_new_file_action', None)
+        if action is not None:
+            action.setEnabled(local)
+            action.setProperty('unavailable_reason', '' if local else tr('请先打开一个文件夹'))
+            action.setText(_hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'))
         for attr, label, command in (('command_palette_action', '查找功能', 'command_palette'),
                                      ('quick_open_action', '快速打开...', 'quick_open'),
                                      ('color_theme_action', '颜色主题...', 'color_theme'),
@@ -3462,10 +3468,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
             return False
         handlers = {
             'new_tab': lambda: self.add_new_tab(),
+            'duplicate_tab': self.duplicate_current_tab,
             'close_tab': self.close_current_tab,
             'reopen_tab': self.reopen_closed_tab,
             'next_tab': lambda: self._cycle_main_tab(1),
             'prev_tab': lambda: self._cycle_main_tab(-1),
+            'focus_address_bar': self.focus_active_address_bar,
+            'switch_pane': self.switch_active_pane,
+            'create_new_file': self.create_new_file_in_current_dir,
             'switch_tab_number': lambda: self._select_tab_by_number(vk - 0x30),
             'search': self.show_search_dialog,
             'command_palette': lambda: self.show_command_palette(),
@@ -3908,53 +3918,84 @@ class MainWindow(QMainWindow, TitlebarMixin):
         from PyQt5.QtWidgets import QStyle
         self.command_palette_action = menu.addAction(
             _hotkey_hint(self.config, tr('查找功能'), 'command_palette'), lambda: self.show_command_palette())
+        _set_action_icon(self.command_palette_action, 'menu-command-palette', QStyle.SP_FileDialogContentsView)
         self.quick_open_action = menu.addAction(
             _hotkey_hint(self.config, tr('快速打开...'), 'quick_open'), lambda: self.show_quick_open())
+        _set_action_icon(self.quick_open_action, 'menu-quick-open', QStyle.SP_DirOpenIcon)
         self.color_theme_action = menu.addAction(
             _hotkey_hint(self.config, tr('颜色主题...'), 'color_theme'), lambda: self.show_color_theme_picker())
+        _set_action_icon(self.color_theme_action, 'menu-color-theme', QStyle.SP_DialogResetButton)
         menu.addSection(tr('文件操作'))
+        self.create_new_file_action = menu.addAction(
+            _hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'),
+            lambda: self.create_new_file_in_current_dir())
+        _set_action_icon(self.create_new_file_action, 'menu-new-file', QStyle.SP_FileIcon)
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
+        _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
-        menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
+        _set_action_icon(self.directory_compare_action, 'menu-dir-compare', QStyle.SP_FileDialogDetailedView)
+        batch_rename_action = menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
+        _set_action_icon(batch_rename_action, 'menu-batch-rename', QStyle.SP_FileDialogContentsView)
         self.copy_to_other_pane_action = menu.addAction(
             _hotkey_hint(self.config, tr('复制选中项到另一侧'), 'copy_to_other_pane'),
             self.copy_selection_to_other_pane)
+        _set_action_icon(self.copy_to_other_pane_action, 'menu-copy-pane', QStyle.SP_ArrowForward)
         self.move_to_other_pane_action = menu.addAction(
             _hotkey_hint(self.config, tr('移动选中项到另一侧'), 'move_to_other_pane'),
             self.move_selection_to_other_pane)
+        _set_action_icon(self.move_to_other_pane_action, 'menu-move-pane', QStyle.SP_ArrowRight)
         self.undo_file_op_action = menu.addAction(
             _hotkey_hint(self.config, tr('撤销上次重命名/移动'), 'undo_file_op'), self.undo_last_file_operation)
+        _set_action_icon(self.undo_file_op_action, 'edit-undo', QStyle.SP_BrowserReload)
         self.folder_size_action = menu.addAction(
             _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
-        menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
-        menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
+        _set_action_icon(self.folder_size_action, 'menu-folder-size', QStyle.SP_DriveHDIcon)
+        basket_add_action = menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
+        _set_action_icon(basket_add_action, 'menu-basket-add', QStyle.SP_FileDialogNewFolder)
+        basket_action = menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
+        _set_action_icon(basket_action, 'menu-basket', QStyle.SP_DirIcon)
         menu.addSection(tr('导航'))
         self.frequent_dirs_action = menu.addAction(
             _hotkey_hint(self.config, tr('常用目录...'), 'frequent_dirs'), self.show_frequent_dirs)
+        _set_action_icon(self.frequent_dirs_action, 'menu-frequent-dirs', QStyle.SP_DialogOpenButton)
         self.sync_browse_action = menu.addAction(tr('分屏同步浏览'), self.toggle_sync_browse)
         self.sync_browse_action.setCheckable(True)
         self.sync_browse_action.setChecked(bool(getattr(self, '_sync_browse', False)))
-        menu.addAction(tr('工作区'), self.manage_named_workspaces)
+        _set_action_icon(self.sync_browse_action, 'menu-sync-browse', QStyle.SP_DirLinkIcon)
+        workspace_action = menu.addAction(tr('工作区'), self.manage_named_workspaces)
+        _set_action_icon(workspace_action, 'menu-workspace', QStyle.SP_TitleBarNormalButton)
         self.undo_workspace_action = menu.addAction(tr('撤销工作区切换'), lambda: self.undo_workspace_switch())
         self.undo_workspace_action.setEnabled(False)
+        _set_action_icon(self.undo_workspace_action, 'menu-undo-workspace', QStyle.SP_ArrowBack)
         self.external_tools_menu = menu.addMenu(tr('外部工具'))
-        self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(self.external_tools_menu.menuAction(), 'menu-external-tools', QStyle.SP_ComputerIcon)
+        cfg_ext_action = self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(cfg_ext_action, 'menu-sliders', QStyle.SP_FileDialogInfoView)
         self.external_tools_menu.aboutToShow.connect(self._rebuild_external_tools_menu)
         menu.addSection(tr('系统'))
-        menu.addAction(tr('打开设备管理器'),
-                       lambda: self._open_windows_tool('devmgmt.msc', tr('设备管理器')))
-        menu.addAction(tr('打开高级系统设置'),
-                       lambda: self._open_windows_tool('SystemPropertiesAdvanced.exe', tr('高级系统设置')))
+        devmgmt_action = menu.addAction(
+            tr('打开设备管理器'),
+            lambda: self._open_windows_tool('devmgmt.msc', tr('设备管理器')))
+        _set_action_icon(devmgmt_action, 'menu-device-manager', QStyle.SP_ComputerIcon)
+        sysprops_action = menu.addAction(
+            tr('打开高级系统设置'),
+            lambda: self._open_windows_tool('SystemPropertiesAdvanced.exe', tr('高级系统设置')))
+        _set_action_icon(sysprops_action, 'menu-system-props', QStyle.SP_DesktopIcon)
         menu.addSection(tr('截图'))
         self.screenshot_action = menu.addAction(tr('屏幕截图'), lambda: self.start_screenshot(250))
-        menu.addAction(tr('截图历史图库'), self.show_screenshot_history)
+        _set_action_icon(self.screenshot_action, 'menu-screenshot', QStyle.SP_DialogApplyButton)
+        screenshot_hist_action = menu.addAction(tr('截图历史图库'), self.show_screenshot_history)
+        _set_action_icon(screenshot_hist_action, 'menu-screenshot-history', QStyle.SP_DirOpenIcon)
         menu.addSection(tr('危险操作'))
         danger = menu.addAction(tr('永久删除选中项...'), self.permanently_delete_selected)
-        danger.setIcon(self.style().standardIcon(QStyle.SP_MessageBoxWarning))
+        _set_action_icon(danger, 'menu-permanent-delete', QStyle.SP_MessageBoxWarning, tone='danger')
         menu.addSection(tr('诊断'))
         self.export_diagnostics_action = menu.addAction(tr('导出崩溃诊断包...'), self.export_diagnostics)
-        menu.addAction(tr('检查更新...'), lambda: self.check_for_updates(manual=True))
-        menu.addAction(tr('关于 TabEx...'), lambda: self.show_about())
+        _set_action_icon(self.export_diagnostics_action, 'menu-diagnostics', QStyle.SP_MessageBoxInformation)
+        updates_action = menu.addAction(tr('检查更新...'), lambda: self.check_for_updates(manual=True))
+        _set_action_icon(updates_action, 'menu-check-updates', QStyle.SP_BrowserReload)
+        about_action = menu.addAction(tr('关于 TabEx...'), lambda: self.show_about())
+        _set_action_icon(about_action, 'menu-about', QStyle.SP_MessageBoxInformation)
 
     def runtime_information(self):
         import sys
@@ -4000,7 +4041,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             action = self.external_tools_menu.addAction(str(error))
             action.setEnabled(False)
         self.external_tools_menu.addSeparator()
-        self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        cfg_ext_action = self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(cfg_ext_action, 'menu-sliders')
 
     def configure_external_tools(self):
         from .context_tools import configured_tools, ContextToolsDialog
@@ -4552,6 +4594,68 @@ class MainWindow(QMainWindow, TitlebarMixin):
             tw.tabBar().moveTab(new_index, index + 1)
             new_index = index + 1
         return new_index
+
+    def duplicate_current_tab(self):
+        """复制当前活动面板所在的标签页。"""
+        tw = self.get_active_group_tabwidget()
+        _tw, cs, _is_right = self._resolve_group(tw)
+        pane = cs.widget(tw.currentIndex()) if (cs is not None and tw is not None and tw.currentIndex() >= 0) else self.get_active_pane()
+        if pane is None:
+            return -1
+        return self.duplicate_tab(pane, tw)
+
+    def focus_active_address_bar(self):
+        """聚焦当前活动面板的地址栏并进入编辑模式。"""
+        pane = self.get_active_pane()
+        bar = getattr(pane, 'path_bar', None)
+        if bar is not None and hasattr(bar, 'enter_edit_mode'):
+            bar.enter_edit_mode()
+            return True
+        return False
+
+    def switch_active_pane(self):
+        """在左右分屏模式下切换当前活动面板。"""
+        if not getattr(self, '_split_active', False):
+            return False
+        current = self.get_active_pane()
+        target_tw = self.tab_widget if current is self._get_split_pane() else self.split_tab_widget
+        self.set_active_pane_to_group(target_tw)
+        return True
+
+    def create_new_file_in_current_dir(self):
+        """在当前活动面板目录快速创建空白文件并在视图中选中。"""
+        pane = self.get_active_pane()
+        directory = str(getattr(pane, 'current_path', '') or '').strip()
+        if not directory or directory.startswith(('shell:', '::')) or not os.path.isdir(directory):
+            show_toast(self, tr("提示"), tr("请先打开一个本地文件夹"), level="warning")
+            return False
+        name, ok = QInputDialog.getText(self, tr("新建文件"), tr("请输入文件名（例如 notes.md 或 main.py）："))
+        if not ok:
+            return False
+        filename = str(name or '').strip()
+        invalid_chars = set('<>:"/\\|?*')
+        if not filename or filename in ('.', '..') or any(ch in invalid_chars or ord(ch) < 32 for ch in filename):
+            show_toast(self, tr("文件名无效"), tr("文件名包含非法字符或为空"), level="warning")
+            return False
+        target = os.path.join(directory, filename)
+        if os.path.exists(target):
+            show_toast(self, tr("文件已存在"), tr("已存在同名项目: {}").format(filename), level="warning")
+            return False
+        try:
+            with open(target, 'w', encoding='utf-8'):
+                pass
+        except OSError as error:
+            show_toast(self, tr("新建文件失败"), str(error), level="error")
+            return False
+        if hasattr(pane, 'refresh_view'):
+            try:
+                pane.refresh_view()
+            except Exception:
+                pass
+        if hasattr(pane, 'select_file_in_explorer'):
+            QTimer.singleShot(180, lambda p=pane, fn=filename: p.select_file_in_explorer(fn))
+        show_toast(self, tr("已创建文件"), filename, level="success")
+        return True
 
     def move_tab_to_other_group(self, tab, target_tabwidget=None):
         """左侧标签移到右侧分屏（未分屏时开启分屏），右侧标签移回左侧。"""
@@ -5396,7 +5500,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 border: none;
                 border-top-left-radius: {tab_radius}px;
                 border-top-right-radius: {tab_radius}px;
-                margin: {tab_margin_top}px 0px 0px 0px;
+                margin: {tab_margin_top}px 1px 0px 1px;
                 padding: 0px {tab_padding_h}px;
                 height: {tab_height}px;
                 text-align: left;
@@ -5406,17 +5510,24 @@ class MainWindow(QMainWindow, TitlebarMixin):
             }}
             QTabBar::tab:hover:!selected {{
                 background: @toolbar-hover-bg;
+                color: @fg;
+                border-radius: {tab_radius}px;
             }}
             QTabBar::tab:selected {{
                 background: @tab-active-bg;
                 color: @tab-active-fg;
+                font-weight: 600;
                 height: {tab_height - tab_active_indicator_width}px;
                 border: none;
                 border-top: {tab_active_indicator_width}px solid @tab-active-border-top;
-                border-radius: {tab_radius}px;
+                border-top-left-radius: {tab_radius}px;
+                border-top-right-radius: {tab_radius}px;
+                border-bottom-left-radius: 0px;
+                border-bottom-right-radius: 0px;
             }}
             QTabBar[activePane="false"]::tab:selected {{
                 color: @tab-unfocused-active-fg;
+                font-weight: normal;
                 border-top-color: @tab-unfocused-border-top;
             }}
         """
@@ -5522,12 +5633,15 @@ class MainWindow(QMainWindow, TitlebarMixin):
         split_controls_layout.addWidget(self.sync_browse_button)
         split_controls_layout.addWidget(self.compare_directories_button)
         split_controls_layout.addWidget(self.split_scope_label, 1)
-        _theme.bind_style(self.split_controls, 'QToolButton { padding: 4px; border: 1px solid @chrome-border;'
-                          ' border-radius: 4px; color: @fg; background: transparent; }'
+        self.split_controls.setObjectName('tabexSplitControls')
+        _theme.bind_style(self.split_controls,
+                          'QWidget#tabexSplitControls { background: @chrome-bg; border-bottom: 1px solid @chrome-border; }'
+                          'QToolButton { padding: 4px 10px; border: 1px solid @chrome-border;'
+                          ' border-radius: 6px; color: @fg; background: @editor-bg; }'
                           'QToolButton:hover { background: @toolbar-hover-bg; }'
                           'QToolButton:checked { background: @toolbar-checked-bg;'
-                          ' border-color: @toolbar-checked-border; }'
-                          'QLabel { color: @fg-muted; }')
+                          ' border-color: @toolbar-checked-border; font-weight: 600; }'
+                          'QLabel { color: @fg-muted; background: transparent; padding: 0 4px; }')
         self.split_controls.hide()
         main_layout.addWidget(self.split_controls)
 

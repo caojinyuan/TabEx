@@ -19,6 +19,8 @@ _MAX_LIST_ENTRIES = 10000
 _MAX_SEARCH_RESULTS = 100
 _MAX_SEARCH_ENTRIES = 10000
 _MAX_READ_BYTES = 50000
+_MAX_CONTENT_FILE_BYTES = 1024 * 1024
+_MAX_CONTENT_TOTAL_BYTES = 32 * 1024 * 1024
 _SUPPORTED_PROTOCOL_VERSIONS = {
     "2024-11-05",
     "2025-03-26",
@@ -113,6 +115,20 @@ class McpToolService:
                 },
             },
             {
+                "name": "search_content",
+                "description": "Search UTF-8 or GBK text within the active directory, returning matching lines.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "minLength": 1, "maxLength": 256},
+                        "path": {"type": "string", "description": "Optional relative search root."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_SEARCH_RESULTS, "default": 50},
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+            {
                 "name": "read_file",
                 "description": "Read up to 50,000 bytes of a text file under the active directory.",
                 "inputSchema": {
@@ -144,6 +160,8 @@ class McpToolService:
             return self._list_folder(root, arguments)
         if name == "search":
             return self._search(root, arguments)
+        if name == "search_content":
+            return self._search_content(root, arguments)
         if name == "get_properties":
             return self._get_properties(root, arguments)
         if name == "read_file":
@@ -272,6 +290,93 @@ class McpToolService:
             "is_directory": os.path.isdir(path),
             "size": stat.st_size,
             "modified": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(),
+        })
+
+    @classmethod
+    def _search_content(cls, root, arguments):
+        query = arguments.get("query")
+        if not isinstance(query, str) or not query.strip() or len(query) > 256 or "\n" in query or "\r" in query:
+            raise McpToolError("query must contain 1 to 256 characters on one line")
+        limit = arguments.get("limit", 50)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _MAX_SEARCH_RESULTS:
+            raise McpToolError(f"limit must be between 1 and {_MAX_SEARCH_RESULTS}")
+        search_root = cls._resolve_path(root, arguments.get("path"), require_directory=True)
+        results, errors = [], []
+        visited = scanned_bytes = skipped_files = 0
+        truncated = False
+
+        def record_walk_error(error):
+            errors.append(str(error))
+
+        for current, dirs, files in os.walk(search_root, followlinks=False, onerror=record_walk_error):
+            visited += len(dirs)
+            if visited > _MAX_SEARCH_ENTRIES:
+                truncated = True
+                break
+            dirs[:] = sorted(
+                (name for name in dirs if not os.path.islink(os.path.join(current, name))
+                 and cls._is_within(root, os.path.realpath(os.path.join(current, name)))),
+                key=str.casefold,
+            )
+            for name in sorted(files, key=str.casefold):
+                visited += 1
+                if visited > _MAX_SEARCH_ENTRIES:
+                    truncated = True
+                    break
+                candidate = os.path.join(current, name)
+                if os.path.islink(candidate) or not cls._is_within(root, os.path.realpath(candidate)):
+                    skipped_files += 1
+                    continue
+                try:
+                    if not os.path.isfile(candidate):
+                        skipped_files += 1
+                        continue
+                    remaining = _MAX_CONTENT_TOTAL_BYTES - scanned_bytes
+                    if remaining <= 0:
+                        truncated = True
+                        break
+                    with open(candidate, "rb") as source:
+                        size = os.fstat(source.fileno()).st_size
+                        if size > _MAX_CONTENT_FILE_BYTES:
+                            skipped_files += 1
+                            continue
+                        if size > remaining:
+                            truncated = True
+                            break
+                        data = source.read(min(_MAX_CONTENT_FILE_BYTES, remaining))
+                    scanned_bytes += len(data)
+                    if b"\x00" in data:
+                        skipped_files += 1
+                        continue
+                    try:
+                        text = data.decode("utf-8-sig")
+                    except UnicodeDecodeError:
+                        try:
+                            text = data.decode("gbk")
+                        except UnicodeDecodeError:
+                            skipped_files += 1
+                            continue
+                    for line_number, line in enumerate(text.splitlines(), 1):
+                        if query.casefold() in line.casefold():
+                            results.append({
+                                "path": os.path.relpath(candidate, root),
+                                "line": line_number,
+                                "text": line[:1000],
+                                "line_truncated": len(line) > 1000,
+                            })
+                            if len(results) >= limit:
+                                truncated = True
+                                break
+                except OSError as error:
+                    errors.append({"path": os.path.relpath(candidate, root), "error": str(error)})
+                if truncated:
+                    break
+            if truncated:
+                break
+        return cls._json_result({
+            "query": query, "results": results, "visited": min(visited, _MAX_SEARCH_ENTRIES),
+            "scanned_bytes": scanned_bytes, "skipped_files": skipped_files,
+            "truncated": truncated, "errors": errors,
         })
 
     @classmethod
@@ -491,3 +596,43 @@ class McpHttpService:
             server.server_close()
         if thread is not None and thread.is_alive():
             thread.join(timeout=3)
+
+
+def main(argv=None):
+    import argparse
+    import ipaddress
+    import sys
+
+    parser = argparse.ArgumentParser(description="Run the read-only TabEx MCP server without a window")
+    parser.add_argument("--root", required=True, help="directory accessible to MCP clients")
+    parser.add_argument("--host", default="127.0.0.1", help="loopback IPv4 address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="TCP port (default: 8765)")
+    args = parser.parse_args(argv)
+    root = os.path.realpath(args.root)
+    if not os.path.isdir(root):
+        parser.error("--root must be an existing directory")
+    try:
+        host = ipaddress.ip_address(args.host)
+    except ValueError:
+        parser.error("--host must be a loopback IPv4 address")
+    if not isinstance(host, ipaddress.IPv4Address) or not host.is_loopback:
+        parser.error("--host must be a loopback IPv4 address")
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    try:
+        service = McpHttpService(
+            args.host, args.port, os.environ.get("TABEX_MCP_TOKEN", ""),
+            McpToolService(lambda: {"active_directory": root}),
+        )
+        service.start()
+    except (OSError, ValueError) as error:
+        print(f"MCP server start failed: {error}", file=sys.stderr, flush=True)
+        return 1
+    print(f"TabEx MCP listening at http://{args.host}:{args.port}/mcp", flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        service.stop()
+    return 0

@@ -552,16 +552,18 @@ class InterfaceTests(unittest.TestCase):
                 owner.deleteLater()
 
     def test_action_toast_is_nonmodal_clickable_and_pauses_on_hover(self):
-        """各级提示使用明显的实色背景和白字；不抢激活，动作可点击，悬停暂停且关闭清理。"""
+        """各级提示使用主题卡片底色与左侧强调色条；不抢激活，动作可点击，悬停暂停且关闭清理。"""
         from PyQt5.QtWidgets import QWidget, QLabel
         from PyQt5.QtGui import QPalette
         from PyQt5.QtCore import QEvent
         owner = QWidget()
         owner.resize(800, 600)
         self.addCleanup(owner.deleteLater)
-        colors = {'info': '#1767b5', 'success': '#18733b', 'warning': '#946000',
-                  'error': '#b42318', 'critical': '#b42318', 'unknown': '#1767b5'}
-        for level, background in colors.items():
+        accents = {'info': '#2563eb', 'success': '#16a34a', 'warning': '#d97706',
+                   'error': '#dc2626', 'critical': '#dc2626', 'unknown': '#2563eb'}
+        expected_bg = self.module.qcolor('widget-bg').name()
+        expected_fg = self.module.qcolor('widget-fg').name()
+        for level, accent in accents.items():
             with self.subTest(level=level):
                 action = Mock()
                 toast = self.module.show_toast(owner, '文件任务', '成功 3 项，失败 0 项', level=level,
@@ -574,11 +576,12 @@ class InterfaceTests(unittest.TestCase):
                     self.assertFalse(toast.isModal())
                     pixmap = toast.grab()
                     image = pixmap.toImage()
-                    self.assertEqual(image.pixelColor(round(8 * pixmap.devicePixelRatio()),
-                                                      image.height() // 2).name(), background)
-                    for label in toast.findChildren(QLabel):
-                        self.assertEqual(label.palette().color(QPalette.WindowText).name(), '#ffffff')
-                    self.assertEqual(toast.action_button.palette().color(QPalette.ButtonText).name(), '#202020')
+                    dpr = pixmap.devicePixelRatio()
+                    self.assertEqual(image.pixelColor(round(2 * dpr), image.height() // 2).name(), accent)
+                    self.assertEqual(image.pixelColor(round(8 * dpr), image.height() // 2).name(), expected_bg)
+                    title_label = toast.findChild(QLabel)
+                    self.assertEqual(title_label.palette().color(QPalette.WindowText).name(), expected_fg)
+                    self.assertEqual(toast.action_button.palette().color(QPalette.ButtonText).name(), expected_fg)
                     self.assertTrue(pixmap.save(os.path.join(tempfile.gettempdir(), f'TabEx-toast-{level}.png')))
                     self.app.sendEvent(toast, QEvent(QEvent.Enter))
                     self.assertFalse(toast._timer.isActive())
@@ -897,6 +900,24 @@ class InterfaceTests(unittest.TestCase):
         self.module.MainWindow._populate_workspace_tools_menu(owner, menu)
         sections = [action.text() for action in menu.actions() if action.isSeparator()]
         self.assertEqual(sections, ['文件操作', '导航', '系统', '截图', '危险操作', '诊断'])
+        for action in menu.actions():
+            if not action.isSeparator():
+                self.assertFalse(action.icon().isNull(), action.text())
+        for sub_action in owner.external_tools_menu.actions():
+            if not sub_action.isSeparator():
+                self.assertFalse(sub_action.icon().isNull(), sub_action.text())
+        # 切换主题后刷新菜单图标，所有图标仍保持有效
+        from tabexplorer import theme as _theme
+        saved_theme = _theme._current.id
+        try:
+            _theme.set_theme('dark')
+            self.module._refresh_menu_action_icons(menu)
+            for action in menu.actions():
+                if not action.isSeparator():
+                    self.assertFalse(action.icon().isNull(), action.text())
+        finally:
+            _theme.set_theme(saved_theme)
+            self.module._refresh_menu_action_icons(menu)
         for label, target, name in (
                 ('打开设备管理器', 'devmgmt.msc', '设备管理器'),
                 ('打开高级系统设置', 'SystemPropertiesAdvanced.exe', '高级系统设置')):
@@ -1188,6 +1209,104 @@ class InterfaceTests(unittest.TestCase):
         owner._split_active = False
         update(owner)
         self.assertFalse(panes[0].path_bar._split_indicator)
+
+    def test_pathbar_inline_copy_up_actions_and_context_menu(self):
+        """地址栏内置快捷复制与返回上级按钮可点击，右键提供路径复制/编辑/新标签打开菜单。"""
+        from PyQt5.QtCore import QPoint
+        from PyQt5.QtGui import QContextMenuEvent
+        from PyQt5.QtTest import QTest
+        with tempfile.TemporaryDirectory() as tmp:
+            child = Path(tmp) / 'sub'
+            child.mkdir()
+            bar = self.module.SimplePathBar()
+            self.addCleanup(bar.deleteLater)
+            bar.resize(520, 36)
+            bar.set_path(str(child))
+            bar.show()
+            self.app.processEvents()
+            actions = {r['kind']: r for r in bar._action_regions}
+            self.assertIn('copy', actions)
+            self.assertIn('up', actions)
+            QApplication.clipboard().clear()
+            copy_pt = QPoint(int((actions['copy']['x0'] + actions['copy']['x1']) / 2), bar.height() // 2)
+            with patch('tabexplorer.widgets.show_toast'):
+                QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, copy_pt)
+            self.assertEqual(QApplication.clipboard().text(), str(child))
+            navigated = []
+            bar.pathChanged.connect(navigated.append)
+            up_pt = QPoint(int((actions['up']['x0'] + actions['up']['x1']) / 2), bar.height() // 2)
+            QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, up_pt)
+            self.assertEqual(navigated, [str(Path(tmp))])
+            with patch('tabexplorer.pathbar.exec_menu') as execute:
+                bar.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, bar.rect().center(), bar.mapToGlobal(bar.rect().center())))
+            menu_texts = [a.text() for a in execute.call_args.args[0].actions() if not a.isSeparator()]
+            self.assertIn(self.module.tr('复制路径'), menu_texts)
+            self.assertIn(self.module.tr('编辑地址'), menu_texts)
+            self.assertIn(self.module.tr('返回上级目录'), menu_texts)
+
+    def test_search_dialog_live_result_filter_and_model_preservation(self):
+        """搜索结果表支持即时关键字过滤，清空过滤后恢复完整结果。"""
+        with patch_all('detect_everything', return_value=None), tempfile.TemporaryDirectory() as tmp:
+            dialog = self.module.SearchDialog(tmp)
+            self.addCleanup(dialog.deleteLater)
+            self.addCleanup(dialog.close)
+            dialog.result_model.append_results([
+                {'name': 'main.py', 'file_type': 'PY', 'date': '', 'size': '1 KB', 'path': str(Path(tmp) / 'main.py')},
+                {'name': 'readme.md', 'file_type': 'MD', 'date': '', 'size': '2 KB', 'path': str(Path(tmp) / 'readme.md')},
+                {'name': 'utils.py', 'file_type': 'PY', 'date': '', 'size': '3 KB', 'path': str(Path(tmp) / 'utils.py')},
+            ])
+            self.assertEqual(dialog.result_model.rowCount(), 3)
+            dialog.result_filter_input.setText('.py')
+            self.assertEqual(dialog.result_model.rowCount(), 2)
+            self.assertEqual(dialog.result_model.total_count(), 3)
+            self.assertEqual([dialog.result_model.path_for_row(i) for i in range(2)],
+                             [str(Path(tmp) / 'main.py'), str(Path(tmp) / 'utils.py')])
+            dialog.result_filter_input.setText('')
+            self.assertEqual(dialog.result_model.rowCount(), 3)
+
+    def test_new_power_user_shortcuts_and_create_new_file(self):
+        """验证 Ctrl+L 聚焦地址栏、Ctrl+Shift+D 复制标签、F6 切换分屏、快速新建空白文件及非法名拦截。"""
+        from PyQt5.QtWidgets import QInputDialog
+        with tempfile.TemporaryDirectory() as tmp:
+            pane = types.SimpleNamespace(
+                current_path=tmp,
+                path_bar=Mock(),
+                refresh_view=Mock(),
+                select_file_in_explorer=Mock(),
+            )
+            split_pane = types.SimpleNamespace(current_path=tmp, path_bar=Mock())
+            owner = types.SimpleNamespace(
+                config={},
+                _split_active=True,
+                tab_widget=object(),
+                split_tab_widget=object(),
+                get_active_pane=lambda: pane,
+                _get_split_pane=lambda: split_pane,
+                get_active_group_tabwidget=lambda: owner.tab_widget,
+                _resolve_group=lambda tw: (tw, types.SimpleNamespace(widget=lambda _i: pane), False),
+                duplicate_tab=Mock(return_value=1),
+                set_active_pane_to_group=Mock(),
+            )
+            owner.tab_widget = types.SimpleNamespace(currentIndex=lambda: 0)
+            self.assertTrue(self.module.MainWindow.focus_active_address_bar(owner))
+            pane.path_bar.enter_edit_mode.assert_called_once()
+            self.assertEqual(self.module.MainWindow.duplicate_current_tab(owner), 1)
+            owner.duplicate_tab.assert_called_once_with(pane, owner.tab_widget)
+            self.assertTrue(self.module.MainWindow.switch_active_pane(owner))
+            owner.set_active_pane_to_group.assert_called_once_with(owner.split_tab_widget)
+
+            with patch.object(QInputDialog, 'getText', return_value=('notes.md', True)), \
+                    patch('tabexplorer.mainwindow.show_toast'):
+                self.assertTrue(self.module.MainWindow.create_new_file_in_current_dir(owner))
+            self.assertTrue((Path(tmp) / 'notes.md').is_file())
+            pane.refresh_view.assert_called_once()
+
+            with patch.object(QInputDialog, 'getText', return_value=('bad:name?.txt', True)), \
+                    patch('tabexplorer.mainwindow.show_toast'):
+                self.assertFalse(self.module.MainWindow.create_new_file_in_current_dir(owner))
+            with patch.object(QInputDialog, 'getText', return_value=('notes.md', True)), \
+                    patch('tabexplorer.mainwindow.show_toast'):
+                self.assertFalse(self.module.MainWindow.create_new_file_in_current_dir(owner))
 
 
 if __name__ == '__main__':

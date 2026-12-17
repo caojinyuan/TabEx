@@ -208,6 +208,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return
         self._snapshot_generation = getattr(self, '_snapshot_generation', 0) + 1
         self._last_dir_snapshot = None
+        self._last_snapshot_at = 0.0
         hook = getattr(getattr(self, 'main_window', None), 'on_tab_path_changed', None)
         if callable(hook):
             try:
@@ -255,9 +256,16 @@ class FileExplorerTab(QWidget, NavigationMixin):
                     mw._schedule_tab_labels()
             if current_path and not current_path.startswith(('shell:', '::')):
                 is_slow = self._is_slow_path(current_path)
-                # OneDrive/网络路径：跳过os.scandir操作，避免阻塞UI线程和COM消息泵
+                # OneDrive/网络路径：跳过os.scandir操作，避免阻塞UI线程和COM消息泵；
+                # 已有快照且 10 秒内检查过并有 watcher 监听时，切标签不立即重复扫描大目录。
                 if not is_slow:
-                    self._poll_directory_changes()
+                    recently_checked = (
+                        self._last_dir_snapshot is not None
+                        and (time.monotonic() - getattr(self, '_last_snapshot_at', 0.0)) < 10.0
+                        and hasattr(self, 'file_watcher') and current_path in self.file_watcher.directories()
+                    )
+                    if not recently_checked:
+                        self._poll_directory_changes()
                 if hasattr(self, 'dir_poll_timer') and self.dir_poll_timer and not self.dir_poll_timer.isActive():
                     if not is_slow:
                         self.dir_poll_timer.start()
@@ -915,7 +923,13 @@ class FileExplorerTab(QWidget, NavigationMixin):
             self.explorer = host
             debug_print("[WindowsShellExplorer] Using Shell.Explorer (no TortoiseGit overlay support)")
 
-        self.notepad_plus_plus_path = detect_notepad_plus_plus()
+        mw = getattr(self, 'main_window', None)
+        if mw is not None and hasattr(mw, 'config'):
+            if not hasattr(mw, '_cached_notepad_pp_path'):
+                mw._cached_notepad_pp_path = detect_notepad_plus_plus()
+            self.notepad_plus_plus_path = mw._cached_notepad_pp_path
+        else:
+            self.notepad_plus_plus_path = detect_notepad_plus_plus()
         self.file_watcher = QFileSystemWatcher(self)
         self.file_watcher.directoryChanged.connect(self.on_directory_changed)
         self.file_watcher.fileChanged.connect(self.on_file_changed)
@@ -945,8 +959,14 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self.loading_bar = QProgressBar(self)
         self.loading_bar.setMaximum(0)  # 不确定进度模式
         self.loading_bar.setTextVisible(True)
-        self.loading_bar.setFormat(tr("正在加载大文件夹..."))
+        self.loading_bar.setFormat(tr("正在加载..."))
         self.loading_bar.setFixedHeight(20)
+        _theme.bind_style(
+            self.loading_bar,
+            "QProgressBar { background: @chrome-bg; color: @fg-muted; border: none;"
+            " border-bottom: 1px solid @chrome-border; text-align: center; font-size: 11px; }"
+            "QProgressBar::chunk { background: @focus-border; border-radius: 2px; }"
+        )
         self.loading_bar.hide()
 
         # 设置为NoFocus，防止QAxWidget拦截键盘事件
@@ -976,23 +996,24 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self._expected_nav_is_shell = False
         self._expected_nav_until = 0.0
         
-        # Explorer 基础配置：保留必要项，避免重复 COM 调用拖慢初始化
-        self.explorer.dynamicCall('Visible', True)
-        self.explorer.dynamicCall('RegisterAsBrowser', True)
-        self.explorer.dynamicCall('RegisterAsDropTarget', True)
-        self.explorer.dynamicCall('TheaterMode', False)
-        self.explorer.dynamicCall('ToolBar', False)
-        self.explorer.dynamicCall('StatusBar', False)
-        self.explorer.dynamicCall('MenuBar', False)
-        self.explorer.dynamicCall('AddressBar', False)
-        self.explorer.dynamicCall('Resizable', True)
-        self.explorer.dynamicCall('FullScreen', False)
-        self.explorer.dynamicCall('Offline', False)
-        self.explorer.dynamicCall('Silent', True)
-        # 预绑定关键导航事件签名，避免首次导航时事件分发延迟
-        self.explorer.dynamicCall('NavigateComplete2(QVariant,QVariant)', None, None)
-        self.explorer.dynamicCall('DocumentComplete(QVariant,QVariant)', None, None)
-        self.explorer.dynamicCall('BeforeNavigate2(QVariant,QVariant,QVariant,QVariant,QVariant,QVariant,QVariant)', None, None, None, None, None, None, None)
+        # 仅在旧式 ActiveX (Shell.Explorer) 回退模式下配置接口属性；IExplorerBrowser 无需调用
+        if not isinstance(self.explorer, IExplorerBrowserWidget):
+            self.explorer.dynamicCall('Visible', True)
+            self.explorer.dynamicCall('RegisterAsBrowser', True)
+            self.explorer.dynamicCall('RegisterAsDropTarget', True)
+            self.explorer.dynamicCall('TheaterMode', False)
+            self.explorer.dynamicCall('ToolBar', False)
+            self.explorer.dynamicCall('StatusBar', False)
+            self.explorer.dynamicCall('MenuBar', False)
+            self.explorer.dynamicCall('AddressBar', False)
+            self.explorer.dynamicCall('Resizable', True)
+            self.explorer.dynamicCall('FullScreen', False)
+            self.explorer.dynamicCall('Offline', False)
+            self.explorer.dynamicCall('Silent', True)
+            # 预绑定关键导航事件签名，避免首次导航时事件分发延迟
+            self.explorer.dynamicCall('NavigateComplete2(QVariant,QVariant)', None, None)
+            self.explorer.dynamicCall('DocumentComplete(QVariant,QVariant)', None, None)
+            self.explorer.dynamicCall('BeforeNavigate2(QVariant,QVariant,QVariant,QVariant,QVariant,QVariant,QVariant)', None, None, None, None, None, None, None)
 
 
         # 兼容原有空白双击（保留控件但不占用空间，避免底部留白）
@@ -2188,6 +2209,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
             '_path_sync_timer',
             '_path_sync_stop_timer',
             '_keepalive_sync_timer',
+            '_loading_show_timer',
+            '_loading_safety_timer',
         ):
             timer = getattr(self, timer_name, None)
             if timer:
@@ -2357,21 +2380,37 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if getattr(self, 'loading_bar', None) is not None and self.loading_bar.isVisible():
             self._position_loading_bar()
 
+    def hideEvent(self, event):
+        self._hide_loading_indicator()
+        super().hideEvent(event)
+
     def _do_show_loading_indicator(self):
         if hasattr(self, 'loading_bar'):
             banner = getattr(self, 'net_banner', None)
             if banner is not None and banner.isVisible():
                 return  # 提示条已显示重试/连接进度
+            if not self.isVisible():
+                return
             self._position_loading_bar()
             self.loading_bar.show()
             self.loading_bar.raise_()
+            # 非慢盘异步锁定场景下的兜底关闭，防止 COM 遗漏完成事件导致常驻
+            if not getattr(self, '_nav_in_progress', False):
+                safety = getattr(self, '_loading_safety_timer', None)
+                if safety is None:
+                    safety = QTimer(self)
+                    safety.setSingleShot(True)
+                    safety.timeout.connect(self._hide_loading_indicator)
+                    self._loading_safety_timer = safety
+                safety.start(5000)
             debug_print("[AsyncLoad] Loading indicator shown")
 
     def _hide_loading_indicator(self):
         """隐藏加载指示器"""
-        timer = getattr(self, '_loading_show_timer', None)
-        if timer is not None:
-            timer.stop()
+        for attr in ('_loading_show_timer', '_loading_safety_timer'):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                timer.stop()
         if hasattr(self, 'loading_bar'):
             self.loading_bar.hide()
             debug_print("[AsyncLoad] Loading indicator hidden")
@@ -2638,6 +2677,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if current_snapshot is None:
             debug_print(f"[DirPoll] Snapshot unavailable: {snap_path}")
             return
+        self._last_snapshot_at = time.monotonic()
         if self._last_dir_snapshot is None:
             self._last_dir_snapshot = current_snapshot
             return

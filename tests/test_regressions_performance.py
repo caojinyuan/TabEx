@@ -1711,6 +1711,107 @@ class BackgroundWarmupTests(unittest.TestCase):
             self.assertEqual(pane.explorer.pending_path, r'C:\one')
             self.assertEqual(warmup.candidates(), [])
 
+    def test_pending_nav_timer_uses_low_latency_coalescing_interval(self):
+        from PyQt5.QtGui import QShowEvent
+        from tabexplorer import shellview
+        widget = shellview.IExplorerBrowserWidget()
+        self.addCleanup(widget.deleteLater)
+        widget._pending_path = r'C:\fast'
+        with patch.object(widget, 'isVisible', return_value=True), \
+                patch.object(widget, '_sync_browser_rect_if_stale'), \
+                patch.object(widget, 'update_gray_tint'):
+            widget.showEvent(QShowEvent())
+        self.assertTrue(widget._pending_nav_timer.isActive())
+        self.assertLessEqual(widget._pending_nav_timer.interval(), 50)
+
+    def test_local_navigation_starts_immediately_without_blocking_on_folder_checker(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        with tempfile.TemporaryDirectory() as tmp:
+            host = types.SimpleNamespace(
+                _deferred_nav=None,
+                _is_cleaning_up=False,
+                _nav_in_progress=False,
+                _nav_in_progress_path=None,
+                _navigation_request_id=0,
+                _pending_double_click_timers=[],
+                folder_checker=None,
+                explorer=types.SimpleNamespace(isVisible=lambda: True),
+                _normalize_local_path=lambda p: os.path.normpath(p),
+                _is_control_panel_path=lambda _p: False,
+                _is_slow_path=lambda _p: False,
+                _show_loading_indicator=Mock(),
+                _perform_navigation=Mock(),
+                _check_folder_size_async=Mock(side_effect=AssertionError('should not block local nav')),
+            )
+            FileExplorerTab.navigate_to(host, tmp)
+            host._perform_navigation.assert_called_once_with(os.path.normpath(tmp), True)
+            host._show_loading_indicator.assert_called_once()
+
+            # 启动/隐藏标签页期间尚未显示 explorer 时，不应预启动 loading 定时器
+            hidden_host = types.SimpleNamespace(**vars(host))
+            hidden_host.explorer = types.SimpleNamespace(isVisible=lambda: False)
+            hidden_host._show_loading_indicator = Mock()
+            hidden_host._perform_navigation = Mock()
+            FileExplorerTab.navigate_to(hidden_host, tmp)
+            hidden_host._show_loading_indicator.assert_not_called()
+
+    def test_clear_async_nav_lock_and_shell_completion_always_hide_loading_bar(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        host = types.SimpleNamespace(
+            _nav_in_progress=False,
+            _hide_loading_indicator=Mock(),
+            _expected_nav_path='shell:MyComputerFolder',
+            _expected_nav_is_shell=True,
+            _expected_nav_until=time.monotonic() + 3.0,
+            _is_mycomputer_shell_target=lambda _u: False,
+            _should_accept_nav_completion=lambda lp, url: FileExplorerTab._should_accept_nav_completion(host, lp, url),
+            _clear_async_nav_lock=lambda: FileExplorerTab._clear_async_nav_lock(host),
+            _on_navigation_succeeded=Mock(),
+        )
+        FileExplorerTab._clear_async_nav_lock(host)
+        host._hide_loading_indicator.assert_called_once()
+        host._hide_loading_indicator.reset_mock()
+        FileExplorerTab._on_shell_navigate_complete(host, None, 'shell:MyComputerFolder')
+        host._hide_loading_indicator.assert_called_once()
+        host._on_navigation_succeeded.assert_called_once_with('shell:MyComputerFolder')
+
+    def test_qss_conversion_caches_repeated_stylesheets(self):
+        from tabexplorer import theme
+        theme.set_theme('dark')
+        theme._qss_cached.cache_clear()
+        css = 'QLabel { color: #333333; background: @editor-bg; }'
+        first = theme.qss(css)
+        second = theme.qss(css)
+        self.assertEqual(first, second)
+        self.assertGreaterEqual(theme._qss_cached.cache_info().hits, 1)
+
+    def test_tab_switch_skips_redundant_dir_snapshot_when_recently_watched(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        with tempfile.TemporaryDirectory() as tmp:
+            watcher = Mock()
+            watcher.directories.return_value = [tmp]
+            host = types.SimpleNamespace(
+                _deferred_nav=None,
+                _refresh_active=False,
+                _last_active_at=0.0,
+                _hibernated=False,
+                current_path=tmp,
+                file_watcher=watcher,
+                _last_dir_snapshot=(1, 2, 3, 4),
+                _last_snapshot_at=time.monotonic(),
+                _is_slow_path=lambda _p: False,
+                _poll_directory_changes=Mock(),
+                _consume_pending_refresh=Mock(),
+                _start_keepalive_sync=Mock(),
+                dir_poll_timer=Mock(isActive=Mock(return_value=False)),
+                _path_sync_timer=None,
+            )
+            FileExplorerTab.set_refresh_active(host, True)
+            host._poll_directory_changes.assert_not_called()
+            host._last_snapshot_at = time.monotonic() - 30.0
+            FileExplorerTab.set_refresh_active(host, True)
+            host._poll_directory_changes.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

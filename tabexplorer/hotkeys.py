@@ -16,10 +16,14 @@ SHORTCUT_POLL_INACTIVE_MS = 500  # 主窗口非激活时快捷键轮询频率
 # 可自定义快捷键：(命令, 启用开关键, 默认按键, 说明)；启用开关为 None 的命令始终启用
 HOTKEY_COMMANDS = (
     ('new_tab', 'new_tab', 'Ctrl+T', '新建标签页'),
+    ('duplicate_tab', None, 'Ctrl+Shift+D', '复制当前标签页'),
     ('close_tab', 'close_tab', 'Ctrl+W', '关闭当前标签页'),
     ('reopen_tab', 'reopen_tab', 'Ctrl+Shift+T', '恢复关闭的标签页'),
     ('next_tab', 'switch_tab', 'Ctrl+Tab', '下一个标签'),
     ('prev_tab', 'switch_tab', 'Ctrl+Shift+Tab', '上一个标签'),
+    ('focus_address_bar', None, 'Ctrl+L', '聚焦地址栏'),
+    ('switch_pane', None, 'F6', '切换活动分屏面板'),
+    ('create_new_file', None, '', '在当前目录新建文件...'),
     ('search', 'search', 'Ctrl+F', '打开搜索对话框'),
     ('command_palette', 'command_palette', 'Ctrl+Shift+P', '查找功能'),
     ('quick_open', 'quick_open', 'Ctrl+P', '快速打开（标签、书签、常用目录）'),

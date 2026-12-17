@@ -8,7 +8,7 @@ from .constants import ENABLE_AI_MCP
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .title_shortcuts import TitleShortcutBar
-from .widgets import _set_tool_icon
+from .widgets import _refresh_menu_action_icons, _set_tool_icon
 
 
 class TitlebarMixin:
@@ -40,7 +40,7 @@ class TitlebarMixin:
         tools = self.titlebar_tools = QWidget()
         tools_layout = QHBoxLayout(tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
-        tools_layout.setSpacing(2)
+        tools_layout.setSpacing(3)
         self.resource_label = QWidget(tools)
         resource_layout = QHBoxLayout(self.resource_label)
         resource_layout.setContentsMargins(0, 0, 0, 0)
@@ -49,16 +49,20 @@ class TitlebarMixin:
         self.memory_usage_label = QLabel(self.resource_label)
         for label in (self.cpu_usage_label, self.memory_usage_label):
             _theme.bind_style(label, "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
-                                     " border-radius: 5px; padding: 2px 6px; }")
+                                     " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }")
             resource_layout.addWidget(label, 0, Qt.AlignVCenter)
         self.resource_label.hide()
         tools_layout.addWidget(self.resource_label)
         self.git_status_label = QLabel(tools)
         self.folder_size_label = QLabel(tools)
+        _theme.bind_style(self.git_status_label,
+                          "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
+                          " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 8px; }")
+        _theme.bind_style(self.folder_size_label,
+                          "QLabel { color: @titlebar-fg; padding: 0 4px; }")
         for label in (self.git_status_label, self.folder_size_label):
-            _theme.bind_style(label, "QLabel { color: @titlebar-fg; padding: 0 1px; }")
             label.hide()
-            tools_layout.addWidget(label)
+            tools_layout.addWidget(label, 0, Qt.AlignVCenter)
         self.git_status_label.setMaximumWidth(int(420 * self.dpi_scale))
         self.folder_size_label.setMaximumWidth(int(360 * self.dpi_scale))
         tools_layout.addStretch(1)
@@ -203,7 +207,7 @@ class TitlebarMixin:
         self.workspace_tools_menu = tools_menu
         self.workspace_tools_button.setMenu(tools_menu)
         tools_menu.setToolTipsVisible(True)
-        tools_menu.aboutToShow.connect(lambda: self._refresh_context_actions())
+        tools_menu.aboutToShow.connect(lambda: (_refresh_menu_action_icons(tools_menu), self._refresh_context_actions()))
         titlebar_layout.addWidget(self.workspace_tools_button)
 
         self.file_tasks_button = QToolButton(self)

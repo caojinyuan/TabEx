@@ -50,6 +50,47 @@ class McpToolServiceTests(unittest.TestCase):
         content = json.loads(self.service.call_tool("read_file", {"path": "legacy.txt"}))
         self.assertEqual(content["content"], "中文内容")
 
+    def test_search_content_returns_matching_lines_and_skips_binary_files(self):
+        (self.root / "legacy.txt").write_bytes("第一行\n中文内容".encode("gbk"))
+        (self.root / "binary.dat").write_bytes(b"hello\x00MCP")
+        result = json.loads(self.service.call_tool("search_content", {"query": "中文"}))
+        self.assertEqual(result["results"], [
+            {"path": "legacy.txt", "line": 2, "text": "中文内容", "line_truncated": False},
+        ])
+        self.assertEqual(result["skipped_files"], 1)
+
+    def test_search_content_enforces_scope_and_limits(self):
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.service.call_tool("search_content", {"query": "hello", "path": ".."})
+        with self.assertRaisesRegex(ValueError, "limit"):
+            self.service.call_tool("search_content", {"query": "hello", "limit": 0})
+        (self.root / "sub" / "notes.txt").write_text("hello\nhello again", encoding="utf-8")
+        result = json.loads(self.service.call_tool("search_content", {"query": "HELLO", "limit": 1}))
+        self.assertEqual(len(result["results"]), 1)
+        self.assertTrue(result["truncated"])
+
+    def test_search_content_reports_skipped_oversized_files(self):
+        with patch("tabexplorer.mcp_server._MAX_CONTENT_FILE_BYTES", 4):
+            result = json.loads(self.service.call_tool("search_content", {"query": "hello"}))
+        self.assertEqual(result["results"], [])
+        self.assertEqual(result["skipped_files"], 1)
+
+    def test_search_content_reports_total_byte_limit(self):
+        with patch("tabexplorer.mcp_server._MAX_CONTENT_TOTAL_BYTES", 4):
+            result = json.loads(self.service.call_tool("search_content", {"query": "hello"}))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["scanned_bytes"], 0)
+
+    def test_search_content_does_not_follow_external_symlinks(self):
+        with tempfile.TemporaryDirectory() as outside:
+            Path(outside, "secret.txt").write_text("needle", encoding="utf-8")
+            try:
+                os.symlink(outside, self.root / "link", target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"Creating symlinks is unavailable: {error}")
+            result = json.loads(self.service.call_tool("search_content", {"query": "needle"}))
+            self.assertEqual(result["results"], [])
+
     def test_truncated_utf8_at_character_boundary_remains_readable(self):
         (self.root / "unicode.txt").write_text("中X", encoding="utf-8")
         content = json.loads(self.service.call_tool(
@@ -122,6 +163,7 @@ class McpHttpServiceTests(unittest.TestCase):
 
         _, tools = self.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, self.token)
         self.assertIn("read_file", [tool["name"] for tool in tools["result"]["tools"]])
+        self.assertIn("search_content", [tool["name"] for tool in tools["result"]["tools"]])
 
         _, result = self.post({
             "jsonrpc": "2.0",
@@ -131,6 +173,22 @@ class McpHttpServiceTests(unittest.TestCase):
         }, self.token)
         self.assertFalse(result["result"]["isError"])
         self.assertIn("TabEx MCP", result["result"]["content"][0]["text"])
+        _, result = self.post({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "search_content", "arguments": {"query": "MCP"}},
+        }, self.token)
+        self.assertFalse(result["result"]["isError"])
+        matches = json.loads(result["result"]["content"][0]["text"])["results"]
+        self.assertEqual(matches[0]["path"], "readme.txt")
+
+    def test_headless_configuration_requires_loopback_and_token(self):
+        from tabexplorer.mcp_server import main
+        with self.assertRaises(SystemExit):
+            main(["--root", self.temporary.name, "--host", "0.0.0.0"])
+        with patch.dict(os.environ, {"TABEX_MCP_TOKEN": ""}):
+            self.assertEqual(main(["--root", self.temporary.name]), 1)
 
     def test_path_escape_returns_tool_error(self):
         _, result = self.post({
