@@ -337,6 +337,18 @@ def find_git_install_root():
     return next((path for path in git_root_candidates if os.path.isdir(path)), None)
 
 
+def find_git_executable():
+    """优先返回直接可执行的主 git.exe（如 mingw64\\bin\\git.exe），避免 cmd\\git.exe 包装层再派生子进程。"""
+    git_root = find_git_install_root()
+    if git_root:
+        for rel in (('mingw64', 'bin', 'git.exe'), ('mingw32', 'bin', 'git.exe'),
+                    ('bin', 'git.exe'), ('cmd', 'git.exe')):
+            candidate = os.path.join(git_root, *rel)
+            if os.path.isfile(candidate):
+                return candidate
+    return 'git.exe'
+
+
 def launch_shell_tool(tool_name, cwd=None):
     cwd = normalize_external_launch_dir(cwd)
 

@@ -1812,6 +1812,159 @@ class BackgroundWarmupTests(unittest.TestCase):
             FileExplorerTab.set_refresh_active(host, True)
             host._poll_directory_changes.assert_called_once()
 
+    def test_find_git_executable_prefers_direct_mingw_binary_over_cmd_wrapper(self):
+        from tabexplorer import system
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'cmd').mkdir()
+            (root / 'mingw64' / 'bin').mkdir(parents=True)
+            cmd_git = root / 'cmd' / 'git.exe'
+            mingw_git = root / 'mingw64' / 'bin' / 'git.exe'
+            cmd_git.write_bytes(b'wrapper')
+            mingw_git.write_bytes(b'real')
+            with patch.object(system, 'find_git_install_root', return_value=str(root)):
+                self.assertEqual(os.path.normpath(system.find_git_executable()), os.path.normpath(str(mingw_git)))
+
+    def test_git_status_command_kills_entire_process_tree_on_timeout(self):
+        """超时后不仅结束包装进程，还通过 Job Object 终止整个子进程树，避免 git.exe 孤儿进程堆积。"""
+        import subprocess
+        from tabexplorer import workers
+        env = workers._git_status_env()
+        self.assertEqual(env['GIT_OPTIONAL_LOCKS'], '0')
+        self.assertEqual(env['GIT_TERMINAL_PROMPT'], '0')
+        self.assertEqual(env['GCM_INTERACTIVE'], 'Never')
+        self.assertEqual(env['GIT_CONFIG_KEY_0'], 'core.fsmonitor')
+        self.assertEqual(env['GIT_CONFIG_VALUE_0'], 'false')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / 'child.pid'
+            ready_file = Path(tmp) / 'child.ready'
+            child_code = (
+                "import pathlib, time; "
+                f"pathlib.Path({str(ready_file)!r}).write_text('ok'); "
+                "time.sleep(30)"
+            )
+            parent_code = (
+                "import pathlib, subprocess, sys, time; "
+                f"p = subprocess.Popen([sys.executable, '-c', {child_code!r}]); "
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); "
+                "time.sleep(30)"
+            )
+            # 先等待 ready 标记存在后，再由超时清理整棵进程树
+            started = time.monotonic()
+            result, timed_out, cancelled = workers._run_git_status_command(
+                [sys.executable, '-c', parent_code], tmp, timeout_sec=0.8,
+            )
+            self.assertIsNone(result)
+            self.assertTrue(timed_out)
+            self.assertFalse(cancelled)
+            self.assertLess(time.monotonic() - started, 3.0)
+            if pid_file.exists():
+                import ctypes
+                import ctypes.wintypes as wt
+                child_pid = int(pid_file.read_text().strip())
+                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+                kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+                kernel.OpenProcess.restype = wt.HANDLE
+                kernel.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+                kernel.GetExitCodeProcess.restype = wt.BOOL
+                kernel.CloseHandle.argtypes = [wt.HANDLE]
+                kernel.CloseHandle.restype = wt.BOOL
+                deadline = time.monotonic() + 2.0
+                alive = True
+                while time.monotonic() < deadline:
+                    handle = kernel.OpenProcess(0x0400, False, child_pid)  # PROCESS_QUERY_INFORMATION
+                    if not handle:
+                        alive = False
+                        break
+                    code = wt.DWORD(0)
+                    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+                    kernel.CloseHandle(handle)
+                    if not ok or code.value != 259:  # STILL_ACTIVE
+                        alive = False
+                        break
+                    time.sleep(0.05)
+                self.assertFalse(alive)
+
+    def test_git_status_deduplicates_repo_requests_skips_inactive_and_backs_off_on_timeout(self):
+        from tabexplorer import explorer_tab
+        from tabexplorer.explorer_tab import FileExplorerTab
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            sub_a = repo / 'a'
+            sub_b = repo / 'b'
+            (repo / '.git').mkdir(parents=True)
+            sub_a.mkdir()
+            sub_b.mkdir()
+            explorer_tab._GIT_REPO_CACHE.clear()
+            explorer_tab._GIT_REPO_INFLIGHT.clear()
+
+            class FakeWorker:
+                instances = []
+
+                def __init__(self, dir_path, repo_root, git_exe, parent=None):
+                    self.dir_path = dir_path
+                    self.repo_root = repo_root
+                    self.git_exe = git_exe
+                    self.branch = 'main'
+                    self.timed_out = False
+                    self.cancelled = False
+                    self.completed = types.SimpleNamespace(connect=Mock())
+                    FakeWorker.instances.append(self)
+
+                def start(self):
+                    pass
+
+                def isRunning(self):
+                    return True
+
+            def make_tab(path, active=True):
+                tab = types.SimpleNamespace(
+                    _is_cleaning_up=False,
+                    _refresh_active=active,
+                    _is_slow_path=lambda _p: False,
+                    _git_status_pending_path=None,
+                    _git_status_cache=None,
+                    _git_branch_info=('', ''),
+                    current_path=str(path),
+                    main_window=None,
+                    _on_git_status_finished=Mock(),
+                    _find_git_root=lambda p: FileExplorerTab._find_git_root(None, p),
+                )
+                tab._apply_git_status_result = lambda dp, summary, branch='', ts_ms=None, t=tab: (
+                    FileExplorerTab._apply_git_status_result(t, dp, summary, branch=branch, ts_ms=ts_ms)
+                )
+                return tab
+
+            with patch.object(explorer_tab, 'GitStatusWorker', FakeWorker), \
+                    patch.object(explorer_tab, '_retain_thread_until_finished'), \
+                    patch.object(explorer_tab, 'find_git_executable', return_value='git.exe'):
+                bg_tab = make_tab(sub_a, active=False)
+                FileExplorerTab._request_git_status_async(bg_tab, str(sub_a))
+                self.assertEqual(len(FakeWorker.instances), 0)
+
+                tab1 = make_tab(sub_a, active=True)
+                tab2 = make_tab(sub_b, active=True)
+                FileExplorerTab._request_git_status_async(tab1, str(sub_a))
+                FileExplorerTab._request_git_status_async(tab2, str(sub_b))
+                # 同仓库两个标签/子目录只起一个 GitStatusWorker
+                self.assertEqual(len(FakeWorker.instances), 1)
+
+                w0 = FakeWorker.instances[0]
+                w0.timed_out = True
+                tab1.sender = lambda: w0
+                FileExplorerTab._on_git_status_finished(tab1, str(sub_a), str(repo), None)
+                self.assertIsNone(tab1._git_status_cache['result'])
+                self.assertIsNone(tab2._git_status_cache['result'])
+
+                # 超时退避期内（30s）不再重复拉起 git.exe
+                FileExplorerTab._request_git_status_async(tab1, str(sub_a))
+                self.assertEqual(len(FakeWorker.instances), 1)
+                # 即使目录事件触发缓存失效，退避期仍保留
+                FileExplorerTab._invalidate_git_repo_cache(tab1, str(sub_a))
+                FileExplorerTab._request_git_status_async(tab1, str(sub_a))
+                self.assertEqual(len(FakeWorker.instances), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

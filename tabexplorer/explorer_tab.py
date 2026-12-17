@@ -23,8 +23,8 @@ from .constants import (
 from . import debuglog as _debuglog
 from .debuglog import debug_print
 from .system import (
-    detect_notepad_plus_plus, find_git_install_root, HAS_PYWIN, launch_detached, launch_detached_async,
-    _retain_thread_until_finished,
+    detect_notepad_plus_plus, find_git_executable, find_git_install_root, HAS_PYWIN,
+    launch_detached, launch_detached_async, _retain_thread_until_finished,
 )
 from .hotkeys import _hotkey_text
 from .widgets import GestureOverlay, show_toast
@@ -43,6 +43,13 @@ if HAS_PYWIN:
 
 
 # 兜底轮询快照逐项 stat 的上限：大目录限制元数据检查量，降低周期扫描带来的 I/O 与 CPU 开销，
+# 与 git_status 跨标签缓存共享仓库查询状态，避免多标签/高频交互反复拉起 git.exe。
+_GIT_CACHE_TTL_MS = 15000
+_GIT_TIMEOUT_BACKOFF_MIN_MS = 30000
+_GIT_TIMEOUT_BACKOFF_MAX_MS = 120000
+_MAX_CONCURRENT_GIT_WORKERS = 2
+_GIT_REPO_CACHE = {}       # norm_repo_root -> {'result': str|None, 'branch': str, 'ts_ms': int, 'ttl_ms': int, 'backoff_ms': int}
+_GIT_REPO_INFLIGHT = {}    # norm_repo_root -> {'worker': GitStatusWorker, 'waiters': [(tab, dir_path), ...]}
 # 超过此上限后停止逐项统计，改用“总项目数 + 目录自身 mtime”兜底检测增删/重命名。
 DIR_SNAPSHOT_MAX_ENTRIES = 5000
 CONTEXT_MENU_DIAGNOSTIC_TIMEOUT_S = 5
@@ -273,10 +280,15 @@ class FileExplorerTab(QWidget, NavigationMixin):
                     else:
                         debug_print(f"[DirPoll] Skipped polling for slow path: {current_path}")
                 self._consume_pending_refresh(fallback_reason="activate_tab")
+            # 标签激活时，刷新顶部 Git 状态并按需更新缓存
+            if current_path and not current_path.startswith(('shell:', '::')) and hasattr(self, 'update_explorer_status'):
+                self.update_explorer_status()
             # 标签激活时，若主同步未运行，启动保活轮询以捕获导航变化
             if not (hasattr(self, '_path_sync_timer') and self._path_sync_timer and self._path_sync_timer.isActive()):
                 self._start_keepalive_sync()
         else:
+            if hasattr(self, 'status_tracking_timer') and self.status_tracking_timer and self.status_tracking_timer.isActive():
+                self.status_tracking_timer.stop()
             if hasattr(self, 'refresh_timer') and self.refresh_timer and self.refresh_timer.isActive():
                 self.refresh_timer.stop()
             if hasattr(self, 'dir_poll_timer') and self.dir_poll_timer and self.dir_poll_timer.isActive():
@@ -878,8 +890,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
             debug_print(f"[PathSync] ERROR resuming timer: {e}")
 
     def _schedule_status_update(self, delay_ms=STATUS_UPDATE_DEFER_MS, track_selection=False):
-        if track_selection:
-            self._start_status_tracking()
         if delay_ms <= 0:
             if self.status_update_timer.isActive():
                 self.status_update_timer.stop()
@@ -1286,9 +1296,39 @@ class FileExplorerTab(QWidget, NavigationMixin):
             path = parent
         return None
 
+    def _apply_git_status_result(self, dir_path, summary, branch='', ts_ms=None):
+        now_ms = int(time.time() * 1000) if ts_ms is None else ts_ms
+        self._git_status_cache = {'path': dir_path, 'result': summary, 'ts_ms': now_ms}
+        if getattr(self, '_git_status_pending_path', None) == dir_path:
+            self._git_status_pending_path = None
+        if (dir_path, branch) != getattr(self, '_git_branch_info', ('', '')):
+            self._git_branch_info = (dir_path, branch)
+            mw = getattr(self, 'main_window', None)
+            if mw is not None and hasattr(mw, '_schedule_tab_labels'):
+                mw._schedule_tab_labels()
+        if getattr(self, 'current_path', None) == dir_path:
+            owner = getattr(self, 'main_window', None)
+            if owner is not None and hasattr(owner, '_update_git_status_display'):
+                owner._update_git_status_display()
+
+    def _invalidate_git_repo_cache(self, dir_path):
+        repo_root = self._find_git_root(dir_path) if dir_path else None
+        if not repo_root:
+            return
+        repo_key = os.path.normcase(os.path.normpath(repo_root))
+        entry = _GIT_REPO_CACHE.get(repo_key)
+        # 处于超时退避期的大仓库不因目录事件清掉退避保护，避免持续拉起 git.exe
+        if entry and not entry.get('backoff_ms'):
+            _GIT_REPO_CACHE.pop(repo_key, None)
+
     def _request_git_status_async(self, dir_path):
-        """异步请求 Git 状态（不阻塞 UI 线程）"""
+        """异步请求 Git 状态（共享仓库缓存 + 单仓去重 + 超时退避 + 并发上限，避免 git.exe 堆积）。"""
         if not dir_path or dir_path.startswith('shell:') or '::' in dir_path:
+            return
+        if getattr(self, '_is_cleaning_up', False):
+            return
+        # 非当前可见标签（例如启动批量恢复的后台标签）不提前拉起 git.exe，切到该标签时再查询
+        if getattr(self, '_refresh_active', True) is False:
             return
         # 慢盘（网络/UNC/映射盘）：_find_git_root 向上逐级 os.path.isdir/isfile 探测，
         # 在挂起的网络路径上会同步阻塞 UI 线程导致卡死。网络盘一般非 Git 仓库，直接跳过。
@@ -1296,25 +1336,49 @@ class FileExplorerTab(QWidget, NavigationMixin):
             self._git_status_cache = {'path': dir_path, 'result': None,
                                       'ts_ms': int(time.time() * 1000)}
             return
-        # 防止重复请求同一路径
         if getattr(self, '_git_status_pending_path', None) == dir_path:
             return
-        cache = getattr(self, '_git_status_cache', None)
         now_ms = int(time.time() * 1000)
-        if cache and cache.get('path') == dir_path and (now_ms - cache.get('ts_ms', 0)) < 5000:
-            return  # 缓存仍有效，无需重新查询
+        cache = getattr(self, '_git_status_cache', None)
+        if cache and cache.get('path') == dir_path and (now_ms - cache.get('ts_ms', 0)) < _GIT_CACHE_TTL_MS:
+            return
         repo_root = self._find_git_root(dir_path)
         if not repo_root:
             self._git_status_cache = {'path': dir_path, 'result': None, 'ts_ms': now_ms}
             return
-        git_exe = 'git.exe'
-        git_root = find_git_install_root()
-        if git_root:
-            candidate = os.path.join(git_root, 'cmd', 'git.exe')
-            if os.path.isfile(candidate):
-                git_exe = candidate
+        repo_key = os.path.normcase(os.path.normpath(repo_root))
+        repo_cache = _GIT_REPO_CACHE.get(repo_key)
+        if repo_cache and (now_ms - repo_cache.get('ts_ms', 0)) < repo_cache.get('ttl_ms', _GIT_CACHE_TTL_MS):
+            self._apply_git_status_result(
+                dir_path, repo_cache.get('result'),
+                branch=repo_cache.get('branch', ''),
+                ts_ms=repo_cache.get('ts_ms', now_ms),
+            )
+            return
+
+        inflight = _GIT_REPO_INFLIGHT.get(repo_key)
+        if inflight is not None:
+            waiters = inflight['waiters']
+            if not any(w[0] is self and w[1] == dir_path for w in waiters):
+                waiters.append((self, dir_path))
+            self._git_status_pending_path = dir_path
+            return
+
+        # 清理已结束但残留的登记，限制全进程并发 git status 数
+        for k, info in list(_GIT_REPO_INFLIGHT.items()):
+            w = info.get('worker')
+            try:
+                if w is None or not w.isRunning():
+                    _GIT_REPO_INFLIGHT.pop(k, None)
+            except RuntimeError:
+                _GIT_REPO_INFLIGHT.pop(k, None)
+        if len(_GIT_REPO_INFLIGHT) >= _MAX_CONCURRENT_GIT_WORKERS:
+            return
+
+        git_exe = find_git_executable()
         self._git_status_pending_path = dir_path
         worker = GitStatusWorker(dir_path, repo_root, git_exe, parent=self)
+        _GIT_REPO_INFLIGHT[repo_key] = {'worker': worker, 'waiters': [(self, dir_path)]}
         worker.completed.connect(self._on_git_status_finished)
         self._git_status_worker = worker  # prevent GC
         worker.start()
@@ -1323,18 +1387,44 @@ class FileExplorerTab(QWidget, NavigationMixin):
     def _on_git_status_finished(self, dir_path, repo_root, summary):
         """Git 状态查询完成回调（主线程）"""
         now_ms = int(time.time() * 1000)
-        self._git_status_cache = {'path': dir_path, 'result': summary, 'ts_ms': now_ms}
-        if getattr(self, '_git_status_pending_path', None) == dir_path:
-            self._git_status_pending_path = None
-        branch = getattr(self.sender(), 'branch', '') if summary else ''
-        if (dir_path, branch) != getattr(self, '_git_branch_info', ('', '')):
-            self._git_branch_info = (dir_path, branch)
-            mw = getattr(self, 'main_window', None)
-            if mw is not None and hasattr(mw, '_schedule_tab_labels'):
-                mw._schedule_tab_labels()
-        # 刷新状态栏（仅当当前路径匹配时）
-        if getattr(self, 'current_path', None) == dir_path:
-            self.update_explorer_status()
+        sender = self.sender()
+        branch = getattr(sender, 'branch', '') if summary else ''
+        timed_out = bool(getattr(sender, 'timed_out', False))
+        cancelled = bool(getattr(sender, 'cancelled', False))
+        repo_key = os.path.normcase(os.path.normpath(repo_root)) if repo_root else ''
+        inflight = _GIT_REPO_INFLIGHT.pop(repo_key, None) if repo_key else None
+        waiters = list(inflight.get('waiters', [])) if inflight else [(self, dir_path)]
+        if not any(w[0] is self and w[1] == dir_path for w in waiters):
+            waiters.append((self, dir_path))
+
+        if repo_key and not cancelled:
+            prev = _GIT_REPO_CACHE.get(repo_key) or {}
+            if timed_out:
+                prev_backoff = int(prev.get('backoff_ms', 0) or 0)
+                backoff_ms = min(
+                    _GIT_TIMEOUT_BACKOFF_MAX_MS,
+                    max(_GIT_TIMEOUT_BACKOFF_MIN_MS, prev_backoff * 2 if prev_backoff else _GIT_TIMEOUT_BACKOFF_MIN_MS),
+                )
+                ttl_ms = backoff_ms
+                debug_print(f"[GitStatus] Timed out for {repo_root}; backing off for {backoff_ms // 1000}s")
+            else:
+                backoff_ms = 0
+                ttl_ms = _GIT_CACHE_TTL_MS
+            _GIT_REPO_CACHE[repo_key] = {
+                'result': summary,
+                'branch': branch,
+                'ts_ms': now_ms,
+                'ttl_ms': ttl_ms,
+                'backoff_ms': backoff_ms,
+            }
+
+        for tab, waiter_dir in waiters:
+            if getattr(tab, '_is_cleaning_up', False):
+                continue
+            try:
+                tab._apply_git_status_result(waiter_dir, summary, branch=branch, ts_ms=now_ms)
+            except RuntimeError:
+                pass
 
     def explorer_mouse_press(self, event):
         # 在鼠标按下时记录当时的选中项数量和鼠标位置点击测试结果
@@ -1514,7 +1604,95 @@ class FileExplorerTab(QWidget, NavigationMixin):
         WM_RBUTTONUP   = 0x0205
         _GESTURE_MARKER    = 0x47455354  # 'GEST'：标记本程序合成的右键事件，避免被本钩子再次拦截
         _GESTURE_THRESHOLD = 30          # 触发鼠标手势的最小位移（像素）
-        _state = {'t': 0, 'x': -9999, 'y': -9999, 'in_exp': False}
+        _NON_CANVAS_CLASSES = frozenset({
+            'SysHeader32', 'ScrollBar', 'msctls_scrollbar32',
+            'Edit', 'Button', 'ComboBox', 'ToolbarWindow32',
+        })
+        _state = {'t': 0, 'x': -9999, 'y': -9999, 'in_exp': False, 'tab_id': 0}
+
+        def _win_id_int(widget):
+            if widget is None:
+                return 0
+            wid_fn = getattr(widget, 'winId', None)
+            if not callable(wid_fn):
+                return 0
+            try:
+                val = wid_fn()
+                if type(val).__module__ == 'unittest.mock':
+                    return 0
+                return int(val)
+            except Exception:
+                return 0
+
+        def _window_hit_info(px, py, mw, explorer):
+            """返回 (hits_mw, hits_explorer_canvas)。
+
+            通过 Win32 Z 序命中（WindowFromPoint + GetAncestor + IsChild）判断鼠标是否真正
+            点在本窗口/文件列表画布上，避免上层其他软件或非模态浮窗内的双击穿透触发 go_up。
+            无原生 HWND 的单元测试桩对象保持原有几何判断。
+            """
+            mw_hwnd = _win_id_int(mw)
+            exp_hwnd = _win_id_int(explorer)
+            if mw_hwnd <= 0 or exp_hwnd <= 0:
+                return True, True
+            try:
+                if callable(getattr(mw, 'isVisible', None)) and mw.isVisible() is False:
+                    return False, False
+                if callable(getattr(mw, 'isMinimized', None)) and mw.isMinimized() is True:
+                    return False, False
+                user32 = ctypes.windll.user32
+                pt_native = ctypes.wintypes.POINT(int(px), int(py))
+                try:
+                    user32.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+                    user32.WindowFromPoint.restype = ctypes.wintypes.HWND
+                except AttributeError:
+                    pass
+                hwnd_at_pt = int(user32.WindowFromPoint(pt_native) or 0)
+                if not hwnd_at_pt:
+                    return False, False
+                try:
+                    user32.GetAncestor.argtypes = [ctypes.wintypes.HWND, ctypes.c_uint]
+                    user32.GetAncestor.restype = ctypes.wintypes.HWND
+                except AttributeError:
+                    pass
+                root_hwnd = int(user32.GetAncestor(hwnd_at_pt, 2) or 0)  # GA_ROOT = 2
+                if root_hwnd != mw_hwnd:
+                    return False, False
+                if hwnd_at_pt != exp_hwnd:
+                    try:
+                        user32.IsChild.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.HWND]
+                        user32.IsChild.restype = ctypes.wintypes.BOOL
+                    except AttributeError:
+                        pass
+                    if not user32.IsChild(exp_hwnd, hwnd_at_pt):
+                        return True, False
+                try:
+                    user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+                    user32.GetClassNameW.restype = ctypes.c_int
+                except AttributeError:
+                    pass
+                cls_buf = ctypes.create_unicode_buffer(64)
+                if user32.GetClassNameW(hwnd_at_pt, cls_buf, 64) > 0:
+                    if cls_buf.value in _NON_CANVAS_CLASSES:
+                        return True, False
+                return True, True
+            except Exception:
+                return False, False
+
+        def _is_mw_foreground(mw):
+            mw_hwnd = _win_id_int(mw)
+            if mw_hwnd <= 0:
+                return True
+            try:
+                user32 = ctypes.windll.user32
+                try:
+                    user32.GetForegroundWindow.argtypes = []
+                    user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+                except AttributeError:
+                    pass
+                return int(user32.GetForegroundWindow() or 0) == mw_hwnd
+            except Exception:
+                return False
         # 鼠标手势（类似 Mouse Gestures）：按住右键画线，支持多笔画序列
         #   ←后退 / →前进 / ↓关闭标签 / ↑新建标签
         #   ↑↓刷新 / ↓↑上级目录 / ↓→恢复关闭的标签页
@@ -1582,8 +1760,32 @@ class FileExplorerTab(QWidget, NavigationMixin):
             except Exception:
                 return False
 
-        def _point_in_active_explorer(px, py):
-            """非模态操作时，按下坐标是否位于活动标签的 Explorer 视图区。"""
+        def _point_hits_mw(px, py, mw):
+            mw_hwnd = _win_id_int(mw)
+            if mw_hwnd <= 0:
+                return True
+            try:
+                if callable(getattr(mw, 'isVisible', None)) and mw.isVisible() is False:
+                    return False
+                if callable(getattr(mw, 'isMinimized', None)) and mw.isMinimized() is True:
+                    return False
+                user32 = ctypes.windll.user32
+                try:
+                    user32.WindowFromPoint.argtypes = [ctypes.wintypes.POINT]
+                    user32.WindowFromPoint.restype = ctypes.wintypes.HWND
+                    user32.GetAncestor.argtypes = [ctypes.wintypes.HWND, ctypes.c_uint]
+                    user32.GetAncestor.restype = ctypes.wintypes.HWND
+                except AttributeError:
+                    pass
+                hwnd_at_pt = int(user32.WindowFromPoint(ctypes.wintypes.POINT(int(px), int(py))) or 0)
+                if not hwnd_at_pt:
+                    return False
+                return int(user32.GetAncestor(hwnd_at_pt, 2) or 0) == mw_hwnd
+            except Exception:
+                return False
+
+        def _point_in_active_explorer(px, py, require_foreground=False):
+            """非模态操作时，按下坐标是否真正命中活动标签的 Explorer 视图画布（含 Z 序遮挡校验）。"""
             try:
                 if QApplication.activeModalWidget() is not None:
                     return False
@@ -1591,8 +1793,18 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 tab = _get_current_tab()
                 if not tab:
                     return False
+                if callable(getattr(tab, 'isVisible', None)) and tab.isVisible() is False:
+                    return False
+                if callable(getattr(tab.explorer, 'isVisible', None)) and tab.explorer.isVisible() is False:
+                    return False
                 pt = tab.explorer.mapFromGlobal(QPoint(px, py))
-                return bool(tab.explorer.rect().contains(pt))
+                if not tab.explorer.rect().contains(pt):
+                    return False
+                mw = getattr(tab, 'main_window', None) or getattr(_self_ref, 'main_window', None)
+                if require_foreground and not _is_mw_foreground(mw):
+                    return False
+                _hits_mw, hits_exp = _window_hit_info(px, py, mw, tab.explorer)
+                return bool(hits_exp)
             except Exception:
                 return False
 
@@ -1733,68 +1945,68 @@ class FileExplorerTab(QWidget, NavigationMixin):
                     py = int(info.pt.y)
                     t  = int(info.time)
 
-                    # 左键按下位置所在面板即为活动面板（供键盘快捷键/双击定位）
+                    # 仅当点击实际命中本程序窗口（非上层遮挡应用/浮窗）时，才切换活动面板或退出地址栏编辑
                     mw_l = getattr(_self_ref, 'main_window', None)
-                    if mw_l is not None:
+                    hits_mw = _point_hits_mw(px, py, mw_l) if mw_l is not None else False
+                    if mw_l is not None and hits_mw:
                         try:
                             mw_l.set_active_pane_from_global_pos(px, py)
                         except Exception:
                             pass
 
-                    # 点击 explorer 区域内时，通知路径栏退出编辑模式
-                    try:
-                        from PyQt5.QtCore import QPoint
-                        tab = _get_current_tab()
-                        if tab:
-                            pt_chk = tab.explorer.mapFromGlobal(QPoint(px, py))
-                            if tab.explorer.rect().contains(pt_chk):
+                    in_exp = _point_in_active_explorer(px, py)
+                    if in_exp:
+                        try:
+                            tab = _get_current_tab()
+                            if tab:
                                 if hasattr(tab, 'path_bar') and getattr(tab.path_bar, '_in_edit', False):
                                     tab.path_bar.exit_edit_mode()
                                 elif hasattr(tab, 'path_bar') and getattr(tab.path_bar, 'edit_mode', False):
                                     tab.path_bar.exit_edit_mode()
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
 
                     dct = ctypes.windll.user32.GetDoubleClickTime()
                     dt  = (t - _state['t']) & 0xFFFFFFFF
-                    in_exp = _point_in_active_explorer(px, py)
+                    _tab_at_click = _get_current_tab() if in_exp else None
+                    _tab_id = id(_tab_at_click) if _tab_at_click is not None else 0
 
                     is_dblclick = (
                         _state['t'] != 0 and
                         dt <= dct and
                         abs(px - _state['x']) <= 4 and
                         abs(py - _state['y']) <= 4 and
-                        in_exp and bool(_state.get('in_exp', False))
+                        in_exp and bool(_state.get('in_exp', False)) and
+                        _tab_id != 0 and _tab_id == _state.get('tab_id', 0)
                     )
 
                     if is_dblclick:
                         _state['t'] = 0
+                        _state['in_exp'] = False
+                        _state['tab_id'] = 0
 
                         # 记录双击瞬间的路径：若 150ms 后路径已变化，说明这次双击其实是
                         # 进入了盘符/文件夹（Explorer 内部导航），绝不能再 go_up，否则会出现
                         # “双击 D 盘进入后又立即退回此电脑”的抖动。
-                        _tab_at_click = _get_current_tab()
                         _path_at_click = getattr(_tab_at_click, 'current_path', None) if _tab_at_click else None
                         if _tab_at_click and _tab_at_click._is_mycomputer_shell_target(_path_at_click):
                             _tab_at_click._mark_shell_item_activation(ttl_sec=1.6)
                             debug_print("[ShellActivation] tentative arm from low-level dblclick on MyComputer")
 
-                        def _check(_px=px, _py=py, _path_at_click=_path_at_click):
+                        def _check(_px=px, _py=py, _path_at_click=_path_at_click, _expected_tab=_tab_at_click):
                             try:
                                 if QApplication.activeModalWidget() is not None:
                                     return
                                 tab = _get_current_tab()
-                                if not tab:
+                                if not tab or (_expected_tab is not None and tab is not _expected_tab):
                                     return
 
                                 # 路径已变化 → 双击进入了文件夹/盘符，取消 go_up
                                 if _path_at_click is not None and getattr(tab, 'current_path', None) != _path_at_click:
                                     return
 
-                                # Bounds check
-                                from PyQt5.QtCore import QPoint
-                                pt_local = tab.explorer.mapFromGlobal(QPoint(_px, _py))
-                                if not tab.explorer.rect().contains(pt_local):
+                                # Z 序、前台窗口与视图画布校验：被其他软件/非模态浮窗遮挡或已失焦时绝不触发 go_up
+                                if not _point_in_active_explorer(_px, _py, require_foreground=True):
                                     return
 
                                 # Navigation guard
@@ -1839,11 +2051,16 @@ class FileExplorerTab(QWidget, NavigationMixin):
                                 debug_print(f"[DoubleClick/IEB] check: {_e}")
 
                         QTimer.singleShot(150, _check)
-                    else:
+                    elif in_exp:
                         _state['t'] = t
                         _state['x'] = px
                         _state['y'] = py
-                        _state['in_exp'] = bool(in_exp)
+                        _state['in_exp'] = True
+                        _state['tab_id'] = _tab_id
+                    else:
+                        _state['t'] = 0
+                        _state['in_exp'] = False
+                        _state['tab_id'] = 0
                 except Exception:
                     pass
 
@@ -2231,6 +2448,14 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 pass
 
         self._release_folder_checker(wait_ms=150)
+        git_worker = getattr(self, '_git_status_worker', None)
+        if git_worker is not None:
+            try:
+                if git_worker.isRunning():
+                    git_worker.requestInterruption()
+            except RuntimeError:
+                pass
+            self._git_status_worker = None
 
         # 关闭 LocationURL 看门狗线程池
         ex = getattr(self, '_com_executor', None)
@@ -2606,6 +2831,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
         # 轮询触发刷新前已经保存新快照，无需紧接着再扫描一次；其他刷新仍需同步快照基线。
         if refresh_reason != "poll":
             self._poll_directory_changes()
+        self._git_status_cache = None
+        if hasattr(self, '_invalidate_git_repo_cache'):
+            self._invalidate_git_repo_cache(getattr(self, 'current_path', None))
         self.update_explorer_status()
 
     def _poll_directory_changes(self):

@@ -78,6 +78,156 @@ class DiagnosticExportWorker(QThread):
             self.error = f'{type(error).__name__}: {error}'
 
 
+def _create_kill_on_close_job():
+    """创建匿名 Win32 Job Object（关闭句柄即杀掉整个子进程树）。"""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        from .shell_worker_job import _ExtendedLimits
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
+        kernel.CreateJobObjectW.restype = wt.HANDLE
+        kernel.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        kernel.SetInformationJobObject.restype = wt.BOOL
+        kernel.CloseHandle.argtypes = [wt.HANDLE]
+        kernel.CloseHandle.restype = wt.BOOL
+
+        handle = kernel.CreateJobObjectW(None, None)
+        if not handle:
+            return None
+        limits = _ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            kernel.CloseHandle(handle)
+            return None
+        return handle
+    except Exception:
+        return None
+
+
+def _assign_process_to_job(job_handle, pid):
+    if not job_handle or not pid or os.name != 'nt':
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        kernel.OpenProcess.restype = wt.HANDLE
+        kernel.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+        kernel.AssignProcessToJobObject.restype = wt.BOOL
+        kernel.CloseHandle.argtypes = [wt.HANDLE]
+        kernel.CloseHandle.restype = wt.BOOL
+        # PROCESS_SET_QUOTA (0x0100) | PROCESS_TERMINATE (0x0001)
+        proc_handle = kernel.OpenProcess(0x0101, False, int(pid))
+        if not proc_handle:
+            return False
+        try:
+            return bool(kernel.AssignProcessToJobObject(job_handle, proc_handle))
+        finally:
+            kernel.CloseHandle(proc_handle)
+    except Exception:
+        return False
+
+
+def _terminate_job_and_close(job_handle, proc=None):
+    if os.name == 'nt' and job_handle:
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
+            kernel.TerminateJobObject.restype = wt.BOOL
+            kernel.CloseHandle.argtypes = [wt.HANDLE]
+            kernel.CloseHandle.restype = wt.BOOL
+            kernel.TerminateJobObject(job_handle, 1)
+            kernel.CloseHandle(job_handle)
+        except Exception:
+            pass
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=0.5)
+        except Exception:
+            pass
+
+
+def _close_job_handle(job_handle):
+    if os.name == 'nt' and job_handle:
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.CloseHandle.argtypes = [wt.HANDLE]
+            kernel.CloseHandle.restype = wt.BOOL
+            kernel.CloseHandle(job_handle)
+        except Exception:
+            pass
+
+
+def _git_status_env():
+    env = dict(os.environ)
+    env['GIT_TERMINAL_PROMPT'] = '0'
+    env['GCM_INTERACTIVE'] = 'Never'
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+    # 避免只读状态探测拉起或附着常驻的 git-fsmonitor--daemon 进程
+    if 'GIT_CONFIG_COUNT' not in env:
+        env['GIT_CONFIG_COUNT'] = '1'
+        env['GIT_CONFIG_KEY_0'] = 'core.fsmonitor'
+        env['GIT_CONFIG_VALUE_0'] = 'false'
+    return env
+
+
+def _run_git_status_command(cmd, cwd, timeout_sec=4.0, is_cancelled=None):
+    """在独立 Job Object 中执行只读 git status；超时或取消时终止整棵进程树。"""
+    job_handle = _create_kill_on_close_job()
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            env=_git_status_env(),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000),
+        )
+        if job_handle:
+            _assign_process_to_job(job_handle, getattr(proc, 'pid', None))
+        deadline = time.monotonic() + float(timeout_sec)
+        while True:
+            if is_cancelled is not None and is_cancelled():
+                _terminate_job_and_close(job_handle, proc)
+                job_handle = None
+                return None, False, True
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                _terminate_job_and_close(job_handle, proc)
+                job_handle = None
+                raise subprocess.TimeoutExpired(cmd, timeout_sec)
+            slice_sec = min(0.25, remain)
+            try:
+                stdout, _stderr = proc.communicate(timeout=slice_sec)
+                return subprocess.CompletedProcess(cmd, proc.returncode, stdout, _stderr), False, False
+            except subprocess.TimeoutExpired:
+                continue
+    except subprocess.TimeoutExpired:
+        _terminate_job_and_close(job_handle, proc)
+        job_handle = None
+        return None, True, False
+    finally:
+        _close_job_handle(job_handle)
+
+
 class GitStatusWorker(QThread):
     """后台线程获取 Git 状态，避免阻塞 UI"""
     completed = pyqtSignal(str, str, object)  # dir_path, repo_root, summary_or_None
@@ -88,17 +238,19 @@ class GitStatusWorker(QThread):
         self.repo_root = repo_root
         self.git_exe = git_exe
         self.branch = ''
+        self.timed_out = False
+        self.cancelled = False
 
     def run(self):
         try:
-            result = subprocess.run(
-                # 仅读状态，不写回索引触发 TortoiseGit 等文件监听器。
-                [self.git_exe, '--no-optional-locks', 'status', '--porcelain=v1', '-b', '--untracked-files=normal'],
-                cwd=self.repo_root,
-                capture_output=True, text=True, timeout=3,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000),
+            # 仅读状态，不写回索引触发 TortoiseGit 等文件监听器。
+            cmd = [self.git_exe, '--no-optional-locks', 'status', '--porcelain=v1', '-b', '--untracked-files=normal']
+            result, timed_out, cancelled = _run_git_status_command(
+                cmd, self.repo_root, timeout_sec=4.0, is_cancelled=self.isInterruptionRequested,
             )
-            if result.returncode != 0:
+            self.timed_out = bool(timed_out)
+            self.cancelled = bool(cancelled)
+            if cancelled or result is None or result.returncode != 0:
                 self.completed.emit(self.dir_path, self.repo_root, None)
                 return
             lines = result.stdout.strip().splitlines()

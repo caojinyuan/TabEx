@@ -1143,11 +1143,12 @@ class InterfaceTests(unittest.TestCase):
     def test_git_summary_starts_with_repository_name(self):
         """Git 摘要以仓库文件夹名开头，再接分支与改动统计；名称强调并转义 HTML。"""
         import subprocess
-        output = types.SimpleNamespace(returncode=0, stdout='## main...origin/main\n M a.py\n?? b.txt\n')
+        import tabexplorer.workers as workers_mod
+        output = subprocess.CompletedProcess(['git'], 0, '## main...origin/main\n M a.py\n?? b.txt\n', '')
         worker = self.module.GitStatusWorker(r'C:\code\R&D\src', r'C:\code\R&D', 'git')
         results = []
         worker.completed.connect(lambda *values: results.append(values))
-        with patch.object(subprocess, 'run', return_value=output) as run:
+        with patch.object(workers_mod, '_run_git_status_command', return_value=(output, False, False)) as run:
             worker.run()
         self.assertEqual(run.call_args.args[0][:3], ['git', '--no-optional-locks', 'status'])
         summary = results[0][2]
@@ -1164,7 +1165,7 @@ class InterfaceTests(unittest.TestCase):
         try:
             i18n._set_app_language('en')
             results.clear()
-            with patch.object(subprocess, 'run', return_value=output):
+            with patch.object(workers_mod, '_run_git_status_command', return_value=(output, False, False)):
                 worker.run()
             summary = results[0][2]
             self.assertIn('Staged', summary)

@@ -470,6 +470,121 @@ class DiagnosticsTests(unittest.TestCase):
             single_shot.call_args.args[1]()
             tab.go_up.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows mouse hook')
+    def test_native_doubleclick_hook_ignores_overlapping_upper_windows_and_non_canvas_controls(self):
+        """上层软件、非模态浮窗或表头/滚动条上的双击，即使落在本软件矩形范围内也不得触发退回上一级。"""
+        import ctypes
+        from types import SimpleNamespace
+        from PyQt5.QtCore import QPoint, QRect
+        from PyQt5.QtWidgets import QApplication
+        from tabexplorer import explorer_tab
+
+        class Point(ctypes.Structure):
+            _fields_ = [('x', ctypes.c_long), ('y', ctypes.c_long)]
+
+        class MouseInfo(ctypes.Structure):
+            _fields_ = [('pt', Point), ('mouseData', ctypes.c_ulong),
+                        ('flags', ctypes.c_ulong), ('time', ctypes.c_ulong),
+                        ('dwExtraInfo', ctypes.c_size_t)]
+
+        self.qt_app = QApplication.instance() or QApplication([])
+        mw_hwnd, exp_hwnd, canvas_hwnd = 1001, 1002, 1003
+        upper_app_root, upper_app_child = 2001, 2002
+        header_hwnd = 1004
+
+        explorer = Mock(spec=explorer_tab.IExplorerBrowserWidget)
+        explorer._init_ok = True
+        explorer.winId.return_value = exp_hwnd
+        explorer.isVisible.return_value = True
+        explorer.mapFromGlobal.return_value = QPoint(10, 20)
+        explorer.rect.return_value = QRect(0, 0, 400, 400)
+        tab = SimpleNamespace(
+            explorer=explorer, path_bar=Mock(_in_edit=False, edit_mode=False),
+            main_window=None, current_path=r'D:\test\TabEx_github',
+            isVisible=lambda: True,
+            _is_mycomputer_shell_target=Mock(return_value=False),
+            _find_syslistview_hwnd=Mock(return_value=None),
+            _get_selected_count_safe=Mock(return_value=0),
+            go_up=Mock(),
+        )
+        window = SimpleNamespace(
+            config={'enable_mouse_gestures': False},
+            winId=lambda: mw_hwnd,
+            isVisible=lambda: True,
+            isMinimized=lambda: False,
+            get_active_pane=lambda: tab,
+            set_active_pane_from_global_pos=Mock(),
+        )
+        tab.main_window = window
+        info = MouseInfo(Point(10, 20), 0, 0, 100, 0)
+        user32 = ctypes.windll.user32
+
+        hit_state = {'hwnd': upper_app_child, 'root': upper_app_root, 'fg': upper_app_root, 'cls': 'Chrome_RenderWidgetHostHWND'}
+
+        def fake_wfp(_pt):
+            return hit_state['hwnd']
+
+        def fake_ga(_hwnd, _flag):
+            return hit_state['root']
+
+        def fake_is_child(parent, child):
+            return int(parent) == exp_hwnd and int(child) in (canvas_hwnd, header_hwnd)
+
+        def fake_cls(_hwnd, buf, _max):
+            buf.value = hit_state['cls']
+            return len(hit_state['cls'])
+
+        with patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_handle', None), \
+                patch.object(explorer_tab.FileExplorerTab, '_global_mouse_hook_cb', None), \
+                patch.object(user32, 'SetWindowsHookExW', return_value=123), \
+                patch.object(user32, 'GetDoubleClickTime', return_value=500), \
+                patch.object(user32, 'CallNextHookEx', return_value=0), \
+                patch.object(user32, 'WindowFromPoint', side_effect=fake_wfp), \
+                patch.object(user32, 'GetAncestor', side_effect=fake_ga), \
+                patch.object(user32, 'IsChild', side_effect=fake_is_child), \
+                patch.object(user32, 'GetClassNameW', side_effect=fake_cls), \
+                patch.object(user32, 'GetForegroundWindow', side_effect=lambda: hit_state['fg']), \
+                patch.object(explorer_tab.QTimer, 'singleShot') as single_shot:
+            explorer_tab.FileExplorerTab._install_listview_dblclick_hook(tab)
+            hook = explorer_tab.FileExplorerTab._global_mouse_hook_cb
+
+            # 1) 上层软件覆盖在 TabEx 上方时的双击：既不切换面板，也不触发 go_up
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 200
+            hook(0, 0x0201, ctypes.addressof(info))
+            single_shot.assert_not_called()
+            window.set_active_pane_from_global_pos.assert_not_called()
+
+            # 2) 双击表头 SysHeader32 / 滚动条：不触发 go_up
+            hit_state.update({'hwnd': header_hwnd, 'root': mw_hwnd, 'fg': mw_hwnd, 'cls': 'SysHeader32'})
+            info.time = 800
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 900
+            hook(0, 0x0201, ctypes.addressof(info))
+            single_shot.assert_not_called()
+
+            # 3) 真正命中前台 Explorer 空白画布，但 150ms 检查时窗口已失焦：取消 go_up
+            hit_state.update({'hwnd': canvas_hwnd, 'root': mw_hwnd, 'fg': mw_hwnd, 'cls': 'DirectUIHWND'})
+            info.time = 1500
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 1600
+            hook(0, 0x0201, ctypes.addressof(info))
+            self.assertEqual(single_shot.call_count, 1)
+            hit_state['fg'] = upper_app_root
+            single_shot.call_args.args[1]()
+            tab.go_up.assert_not_called()
+
+            # 4) 真正命中前台 Explorer 空白画布且保持前台：正常退回上一级
+            single_shot.reset_mock()
+            hit_state['fg'] = mw_hwnd
+            info.time = 2200
+            hook(0, 0x0201, ctypes.addressof(info))
+            info.time = 2300
+            hook(0, 0x0201, ctypes.addressof(info))
+            self.assertEqual(single_shot.call_count, 1)
+            single_shot.call_args.args[1]()
+            tab.go_up.assert_called_once_with(force=True)
+
     def test_process_probe_recognizes_current_process(self):
         """进程存活检查识别当前进程及无效 PID，不终止任何进程。"""
         import os
