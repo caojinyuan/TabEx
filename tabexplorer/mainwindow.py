@@ -1609,11 +1609,19 @@ class MainWindow(QMainWindow, TitlebarMixin):
                                             else tr('同步导航：关'))
             self.split_scope_label.setText(tr('当前操作：{}').format(side))
             self.split_scope_label.setToolTip(path)
-        action = getattr(self, 'create_new_file_action', None)
-        if action is not None:
-            action.setEnabled(local)
-            action.setProperty('unavailable_reason', '' if local else tr('请先打开一个文件夹'))
-            action.setText(_hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'))
+        for attr, label, command in (
+                ('create_new_file_action', '在当前目录新建文件...', 'create_new_file'),
+                ('create_new_folder_action', '在当前目录新建文件夹...', 'create_new_folder')):
+            action = getattr(self, attr, None)
+            if action is not None:
+                action.setEnabled(local)
+                action.setProperty('unavailable_reason', '' if local else tr('请先打开一个文件夹'))
+                action.setText(_hotkey_hint(self.config, tr(label), command))
+        swap_action = getattr(self, 'swap_split_panes_action', None)
+        if swap_action is not None:
+            swap_action.setEnabled(split)
+            swap_action.setProperty('unavailable_reason', '' if split else tr('请先开启分屏'))
+            swap_action.setText(_hotkey_hint(self.config, tr('交换左右分屏'), 'swap_split_panes'))
         for attr, label, command in (('command_palette_action', '查找功能', 'command_palette'),
                                      ('quick_open_action', '快速打开...', 'quick_open'),
                                      ('color_theme_action', '颜色主题...', 'color_theme'),
@@ -3555,6 +3563,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         # Ctrl+Shift+数字 是 Explorer 的视图切换，保留给系统
         if command is None and ctrl and not shift and not alt and 0x31 <= vk <= 0x39:
             command = 'switch_tab_number'
+        # Alt+D 是 Windows Explorer 标准的聚焦地址栏快捷键，作为未占用时的内置别名
+        if command is None and alt and not ctrl and not shift and vk == 0x44:
+            command = 'focus_address_bar'
         if command is None:
             return False
         enable_key = _HOTKEY_ENABLE_KEYS.get(command, command)
@@ -3569,7 +3580,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
             'prev_tab': lambda: self._cycle_main_tab(-1),
             'focus_address_bar': self.focus_active_address_bar,
             'switch_pane': self.switch_active_pane,
+            'swap_split_panes': self.swap_split_panes,
             'create_new_file': self.create_new_file_in_current_dir,
+            'create_new_folder': self.create_new_folder_in_current_dir,
             'switch_tab_number': lambda: self._select_tab_by_number(vk - 0x30),
             'search': self.show_search_dialog,
             'command_palette': lambda: self.show_command_palette(),
@@ -4026,6 +4039,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
             _hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'),
             lambda: self.create_new_file_in_current_dir())
         _set_action_icon(self.create_new_file_action, 'menu-new-file', QStyle.SP_FileIcon)
+        self.create_new_folder_action = menu.addAction(
+            _hotkey_hint(self.config, tr('在当前目录新建文件夹...'), 'create_new_folder'),
+            lambda: self.create_new_folder_in_current_dir())
+        _set_action_icon(self.create_new_folder_action, 'folder', QStyle.SP_FileDialogNewFolder)
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
@@ -4058,6 +4075,10 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.sync_browse_action.setCheckable(True)
         self.sync_browse_action.setChecked(bool(getattr(self, '_sync_browse', False)))
         _set_action_icon(self.sync_browse_action, 'menu-sync-browse', QStyle.SP_DirLinkIcon)
+        self.swap_split_panes_action = menu.addAction(
+            _hotkey_hint(self.config, tr('交换左右分屏'), 'swap_split_panes'),
+            lambda: self.swap_split_panes())
+        _set_action_icon(self.swap_split_panes_action, 'menu-dir-compare', QStyle.SP_BrowserReload)
         workspace_action = menu.addAction(tr('工作区'), self.manage_named_workspaces)
         _set_action_icon(workspace_action, 'menu-workspace', QStyle.SP_TitleBarNormalButton)
         self.undo_workspace_action = menu.addAction(tr('撤销工作区切换'), lambda: self.undo_workspace_switch())
@@ -4110,11 +4131,58 @@ class MainWindow(QMainWindow, TitlebarMixin):
         return '\n'.join(f'{label}: {value}' for label, value in values)
 
     def show_about(self):
-        from PyQt5.QtWidgets import QMessageBox
-        dialog = QMessageBox(QMessageBox.Information, tr("关于 TabEx"), self.runtime_information(),
-                             QMessageBox.Ok, self)
-        dialog.setTextFormat(Qt.PlainText)
-        dialog.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        from PyQt5.QtWidgets import QDialog, QFrame, QPlainTextEdit
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("关于 TabEx"))
+        dialog.resize(560, 380)
+        _theme.bind_style(dialog, _theme.DIALOG_CSS)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        icon_lbl = QLabel(dialog)
+        icon_pm = self.windowIcon().pixmap(40, 40)
+        if not icon_pm.isNull():
+            icon_lbl.setPixmap(icon_pm)
+        header.addWidget(icon_lbl)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_lbl = QLabel(f"TabEx  v{APP_VERSION}", dialog)
+        title_font = title_lbl.font()
+        title_font.setPointSize(13)
+        title_font.setWeight(QFont.DemiBold)
+        title_lbl.setFont(title_font)
+        sub_lbl = QLabel(tr("Windows 多标签资源管理器增强工具"), dialog)
+        sub_lbl.setObjectName('tabexMutedLabel')
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(sub_lbl)
+        header.addLayout(title_col, 1)
+        layout.addLayout(header)
+
+        info_text = self.runtime_information()
+        info_box = QPlainTextEdit(dialog)
+        info_box.setReadOnly(True)
+        info_box.setPlainText(info_text)
+        layout.addWidget(info_box, 1)
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        copy_btn = QPushButton(tr("复制运行信息"), dialog)
+        copy_btn.clicked.connect(lambda: (
+            QApplication.clipboard().setText(info_text),
+            show_toast(self, tr("复制成功"), tr("已复制 TabEx 运行信息"), level="info")
+        ))
+        footer.addWidget(copy_btn)
+        footer.addStretch(1)
+        ok_btn = QPushButton(tr("确定"), dialog)
+        ok_btn.setObjectName('tabexPrimaryBtn')
+        ok_btn.setDefault(True)
+        ok_btn.setMinimumWidth(84)
+        ok_btn.clicked.connect(dialog.accept)
+        footer.addWidget(ok_btn)
+        layout.addLayout(footer)
         dialog.exec_()
         dialog.deleteLater()
 
@@ -4610,35 +4678,41 @@ class MainWindow(QMainWindow, TitlebarMixin):
             return
         tab = cs.widget(tab_index) if cs is not None else None
         is_pinned = hasattr(tab, 'is_pinned') and tab.is_pinned
-        menu = QMenu()
-        # 图标可用emoji或标准QIcon
+        menu = QMenu(self)
+        apply_menu_style(menu)
         if is_pinned:
-            pin_action = QAction(tr("🔨 取消固定"), menu)
-            pin_action.triggered.connect(lambda: self.unpin_tab(tab_index, tw))
-            menu.addAction(pin_action)
+            pin_action = menu.addAction(tr("取消固定"), lambda: self.unpin_tab(tab_index, tw))
         else:
-            pin_action = QAction(tr("📌 固定"), menu)
-            pin_action.triggered.connect(lambda: self.pin_tab(tab_index, tw))
-            menu.addAction(pin_action)
+            pin_action = menu.addAction(tr("固定标签"), lambda: self.pin_tab(tab_index, tw))
+        _set_action_icon(pin_action, 'menu-workspace', QStyle.SP_TitleBarShadeButton)
 
-        # 添加“添加书签”菜单项，使用书签emoji
-        add_bm_action = QAction(tr("📑 添加书签"), menu)
-        add_bm_action.triggered.connect(lambda: self.add_tab_bookmark(tab))
-        menu.addAction(add_bm_action)
+        add_bm_action = menu.addAction(tr("添加书签"), lambda: self.add_tab_bookmark(tab))
+        _set_action_icon(add_bm_action, 'bookmark', QStyle.SP_FileDialogNewFolder)
 
         if hasattr(tab, 'set_auto_refresh_frozen'):
             if tab.is_auto_refresh_frozen():
-                refresh_action = QAction(tr("▶ 恢复自动刷新"), menu)
-                refresh_action.triggered.connect(lambda: self.toggle_tab_auto_refresh(tab_index, False, tw))
+                refresh_action = menu.addAction(
+                    tr("恢复自动刷新"), lambda: self.toggle_tab_auto_refresh(tab_index, False, tw))
             else:
-                refresh_action = QAction(tr("⏸ 冻结自动刷新"), menu)
-                refresh_action.triggered.connect(lambda: self.toggle_tab_auto_refresh(tab_index, True, tw))
-            menu.addAction(refresh_action)
+                refresh_action = menu.addAction(
+                    tr("冻结自动刷新"), lambda: self.toggle_tab_auto_refresh(tab_index, True, tw))
+            _set_action_icon(refresh_action, 'refresh', QStyle.SP_BrowserReload)
 
         menu.addSeparator()
-        menu.addAction(tr("复制路径"), lambda: self.copy_tab_path(tab))
-        menu.addAction(tr("复制标签"), lambda: self.duplicate_tab(tab, tw))
-        menu.addAction(tr("移到左侧") if is_right else tr("移到右侧"), lambda: self.move_tab_to_other_group(tab, tw))
+        copy_path_act = menu.addAction(tr("复制路径"), lambda: self.copy_tab_path(tab))
+        _set_action_icon(copy_path_act, 'menu-copy-pane', QStyle.SP_FileIcon)
+        copy_name_act = menu.addAction(tr("复制文件夹名"), lambda: self.copy_tab_folder_name(tab))
+        _set_action_icon(copy_name_act, 'folder', QStyle.SP_DirIcon)
+        tab_path = str(getattr(tab, 'current_path', '') or '')
+        if tab_path and not tab_path.startswith(('shell:', '::')) and os.path.isdir(tab_path):
+            term_act = menu.addAction(tr("在此处打开终端"), lambda p=tab_path: self.open_terminal_at_path(p))
+            _set_action_icon(term_act, 'menu-external-tools', QStyle.SP_ComputerIcon)
+        dup_act = menu.addAction(tr("复制标签"), lambda: self.duplicate_tab(tab, tw))
+        _set_action_icon(dup_act, 'menu-new-file', QStyle.SP_FileDialogContentsView)
+        move_act = menu.addAction(
+            tr("移到左侧") if is_right else tr("移到右侧"),
+            lambda: self.move_tab_to_other_group(tab, tw))
+        _set_action_icon(move_act, 'menu-move-pane', QStyle.SP_ArrowRight)
 
         group = self._tab_group_range(tw, tab_index)
         if group is not None:
@@ -4648,7 +4722,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             menu.addAction(tr("展开分组") if collapsed else tr("折叠分组"),
                            lambda: self.set_tab_group_collapsed(tab, tw, not collapsed))
             menu.addAction(tr("取消分组"), lambda: self.ungroup_tab_group(tab, tw))
-            menu.addAction(tr("关闭该分组"), lambda: self.close_tab_group(tab, tw))
+            close_grp_act = menu.addAction(tr("关闭该分组"), lambda: self.close_tab_group(tab, tw))
+            _set_action_icon(close_grp_act, 'menu-permanent-delete', QStyle.SP_DialogCloseButton, tone='danger')
 
         menu.addSeparator()
         close_others = menu.addAction(tr("关闭其他标签"), lambda: self.close_other_tabs(tab, tw))
@@ -4673,6 +4748,142 @@ class MainWindow(QMainWindow, TitlebarMixin):
             path = path.replace("\\", "/").replace("/", separator)
         QApplication.clipboard().setText(path)
         show_toast(self, tr("复制成功"), tr("路径: {}").format(path), level="info")
+
+    def copy_tab_folder_name(self, tab):
+        """复制标签对应的末级文件夹名。"""
+        path = str(getattr(tab, 'current_path', '') or '').strip()
+        if not path:
+            return
+        cleaned = path.rstrip('\\/')
+        name = os.path.basename(cleaned) or cleaned
+        QApplication.clipboard().setText(name)
+        show_toast(self, tr("复制成功"), name, level="info")
+
+    def open_terminal_at_path(self, directory):
+        """在指定本地目录打开 Windows Terminal（优先）或 PowerShell。"""
+        if not directory or not os.path.isdir(directory):
+            show_toast(self, tr("提示"), tr("请先打开一个本地文件夹"), level="warning")
+            return False
+        import shutil
+        import subprocess
+        wt_exe = shutil.which('wt.exe') or shutil.which('wt')
+        try:
+            if wt_exe:
+                subprocess.Popen([wt_exe, '-d', directory])
+            else:
+                ps_exe = shutil.which('pwsh.exe') or shutil.which('powershell.exe') or 'cmd.exe'
+                subprocess.Popen([ps_exe], cwd=directory)
+            return True
+        except OSError as error:
+            show_toast(self, tr("打开终端失败"), str(error), level="error")
+            return False
+
+    def create_new_folder_in_current_dir(self):
+        """在当前活动面板目录快速创建新文件夹并在视图中选中。"""
+        pane = self.get_active_pane()
+        directory = str(getattr(pane, 'current_path', '') or '').strip()
+        if not directory or directory.startswith(('shell:', '::')) or not os.path.isdir(directory):
+            show_toast(self, tr("提示"), tr("请先打开一个本地文件夹"), level="warning")
+            return False
+        name, ok = QInputDialog.getText(self, tr("新建文件夹"), tr("请输入文件夹名称："))
+        if not ok:
+            return False
+        folder_name = str(name or '').strip()
+        invalid_chars = set('<>:"/\\|?*')
+        if not folder_name or folder_name in ('.', '..') or any(ch in invalid_chars or ord(ch) < 32 for ch in folder_name):
+            show_toast(self, tr("文件名无效"), tr("文件名包含非法字符或为空"), level="warning")
+            return False
+        target = os.path.join(directory, folder_name)
+        if os.path.exists(target):
+            show_toast(self, tr("文件已存在"), tr("已存在同名项目: {}").format(folder_name), level="warning")
+            return False
+        try:
+            os.makedirs(target, exist_ok=False)
+        except OSError as error:
+            show_toast(self, tr("新建文件夹失败"), str(error), level="error")
+            return False
+        if hasattr(pane, 'refresh_view'):
+            try:
+                pane.refresh_view()
+            except Exception:
+                pass
+        if hasattr(pane, 'select_file_in_explorer'):
+            QTimer.singleShot(180, lambda p=pane, fn=folder_name: p.select_file_in_explorer(fn))
+        show_toast(self, tr("已创建文件夹"), folder_name, level="success")
+        return True
+
+    def swap_split_panes(self):
+        """在左右分屏模式下无损交换左侧与右侧全部标签组（无需重建 COM 视图）。"""
+        if not getattr(self, '_split_active', False):
+            show_toast(self, tr("分屏对比"), tr("请先开启左右分屏（F3）"), level="info")
+            return False
+        ltw, lcs = self.tab_widget, self.content_stack
+        rtw = getattr(self, 'split_tab_widget', None)
+        rcs = getattr(self, 'split_content_stack', None)
+        if rtw is None or rcs is None or ltw.count() == 0 or rtw.count() == 0:
+            return False
+        left_cur = max(0, ltw.currentIndex())
+        right_cur = max(0, rtw.currentIndex())
+        active_was_right = (self.get_active_pane() is self._get_split_pane())
+        left_items = [(ltw.tabText(i), lcs.widget(i)) for i in range(ltw.count())]
+        right_items = [(rtw.tabText(i), rcs.widget(i)) for i in range(rtw.count())]
+
+        ltw.blockSignals(True)
+        rtw.blockSignals(True)
+        try:
+            for _title, widget in left_items:
+                if widget is not None:
+                    lcs.removeWidget(widget)
+            for _title, widget in right_items:
+                if widget is not None:
+                    rcs.removeWidget(widget)
+            while ltw.count() > 0:
+                _remove_tab_and_page(ltw, ltw.count() - 1)
+            while rtw.count() > 0:
+                _remove_tab_and_page(rtw, rtw.count() - 1)
+
+            for idx, (title, widget) in enumerate(right_items):
+                if widget is not None:
+                    lcs.insertWidget(idx, widget)
+                    ltw.insertTab(idx, QWidget(), title)
+            for idx, (title, widget) in enumerate(left_items):
+                if widget is not None:
+                    rcs.insertWidget(idx, widget)
+                    rtw.insertTab(idx, QWidget(), title)
+
+            if ltw.count():
+                new_left_idx = min(right_cur, ltw.count() - 1)
+                ltw.setCurrentIndex(new_left_idx)
+                lcs.setCurrentIndex(new_left_idx)
+            if rtw.count():
+                new_right_idx = min(left_cur, rtw.count() - 1)
+                rtw.setCurrentIndex(new_right_idx)
+                rcs.setCurrentIndex(new_right_idx)
+        finally:
+            ltw.blockSignals(False)
+            rtw.blockSignals(False)
+
+        for tw_obj in (ltw, rtw):
+            try:
+                self._apply_tab_grouping_for_pane(tw_obj)
+            except Exception:
+                pass
+        for _title, widget in left_items + right_items:
+            if widget is not None and hasattr(widget, 'update_tab_title'):
+                try:
+                    widget.update_tab_title()
+                except Exception:
+                    pass
+        target_tw = rtw if active_was_right else ltw
+        self.set_active_pane_to_group(target_tw)
+        try:
+            self.update_navigation_buttons()
+            self._refresh_context_actions()
+            self.save_pinned_tabs()
+            self._schedule_session_snapshot()
+        except Exception:
+            pass
+        return True
 
     def duplicate_tab(self, tab, target_tabwidget=None):
         """在原标签右侧打开同一路径的新标签，并加入原标签的分组。"""
@@ -5795,7 +6006,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
 
         tab_css = f"""
             QTabBar::tab {{
-                background: @tab-inactive-bg;
+                background: transparent;
                 color: @tab-inactive-fg;
                 border: none;
                 border-top-left-radius: {tab_radius}px;
@@ -5930,11 +6141,15 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.compare_directories_button = QToolButton(self.split_controls)
         self.compare_directories_button.setDefaultAction(self.directory_compare_action)
         self.compare_directories_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.swap_split_button = QToolButton(self.split_controls)
+        self.swap_split_button.setDefaultAction(self.swap_split_panes_action)
+        self.swap_split_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.split_scope_label = QLabel(self.split_controls)
         self.split_scope_label.setMinimumWidth(0)
         self.split_scope_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         split_controls_layout.addWidget(self.sync_browse_button)
         split_controls_layout.addWidget(self.compare_directories_button)
+        split_controls_layout.addWidget(self.swap_split_button)
         split_controls_layout.addWidget(self.split_scope_label, 1)
         self.split_controls.setObjectName('tabexSplitControls')
         _theme.bind_style(self.split_controls,

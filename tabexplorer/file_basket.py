@@ -4,10 +4,11 @@ import os
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QGridLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QTreeWidget,
-    QTreeWidgetItem, QVBoxLayout,
+    QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHeaderView, QLabel, QMessageBox, QPlainTextEdit,
+    QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from . import theme as _theme
 from .i18n import tr
 from .widgets import show_toast
 from .checksums import export_manifest, verify_manifest
@@ -43,41 +44,63 @@ class FileBasketDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle(tr("文件收集篮"))
-        self.resize(800, 450)
+        self.resize(820, 480)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
         hint = QLabel(tr("只收集路径，不移动原文件；移除或清空不会删除文件。未选择时复制全部，关闭程序后清空。"), self)
+        hint.setObjectName('tabexHintBanner')
         hint.setWordWrap(True)
         layout.addWidget(hint)
+
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("名称"), tr("路径")])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QTreeWidget.ExtendedSelection)
-        self.table.setColumnWidth(0, 200)
-        layout.addWidget(self.table)
+        self.table.header().setStretchLastSection(True)
+        self.table.setColumnWidth(0, 220)
+        layout.addWidget(self.table, 1)
+
         self.count_label = QLabel(self)
+        self.count_label.setObjectName('tabexMutedLabel')
         layout.addWidget(self.count_label)
-        controls = QGridLayout()
+
+        actions_card = QFrame(self)
+        actions_card.setObjectName('tabexCard')
+        controls = QGridLayout(actions_card)
+        controls.setContentsMargins(12, 10, 12, 10)
+        controls.setHorizontalSpacing(10)
+        controls.setVerticalSpacing(8)
         for index, (attr, label, callback) in enumerate((
                 ('copy_button', '复制到当前目录...', self.copy_to_current),
                 ('paths_button', '复制路径', self.copy_paths),
                 ('remove_button', '移出收集篮', self.remove_selected),
                 ('clear_button', '清空收集篮', self.clear))):
-            button = QPushButton(tr(label), self)
+            button = QPushButton(tr(label), actions_card)
+            if attr == 'copy_button':
+                button.setObjectName('tabexPrimaryBtn')
+                button.setDefault(True)
+            elif attr == 'clear_button':
+                button.setObjectName('tabexDangerBtn')
             button.clicked.connect(callback)
             controls.addWidget(button, index // 2, index % 2)
             setattr(self, attr, button)
-        layout.addLayout(controls)
         self._checksum_worker = None
-        self.export_button = QPushButton(tr("导出 SHA-256 清单…"), self)
-        self.verify_button = QPushButton(tr("校验 SHA-256 清单…"), self)
-        self.cancel_hash = QPushButton(tr("取消校验"), self)
+        self.export_button = QPushButton(tr("导出 SHA-256 清单…"), actions_card)
+        self.verify_button = QPushButton(tr("校验 SHA-256 清单…"), actions_card)
+        self.cancel_hash = QPushButton(tr("取消校验"), actions_card)
         self.export_button.clicked.connect(self._choose_export)
         self.verify_button.clicked.connect(self._choose_verify)
         self.cancel_hash.clicked.connect(self.cancel_checksum)
         controls.addWidget(self.export_button, 2, 0)
         controls.addWidget(self.verify_button, 2, 1)
         controls.addWidget(self.cancel_hash, 3, 0, 1, 2)
+        layout.addWidget(actions_card)
+
         self.checksum_report = QPlainTextEdit(self)
         self.checksum_report.setReadOnly(True)
         self.checksum_report.setMaximumHeight(120)

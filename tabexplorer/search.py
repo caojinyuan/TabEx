@@ -562,27 +562,65 @@ class QuickFindResultsDialog(QDialog):
     def __init__(self, matched_paths, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("选择匹配项"))
-        self.resize(680, 420)
+        self.resize(740, 460)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.selected_path = None
+        self._all_paths = list(matched_paths)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.filter_input = QLineEdit(self)
+        self.filter_input.setClearButtonEnabled(True)
+        self.filter_input.setPlaceholderText(tr("按名称或路径筛选匹配项..."))
+        self.filter_input.textChanged.connect(self._populate_rows)
+        top_row.addWidget(self.filter_input, 1)
+        self.count_label = QLabel(self)
+        self.count_label.setObjectName('tabexMutedLabel')
+        top_row.addWidget(self.count_label)
+        layout.addLayout(top_row)
 
         self.table = QTableWidget(self)
         self.table.setColumnCount(3)
         self.table.setHorizontalHeaderLabels([tr("名称"), tr("类型"), tr("完整路径")])
-        self.table.setRowCount(len(matched_paths))
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(False)
+        self.table.setShowGrid(False)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.table.itemDoubleClicked.connect(self._accept_current_selection)
+        layout.addWidget(self.table, 1)
 
-        for row, path in enumerate(matched_paths):
+        button_layout = QHBoxLayout()
+        button_layout.setSpacing(8)
+        button_layout.addStretch(1)
+        ok_btn = QPushButton(tr("确定"), self)
+        ok_btn.setObjectName('tabexPrimaryBtn')
+        ok_btn.setDefault(True)
+        ok_btn.setMinimumWidth(84)
+        cancel_btn = QPushButton(tr("取消"), self)
+        cancel_btn.setMinimumWidth(84)
+        ok_btn.clicked.connect(self._accept_current_selection)
+        cancel_btn.clicked.connect(self.reject)
+        button_layout.addWidget(ok_btn)
+        button_layout.addWidget(cancel_btn)
+        layout.addLayout(button_layout)
+        self._populate_rows('')
+
+    def _populate_rows(self, text=''):
+        query = str(text or '').strip().casefold()
+        visible = [p for p in self._all_paths if not query or query in p.casefold()]
+        self.table.setRowCount(len(visible))
+        for row, path in enumerate(visible):
             name_item = QTableWidgetItem(os.path.basename(path))
             type_item = QTableWidgetItem(tr("文件夹") if os.path.isdir(path) else tr("文件"))
             path_item = QTableWidgetItem(path)
@@ -590,21 +628,9 @@ class QuickFindResultsDialog(QDialog):
             self.table.setItem(row, 0, name_item)
             self.table.setItem(row, 1, type_item)
             self.table.setItem(row, 2, path_item)
-
-        if matched_paths:
+        if visible:
             self.table.selectRow(0)
-
-        layout.addWidget(self.table)
-
-        button_layout = QHBoxLayout()
-        button_layout.addStretch(1)
-        ok_btn = QPushButton(tr("确定"), self)
-        cancel_btn = QPushButton(tr("取消"), self)
-        ok_btn.clicked.connect(self._accept_current_selection)
-        cancel_btn.clicked.connect(self.reject)
-        button_layout.addWidget(ok_btn)
-        button_layout.addWidget(cancel_btn)
-        layout.addLayout(button_layout)
+        self.count_label.setText(tr("共 {} 项").format(len(visible)))
 
     def _accept_current_selection(self):
         current_row = self.table.currentRow()

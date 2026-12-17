@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout,
 )
 
+from . import theme as _theme
 from .i18n import tr
 
 
@@ -16,10 +17,15 @@ class WorkspaceManagerDialog(QDialog):
         super().__init__(parent)
         self.owner = owner
         self.setWindowTitle(tr("工作区管理"))
-        self.resize(760, 500)
+        self.resize(780, 520)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
         self.empty_label = QLabel(tr("尚未保存工作区"), self)
+        self.empty_label.setObjectName('tabexHintBanner')
         layout.addWidget(self.empty_label)
 
         self.tree = QTreeWidget(self)
@@ -28,19 +34,22 @@ class WorkspaceManagerDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(True)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.setColumnWidth(1, 160)
+        self.tree.setColumnWidth(1, 165)
         self.tree.itemDoubleClicked.connect(self._on_double_click)
         self.tree.itemSelectionChanged.connect(self._update_actions)
-        layout.addWidget(self.tree)
+        layout.addWidget(self.tree, 1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=self)
         buttons.button(QDialogButtonBox.Close).setText(tr("关闭"))
         self.save_button = buttons.addButton(tr("保存当前工作区"), QDialogButtonBox.ActionRole)
         self.open_button = buttons.addButton(tr("打开工作区"), QDialogButtonBox.ActionRole)
         self.switch_button = buttons.addButton(tr("切换工作区"), QDialogButtonBox.AcceptRole)
+        self.switch_button.setObjectName('tabexPrimaryBtn')
+        self.switch_button.setDefault(True)
         self.rename_button = buttons.addButton(tr("重命名"), QDialogButtonBox.ActionRole)
         self.ungroup_button = buttons.addButton(tr("取消分组"), QDialogButtonBox.ActionRole)
         self.delete_button = buttons.addButton(tr("删除"), QDialogButtonBox.ActionRole)
+        self.delete_button.setObjectName('tabexDangerBtn')
         self.save_button.clicked.connect(self.save_current)
         self.open_button.clicked.connect(self.open_selected)
         self.switch_button.clicked.connect(self.switch_selected)

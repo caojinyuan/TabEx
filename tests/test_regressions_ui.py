@@ -1599,6 +1599,190 @@ class InterfaceTests(unittest.TestCase):
         finally:
             theme.set_theme(saved)
 
+    def test_chrome_active_tab_shows_exclusive_top_focus_accent_and_elevated_surface(self):
+        """活动标签独享顶部焦点强调色条与抬升背景，非活动标签保持沉静无顶条。"""
+        from PyQt5.QtWidgets import QWidget
+        from tabexplorer import tabbar, theme
+        saved = theme._current.id
+        try:
+            for tid in ('dark', 'obsidian', 'light'):
+                with self.subTest(theme=tid):
+                    theme.set_theme(tid)
+                    tw = tabbar.DragDropTabWidget()
+                    self.addCleanup(tw.deleteLater)
+                    bar = tabbar.CustomTabBar(tw)
+                    bar.owner_tabwidget = tw
+                    bar.setProperty('chromeSeamlessTabs', True)
+                    bar.setExpanding(False)
+                    bar.setFixedHeight(34)
+                    tw.setTabBar(bar)
+                    theme.bind_style(tw, "background: @tab-bar-bg;")
+                    theme.bind_style(bar, "QTabBar::tab { background: transparent; color: @tab-inactive-fg; height: 30px; margin: 4px 2px 0 2px; }")
+                    tw.addTab(QWidget(), 'inactive')
+                    tw.addTab(QWidget(), 'pkgs')
+                    tw.setCurrentIndex(1)
+                    tw.resize(360, 34)
+                    tw.show()
+                    self.app.processEvents()
+                    pixmap = bar.grab()
+                    img = pixmap.toImage()
+                    dpr = pixmap.devicePixelRatio()
+                    r_in = bar.tabRect(0)
+                    r_act = bar.tabRect(1)
+                    accent = theme.qcolor('tab-selected-accent')
+                    # 活动标签顶缘绘制焦点强调色条，非活动标签顶缘无该强调色
+                    act_top = img.pixelColor(round(r_act.center().x() * dpr), round((r_act.top() + 5) * dpr))
+                    in_top = img.pixelColor(round(r_in.center().x() * dpr), round((r_in.top() + 5) * dpr))
+                    dist_act = abs(act_top.red() - accent.red()) + abs(act_top.green() - accent.green()) + abs(act_top.blue() - accent.blue())
+                    dist_in = abs(in_top.red() - accent.red()) + abs(in_top.green() - accent.green()) + abs(in_top.blue() - accent.blue())
+                    self.assertLess(dist_act, 60)
+                    self.assertGreater(dist_in, 100)
+                    tw.close()
+        finally:
+            theme.set_theme(saved)
+
+    def test_redesigned_dialogs_filter_presets_and_swap_sides(self):
+        """重构后的书签管理筛选、批量重命名预设、目录比较交换与快速匹配筛选工作正常。"""
+        import json
+        from tabexplorer.bookmarks import BookmarkManager, BookmarkManagerDialog
+        from tabexplorer.batch_rename import BatchRenameDialog
+        from tabexplorer.fileops import DirectoryCompareDialog
+        from tabexplorer.search import QuickFindResultsDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bm_path = os.path.join(tmp, 'bookmarks.json')
+            with open(bm_path, 'w', encoding='utf-8') as fh:
+                json.dump({'roots': {'bookmark_bar': {
+                    'id': '1', 'name': '书签栏', 'type': 'folder', 'children': []
+                }}}, fh)
+            bm = BookmarkManager(bm_path)
+            bar_id = bm.get_tree()['bookmark_bar']['id']
+            bm.add_bookmark(bar_id, 'AlphaDocs', tmp)
+            bm.add_bookmark(bar_id, 'BetaLogs', tmp)
+            bm_dlg = BookmarkManagerDialog(bm)
+            self.addCleanup(bm_dlg.deleteLater)
+            bm_dlg.filter_input.setText('Beta')
+            visible_names = []
+            def _walk(item):
+                if not item.isHidden():
+                    visible_names.append(item.text(0))
+                for i in range(item.childCount()):
+                    _walk(item.child(i))
+            for i in range(bm_dlg.tree.topLevelItemCount()):
+                _walk(bm_dlg.tree.topLevelItem(i))
+            self.assertTrue(any('BetaLogs' in n for n in visible_names))
+            self.assertFalse(any('AlphaDocs' in n for n in visible_names))
+            bm_dlg.close()
+
+            f1 = os.path.join(tmp, 'Hello World.txt')
+            with open(f1, 'w', encoding='utf-8') as fh:
+                fh.write('x')
+            rn = BatchRenameDialog([f1])
+            self.addCleanup(rn.deleteLater)
+            rn.apply_preset('space_to_underscore')
+            self.assertEqual(os.path.basename(rn.rows[0][1]), 'Hello_World.txt')
+            rn.apply_preset('lower')
+            self.assertEqual(os.path.basename(rn.rows[0][1]), 'hello_world.txt')
+            rn.apply_preset('reset')
+            self.assertEqual(rn.find_edit.text(), '')
+            rn.close()
+
+            cmp_dlg = DirectoryCompareDialog(None, 'C:\\Left', 'D:\\Right')
+            self.addCleanup(cmp_dlg.deleteLater)
+            cmp_dlg.swap_sides()
+            self.assertEqual(cmp_dlg.paths[0].text(), 'D:\\Right')
+            self.assertEqual(cmp_dlg.paths[1].text(), 'C:\\Left')
+            cmp_dlg.close()
+
+            qf = QuickFindResultsDialog([os.path.join(tmp, 'alpha.py'), os.path.join(tmp, 'beta.md')])
+            self.addCleanup(qf.deleteLater)
+            qf.filter_input.setText('beta')
+            self.assertEqual(qf.table.rowCount(), 1)
+            self.assertEqual(qf.table.item(0, 0).text(), 'beta.md')
+            qf.close()
+
+    def test_breadcrumb_middle_click_alt_d_new_folder_and_swap_split_panes(self):
+        """面包屑中键新标签打开、Alt+D 聚焦地址栏、新建文件夹与左右分屏交换工作正常。"""
+        from PyQt5.QtCore import QEvent, QPointF
+        from PyQt5.QtGui import QMouseEvent
+        from PyQt5.QtWidgets import QInputDialog, QStackedWidget, QTabWidget, QWidget
+        from tabexplorer import pathbar
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = os.path.join(tmp, 'child')
+            os.makedirs(sub)
+            # 1. 新建文件夹 + Alt+D 聚焦地址栏
+            pane = types.SimpleNamespace(current_path=tmp, refresh_view=Mock(), select_file_in_explorer=Mock())
+            owner = types.SimpleNamespace(
+                config={},
+                get_active_pane=lambda: pane,
+                focus_active_address_bar=Mock(return_value=True),
+                duplicate_current_tab=Mock(), close_current_tab=Mock(), reopen_closed_tab=Mock(),
+                _cycle_main_tab=Mock(), switch_active_pane=Mock(), swap_split_panes=Mock(),
+                create_new_file_in_current_dir=Mock(), create_new_folder_in_current_dir=Mock(),
+                _select_tab_by_number=Mock(), show_search_dialog=Mock(), show_command_palette=Mock(),
+                show_quick_open=Mock(), show_color_theme_picker=Mock(), quick_find_in_current_directory=Mock(),
+                show_frequent_dirs=Mock(), go_back_current_tab=Mock(), go_forward_current_tab=Mock(),
+                go_up_current_tab=Mock(), refresh_current_tab=Mock(), add_current_tab_bookmark=Mock(),
+                quick_copy_selected_items_for_background_paste=Mock(), quick_paste_to_current_directory=Mock(),
+                quick_delete_selected_items=Mock(), swap_selected_filenames=Mock(),
+                copy_selection_to_other_pane=Mock(), move_selection_to_other_pane=Mock(),
+                undo_last_file_operation=Mock(), calculate_selected_folder_size=Mock(),
+                quick_cancel_background_file_operation=Mock(), copy_selected_filename=Mock(),
+                toggle_split_view=Mock(), insert_tab_group_marker=Mock(), start_screenshot=Mock(),
+                add_new_tab=Mock(),
+            )
+            with patch.object(QInputDialog, 'getText', return_value=('new_sub', True)), \
+                    patch('tabexplorer.mainwindow.show_toast'):
+                self.assertTrue(self.module.MainWindow.create_new_folder_in_current_dir(owner))
+            self.assertTrue(os.path.isdir(os.path.join(tmp, 'new_sub')))
+            self.assertTrue(self.module.MainWindow._run_shortcut(owner, 0x44, False, False, True))
+            owner.focus_active_address_bar.assert_called_once()
+
+            # 2. 左右分屏无损交换
+            ltw, rtw = QTabWidget(), QTabWidget()
+            lcs, rcs = QStackedWidget(), QStackedWidget()
+            w_left, w_right = QWidget(), QWidget()
+            w_left.current_path, w_right.current_path = tmp, sub
+            self.addCleanup(ltw.deleteLater)
+            self.addCleanup(rtw.deleteLater)
+            self.addCleanup(lcs.deleteLater)
+            self.addCleanup(rcs.deleteLater)
+            lcs.addWidget(w_left)
+            ltw.addTab(QWidget(), 'left')
+            rcs.addWidget(w_right)
+            rtw.addTab(QWidget(), 'right')
+            split_owner = types.SimpleNamespace(
+                _split_active=True, tab_widget=ltw, content_stack=lcs,
+                split_tab_widget=rtw, split_content_stack=rcs,
+                get_active_pane=lambda: w_left, _get_split_pane=lambda: w_right,
+                _apply_tab_grouping_for_pane=Mock(), set_active_pane_to_group=Mock(),
+                update_navigation_buttons=Mock(), _refresh_context_actions=Mock(),
+                save_pinned_tabs=Mock(), _schedule_session_snapshot=Mock(),
+            )
+            self.assertTrue(self.module.MainWindow.swap_split_panes(split_owner))
+            self.assertIs(lcs.widget(0), w_right)
+            self.assertIs(rcs.widget(0), w_left)
+            self.assertEqual(ltw.tabText(0), 'right')
+            self.assertEqual(rtw.tabText(0), 'left')
+
+            # 3. 面包屑中键新标签打开
+            host = QWidget()
+            host.add_new_tab = Mock()
+            self.addCleanup(host.deleteLater)
+            bar = pathbar.SimplePathBar(host)
+            self.addCleanup(bar.deleteLater)
+            bar.set_path(sub)
+            bar.resize(480, 30)
+            bar.grab()
+            seg = next(r for r in bar._display_regions if r['kind'] == 'segment' and r['payload'])
+            cx = (seg['x0'] + seg['x1']) / 2.0
+            ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(cx, 15.0),
+                             Qt.MiddleButton, Qt.MiddleButton, Qt.NoModifier)
+            bar.mousePressEvent(ev)
+            host.add_new_tab.assert_called_once_with(seg['payload'], is_shell=False)
+            bar.close()
+
 
 if __name__ == '__main__':
     unittest.main()

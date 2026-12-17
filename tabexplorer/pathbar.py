@@ -405,6 +405,17 @@ class SimplePathBar(QWidget):
             self._press_action = act['kind'] if act is not None else ''
             self._press_idx = -1 if act is not None else self._region_at(ex)
             self._dragging = False
+        elif event.button() == Qt.MiddleButton and not self._in_edit:
+            ex = int(event.pos().x())
+            idx = self._region_at(ex)
+            if 0 <= idx < len(self._display_regions):
+                r = self._display_regions[idx]
+                if r['kind'] == 'segment' and r['payload']:
+                    mw = self.window()
+                    if mw is not None and hasattr(mw, 'add_new_tab'):
+                        mw.add_new_tab(r['payload'], is_shell=str(r['payload']).startswith('shell:'))
+                        event.accept()
+                        return
         super().mousePressEvent(event)
 
     def focusInEvent(self, event):

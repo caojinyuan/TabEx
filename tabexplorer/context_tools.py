@@ -14,10 +14,11 @@ from PyQt5.QtCore import QThread, Qt, pyqtSignal
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtCore import QUrl
 from PyQt5.QtWidgets import (
-    QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QStyle, QToolButton, QVBoxLayout,
 )
 
+from . import theme as _theme
 from .debuglog import debug_print
 from .i18n import tr
 from .system import _retain_thread_until_finished
@@ -273,27 +274,39 @@ class ContextToolsDialog(QDialog):
     def __init__(self, tools, parent=None, context=None):
         super().__init__(parent)
         self.setWindowTitle(tr("配置外部工具"))
-        self.resize(800, 570)
+        self.resize(840, 600)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.tools = deepcopy(tools)
         self.context = context or ToolContext()
         self._probe_worker = None
         self._probe_again = False
         self._current = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         body = QHBoxLayout()
+        body.setSpacing(12)
         self.list = QListWidget(self)
+        self.list.setMinimumWidth(200)
         body.addWidget(self.list, 1)
-        form = QFormLayout()
-        self.name = QLineEdit(self)
-        self.program = QLineEdit(self)
+
+        detail_card = QFrame(self)
+        detail_card.setObjectName('tabexCard')
+        form = QFormLayout(detail_card)
+        form.setContentsMargins(14, 12, 14, 12)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(9)
+        self.name = QLineEdit(detail_card)
+        self.program = QLineEdit(detail_card)
         self.program.setMinimumWidth(140)
-        self.arguments = QPlainTextEdit(self)
+        self.arguments = QPlainTextEdit(detail_card)
         self.arguments.setPlaceholderText(tr("每行一个参数，无需添加引号"))
-        self.cwd = QLineEdit(self)
+        self.cwd = QLineEdit(detail_card)
         form.addRow(tr("名称"), self.name)
         program_row = QHBoxLayout()
-        program_row.addWidget(self.program)
-        browse = QToolButton(self)
+        program_row.setSpacing(6)
+        program_row.addWidget(self.program, 1)
+        browse = QToolButton(detail_card)
         browse.setIcon(self.style().standardIcon(QStyle.SP_DirOpenIcon))
         browse.setToolTip(tr("选择工具程序"))
         browse.setAccessibleName(tr("选择工具程序"))
@@ -302,14 +315,18 @@ class ContextToolsDialog(QDialog):
         form.addRow(tr("程序"), program_row)
         form.addRow(tr("参数（每行一个）"), self.arguments)
         form.addRow(tr("工作目录"), self.cwd)
-        body.addLayout(form, 2)
-        layout.addLayout(body)
+        body.addWidget(detail_card, 2)
+        layout.addLayout(body, 1)
+
         self.tool_status = QLabel(self)
+        self.tool_status.setObjectName('tabexHintBanner')
         self.tool_status.setWordWrap(True)
         self.tool_status.setTextFormat(Qt.PlainText)
         self.tool_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.tool_status)
+
         readiness = QHBoxLayout()
+        readiness.setSpacing(8)
         self.detect_button = QPushButton(tr("检测工具"), self)
         self.detect_button.clicked.connect(self.detect_tools)
         self.download_button = QPushButton(tr("打开官方下载页"), self)
@@ -319,28 +336,44 @@ class ContextToolsDialog(QDialog):
         self.preview_button.clicked.connect(self.preview_arguments)
         for button in (self.detect_button, self.download_button, self.preview_button):
             readiness.addWidget(button)
+        readiness.addStretch(1)
         layout.addLayout(readiness)
+
         self.argument_preview = QPlainTextEdit(self)
         self.argument_preview.setReadOnly(True)
         self.argument_preview.setMaximumHeight(110)
         self.argument_preview.hide()
         layout.addWidget(self.argument_preview)
+
         hint = QLabel(tr("占位符：{cwd} 当前目录；{selected} 多选；{file} 单选；"
                         "{file1}/{file2} 双选；{left}/{right} 左右目录；{line}/{column} 匹配位置。\n"
                         "只启动本机工具，不自动安装或上传文件。自定义工具会按所填参数执行。"), self)
+        hint.setObjectName('tabexMutedLabel')
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        controls = QHBoxLayout()
-        for label, callback in (("添加工具", self.add_tool), ("删除工具", self.remove_tool),
-                                ("添加缺少的预设", self.add_presets)):
+
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        for label, callback, obj_name in (
+                ("添加工具", self.add_tool, ''),
+                ("删除工具", self.remove_tool, 'tabexDangerBtn'),
+                ("添加缺少的预设", self.add_presets, '')):
             button = QPushButton(tr(label), self)
+            if obj_name:
+                button.setObjectName(obj_name)
             button.clicked.connect(callback)
-            controls.addWidget(button)
-        layout.addLayout(controls)
+            footer.addWidget(button)
+        footer.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        ok_btn.setText(tr("确定"))
+        ok_btn.setObjectName('tabexPrimaryBtn')
+        ok_btn.setDefault(True)
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("取消"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
         self.list.currentItemChanged.connect(self.select_tool)
         for tool in self.tools:
             self._add_item(tool)

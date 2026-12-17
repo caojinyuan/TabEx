@@ -616,23 +616,25 @@ class PreviewDialog(QDialog):
         self.setWindowIcon(icon)
         self.resize(900, 650)
         theme.bind_style(self, """
-            QDialog { background: @editor-bg; color: @fg; }
+            QDialog { background: @widget-bg; color: @fg; }
             QPlainTextEdit, QTextBrowser, QTableWidget, QScrollArea { background: @editor-bg; color: @fg;
-                border: 1px solid @widget-border; selection-background-color: @selection-bg;
+                border: 1px solid @chrome-border; border-radius: 8px; selection-background-color: @selection-bg;
                 selection-color: @selection-fg; }
             QLineEdit, QComboBox { background: @input-bg; color: @input-fg;
-                border: 1px solid @input-border; border-radius: 4px; padding: 5px 8px; }
-            QPushButton { background: @input-bg; color: @fg; border: 1px solid @input-border;
-                border-radius: 4px; padding: 5px 10px; }
-            QPushButton:hover { border-color: @focus-border; }
+                border: 1px solid @input-border; border-radius: 6px; padding: 5px 10px; }
+            QLineEdit:focus, QComboBox:focus { border: 1.5px solid @focus-border; }
+            QPushButton { background: @palette-button; color: @fg; border: 1px solid @chrome-border;
+                border-radius: 6px; padding: 5px 12px; }
+            QPushButton:hover:!disabled { background: @toolbar-hover-bg; border-color: @input-border; }
             QPushButton:checked { border-color: @focus-border; background: @selection-bg; color: @selection-fg; }
             QLabel { color: @fg; }
-            QLabel#previewType { background: @chrome-bg; color: @fg-muted; border-radius: 4px; padding: 3px 8px; }
+            QLabel#previewType { background: @surface-card; color: @fg-muted; border: 1px solid @chrome-border;
+                border-radius: 10px; padding: 2px 10px; font-weight: 600; }
             QLabel#previewStatus { color: @fg-muted; }
         """)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         heading = QHBoxLayout()
         filename = QLabel(filename_text, self)
         filename.setTextFormat(Qt.PlainText)

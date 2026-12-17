@@ -185,15 +185,16 @@ class NetworkErrorBanner(QFrame):
     reconnectRequested = pyqtSignal(str)
 
     _CSS = (
-        "QFrame#networkBanner { background: #fff4e5; border-bottom: 1px solid #f0b35a; }"
-        "QLabel { background: transparent; color: #5c3b00; }"
-        "QLabel#networkBannerTitle { font-weight: bold; }"
-        "QPushButton { background: #ffffff; color: #3d2a00; border: 1px solid #d8b27a;"
-        " border-radius: 3px; padding: 3px 12px; }"
-        "QPushButton:hover { background: #fff0d6; }"
-        "QPushButton:disabled { color: #a38f70; }"
-        "QToolButton { background: transparent; border: none; border-radius: 3px; }"
-        "QToolButton:hover { background: #f5dcb3; }"
+        "QFrame#networkBanner { background: @surface-card; border-bottom: 1px solid @chrome-border;"
+        " border-left: 4px solid #D97706; }"
+        "QLabel { background: transparent; color: @fg-muted; }"
+        "QLabel#networkBannerTitle { font-weight: 600; color: @fg; }"
+        "QPushButton { background: @palette-button; color: @fg; border: 1px solid @chrome-border;"
+        " border-radius: 6px; padding: 4px 12px; }"
+        "QPushButton:hover:!disabled { background: @toolbar-hover-bg; border-color: @input-border; }"
+        "QPushButton:disabled { color: @fg-disabled; }"
+        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px; }"
+        "QToolButton:hover { background: @toolbar-hover-bg; border-color: @chrome-border; }"
     )
 
     def __init__(self, parent=None):

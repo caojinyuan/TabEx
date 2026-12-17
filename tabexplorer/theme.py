@@ -132,17 +132,16 @@ def _complete_colors(dark, prominent, colors):
     put('cc-border', _alpha(tokens['titlebar-fg'], 0x33))
     put('tab-bar-bg', tokens['chrome-bg'])
     put('tab-active-bg', tokens['editor-bg'])
-    put('tab-selected-bg', _mix(tokens['tab-active-bg'], '#FFFFFF', 0.11) if dark else tokens['tab-active-bg'])
+    put('tab-selected-bg', _mix(tokens['tab-active-bg'], '#FFFFFF', 0.16) if dark else tokens['tab-active-bg'])
     put('toolbar-surface-bg', tokens['tab-selected-bg'])
-    put('tab-selected-border', _mix(tokens['tab-selected-bg'], tokens['fg'], 0.24) if dark
-        else _mix(tokens['chrome-border'], tokens['fg'], 0.18))
+    put('tab-selected-border', _mix(tokens['tab-selected-bg'], '#FFFFFF', 0.28) if dark
+        else _mix(tokens['chrome-border'], '#000000', 0.16))
     put('tab-active-fg', tokens['fg'])
-    put('tab-selected-fg', _mix(tokens['tab-active-fg'], '#FFFFFF', 0.6) if dark
-        else _mix(tokens['tab-active-fg'], '#000000', 0.35))
+    put('tab-selected-fg', '#FFFFFF' if dark else _mix(tokens['tab-active-fg'], '#000000', 0.45))
     put('tab-active-icon-fg', tokens['tab-active-fg'] if dark else None)
     put('surface-card', _mix(tokens['editor-bg'], tokens['chrome-bg'], 0.65))
     put('drag-grip-fg', _mix(tokens['titlebar-fg'], tokens['titlebar-bg'], 0.58))
-    put('pathbar-bg', _mix(tokens['toolbar-surface-bg'], '#000000', 0.28) if dark
+    put('pathbar-bg', _mix(tokens['toolbar-surface-bg'], '#000000', 0.30) if dark
         else _mix(tokens['toolbar-surface-bg'], tokens['tab-bar-bg'], 0.58))
     put('pathbar-border', _mix(tokens['toolbar-surface-bg'], tokens['fg'], 0.16) if dark
         else _mix(tokens['toolbar-surface-bg'], tokens['fg'], 0.12))
@@ -154,6 +153,7 @@ def _complete_colors(dark, prominent, colors):
     put('tab-separator', tokens['tab-border'] if _contrast(tokens['tab-border'], tokens['tab-inactive-bg']) >= 1.9
         else _separator(tokens['tab-inactive-bg'], tokens['fg']))
     put('tab-active-border-top', tokens['focus-border'])
+    put('tab-selected-accent', tokens['tab-active-border-top'])
     put('tab-unfocused-border-top', _mix(tokens['fg-muted'], tokens['tab-active-bg'], 0.4))
     put('tab-unfocused-active-fg', _mix(tokens['tab-active-fg'], tokens['tab-active-bg'], 0.3))
     put('crumb-fg', tokens['fg-muted'])
@@ -328,11 +328,11 @@ _THEMES = {theme.id: theme for theme in (
         'palette-button': '#E6DFC8', 'statusbar-emphasis-fg': '#1A6BA0',
     }, remap=_light_remap('#FDF6E3'), tint_view=True),
     ColorTheme('dark', 'Dark Modern', 'dark', {
-        'editor-bg': '#1F1F1F', 'fg': '#D4D6DC', 'fg-muted': '#969AA4', 'focus-border': '#3B8EEA',
-        'chrome-bg': '#17181B', 'chrome-border': '#2C2F36', 'link-fg': '#5EA8FF',
-        'titlebar-bg': '#141518', 'titlebar-border': '#141518', 'tab-bar-bg': '#141518',
-        'tab-selected-bg': '#2B2D33', 'toolbar-surface-bg': '#2B2D33',
-        'tab-selected-border': '#3E424D', 'tab-selected-fg': '#FFFFFF',
+        'editor-bg': '#1F1F1F', 'fg': '#D4D6DC', 'fg-muted': '#8E939E', 'focus-border': '#4CA1FF',
+        'chrome-bg': '#15171B', 'chrome-border': '#2D313A', 'link-fg': '#5EA8FF',
+        'titlebar-bg': '#121317', 'titlebar-border': '#121317', 'tab-bar-bg': '#121317',
+        'tab-selected-bg': '#323640', 'toolbar-surface-bg': '#323640',
+        'tab-selected-border': '#555C6E', 'tab-selected-fg': '#FFFFFF',
         'input-bg': '#22242A', 'input-border': '#383B44', 'input-placeholder': '#8E939E',
         'button-bg': '#2575D6', 'button-hover-bg': '#1F67C2', 'menu-bg': '#202227',
         'menu-border': '#363942', 'menu-separator': '#2E3139', 'menu-selection-bg': '#2C3748',
@@ -345,11 +345,11 @@ _THEMES = {theme.id: theme for theme in (
         'selection-bg': '#24528A',
     }, remap=_dark_remap('#1F1F1F')),
     ColorTheme('obsidian', 'Obsidian Slate', 'dark', {
-        'editor-bg': '#181A1F', 'fg': '#E2E6EE', 'fg-muted': '#8E96A5', 'focus-border': '#7C9BFF',
-        'chrome-bg': '#121418', 'chrome-border': '#292D38', 'titlebar-bg': '#0F1115',
-        'titlebar-border': '#0F1115', 'tab-bar-bg': '#0F1115',
-        'tab-selected-bg': '#242833', 'toolbar-surface-bg': '#242833',
-        'tab-selected-border': '#3A4152', 'tab-selected-fg': '#FFFFFF',
+        'editor-bg': '#181A1F', 'fg': '#E2E6EE', 'fg-muted': '#8890A0', 'focus-border': '#7C9BFF',
+        'chrome-bg': '#111318', 'chrome-border': '#2B303D', 'titlebar-bg': '#0D0F14',
+        'titlebar-border': '#0D0F14', 'tab-bar-bg': '#0D0F14',
+        'tab-selected-bg': '#2B303E', 'toolbar-surface-bg': '#2B303E',
+        'tab-selected-border': '#4E576E', 'tab-selected-fg': '#FFFFFF',
         'link-fg': '#8CA8FF', 'input-bg': '#1B1E26', 'input-border': '#323846',
         'input-placeholder': '#7E8696', 'button-bg': '#4B6CF7', 'button-hover-bg': '#5E7CFA',
         'menu-bg': '#1B1E25', 'menu-border': '#313644', 'menu-selection-bg': '#2A3347',
@@ -362,10 +362,11 @@ _THEMES = {theme.id: theme for theme in (
         'palette-button': '#252933', 'selection-bg': '#2F436E', 'selection-fg': '#FFFFFF',
     }, remap=_dark_remap('#181A1F')),
     ColorTheme('explorer_dark', 'Explorer Dark', 'dark', {
-        'editor-bg': '#151618', 'fg': '#D4D7DC', 'fg-muted': '#A0A3AA', 'focus-border': '#F68A3C',
+        'editor-bg': '#151618', 'fg': '#D4D7DC', 'fg-muted': '#969AA3', 'focus-border': '#F68A3C',
         'chrome-bg': '#101113', 'chrome-border': '#292A2D', 'titlebar-bg': '#101113',
-        'tab-active-bg': '#252629', 'tab-selected-bg': '#2B2D32', 'tab-selected-border': '#4A4D56',
-        'tab-selected-fg': '#FFFFFF', 'tab-active-outline': '#343538',
+        'titlebar-border': '#101113', 'tab-bar-bg': '#101113',
+        'tab-active-bg': '#252629', 'tab-selected-bg': '#30333B', 'toolbar-surface-bg': '#30333B',
+        'tab-selected-border': '#555A66', 'tab-selected-fg': '#FFFFFF', 'tab-active-outline': '#343538',
         'link-fg': '#F99A58', 'input-bg': '#222326', 'input-border': '#38393C',
         'button-bg': '#A83D09', 'button-hover-bg': '#8F3307',
         'menu-bg': '#202124', 'menu-border': '#37383B', 'menu-selection-bg': '#323336',
@@ -472,8 +473,8 @@ _THEMES = {theme.id: theme for theme in (
     ColorTheme('github_dark', 'GitHub Dark', 'dark', {
         'editor-bg': '#0D1117', 'fg': '#E6EDF3', 'fg-muted': '#7D8590', 'focus-border': '#1F6FEB',
         'chrome-bg': '#010409', 'chrome-border': '#30363D', 'link-fg': '#2F81F7',
-        'tab-bar-bg': '#080B10', 'tab-selected-bg': '#1D2430', 'tab-selected-border': '#414C5C',
-        'tab-selected-fg': '#FFFFFF',
+        'tab-bar-bg': '#080B10', 'tab-selected-bg': '#242C3A', 'toolbar-surface-bg': '#242C3A',
+        'tab-selected-border': '#4D5A6E', 'tab-selected-fg': '#FFFFFF',
         'tab-active-border-top': '#F78166', 'statusbar-bg': '#0D1117', 'statusbar-fg': '#7D8590',
         'input-bg': '#0D1117', 'input-border': '#30363D', 'input-placeholder': '#6E7681',
         'button-bg': '#238636', 'button-hover-bg': '#2EA043', 'menu-bg': '#161B22', 'menu-border': '#30363D',
@@ -1039,6 +1040,96 @@ QTabWidget > QTabBar::tab:selected {
     border: 1px solid @chrome-border;
     border-bottom: 2px solid @focus-border;
     font-weight: 600;
+}
+QTreeWidget, QTreeView, QTableWidget, QTableView, QListWidget {
+    background-color: @editor-bg;
+    alternate-background-color: @surface-card;
+    color: @fg;
+    border: 1px solid @chrome-border;
+    border-radius: 8px;
+    outline: 0;
+    selection-background-color: @selection-bg;
+    selection-color: @selection-fg;
+}
+QTreeWidget::item, QTreeView::item, QTableWidget::item, QTableView::item, QListWidget::item {
+    padding: 5px 8px;
+    border: none;
+}
+QTreeWidget::item:hover:!selected, QTreeView::item:hover:!selected,
+QTableWidget::item:hover:!selected, QTableView::item:hover:!selected,
+QListWidget::item:hover:!selected {
+    background-color: @list-hover-bg;
+}
+QTreeWidget::item:selected, QTreeView::item:selected,
+QTableWidget::item:selected, QTableView::item:selected,
+QListWidget::item:selected {
+    background-color: @selection-bg;
+    color: @selection-fg;
+}
+QHeaderView::section {
+    background-color: @surface-card;
+    color: @fg-muted;
+    padding: 6px 10px;
+    border: none;
+    border-bottom: 1px solid @chrome-border;
+    border-right: 1px solid @chrome-border;
+    font-weight: 600;
+}
+QHeaderView::section:last {
+    border-right: none;
+}
+QFrame#tabexCard {
+    background-color: @surface-card;
+    border: 1px solid @chrome-border;
+    border-radius: 8px;
+}
+QLabel#tabexHintBanner {
+    color: @fg-muted;
+    background-color: @surface-card;
+    border: 1px solid @chrome-border;
+    border-left: 3px solid @focus-border;
+    border-radius: 6px;
+    padding: 7px 10px;
+}
+QLabel#tabexMutedLabel {
+    color: @fg-muted;
+    background: transparent;
+}
+QPushButton#tabexPrimaryBtn {
+    background-color: @button-bg;
+    color: @button-fg;
+    border-color: @button-bg;
+    font-weight: 600;
+}
+QPushButton#tabexPrimaryBtn:hover:!disabled {
+    background-color: @button-hover-bg;
+    border-color: @button-hover-bg;
+}
+QPushButton#tabexDangerBtn {
+    color: #DC2626;
+    border-color: @chrome-border;
+}
+QPushButton#tabexDangerBtn:hover:!disabled {
+    background-color: #DC26261A;
+    border-color: #DC2626;
+}
+QPushButton#tabexDangerBtn:disabled {
+    color: @fg-disabled;
+    border-color: @chrome-border;
+}
+QPushButton#tabexChipBtn {
+    background-color: @editor-bg;
+    color: @fg-muted;
+    border: 1px solid @chrome-border;
+    border-radius: 12px;
+    padding: 2px 10px;
+    min-height: 16px;
+    font-size: 8.5pt;
+}
+QPushButton#tabexChipBtn:hover:!disabled {
+    background-color: @toolbar-hover-bg;
+    color: @fg;
+    border-color: @focus-border;
 }
 """
 

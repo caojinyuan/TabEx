@@ -234,6 +234,33 @@ class RuntimeValidation(QObject):
         if len(self.samples) >= 600:
             del self.samples[1]
         self.samples.append(current)
+        try:
+            lat = self.latencies.summary()
+            progress_payload = {
+                'cycle': self.cycles,
+                'warmup_cycles': self.warmup_cycles,
+                'measured_cycles': max(0, self.cycles - self.warmup_cycles),
+                'elapsed_s': current.get('elapsed_s', 0),
+                'measurement_seconds': round(now - self.measurement_started, 2) if self.baseline is not None else 0,
+                'target_seconds': self.duration,
+                'actions': self.actions,
+                'current': current,
+                'baseline': self.baseline,
+                'growth': {
+                    key: round(current[key] - self.baseline[key], 2)
+                    for key in ('commit_mb', 'handles', 'gdi_objects', 'user_objects', 'python_threads', 'dialogs')
+                    if self.baseline is not None and key in self.baseline and key in current
+                },
+                'latencies': lat,
+                'violations': list(self.violations),
+                'phase': self.phase,
+            }
+            prog_path = self.report.with_suffix('.progress.json')
+            tmp_path = self.report.with_suffix('.progress.tmp')
+            tmp_path.write_text(json.dumps(progress_payload, indent=2), encoding='utf-8')
+            os.replace(str(tmp_path), str(prog_path))
+        except Exception:
+            pass
         if self.violations:
             self.finish('Resource budget exceeded')
         elif self.baseline is not None and self.cycles >= self.warmup_cycles + self.minimum_cycles \

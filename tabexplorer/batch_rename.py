@@ -6,10 +6,11 @@ import re
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from . import theme as _theme
 from .i18n import tr
 
 _RESERVED_NAMES = ({'CON', 'PRN', 'AUX', 'NUL'}
@@ -104,55 +105,104 @@ class BatchRenameDialog(QDialog):
         self.paths = list(paths)
         self.rows = []
         self.setWindowTitle(tr("批量重命名"))
-        self.resize(820, 520)
+        self.resize(860, 560)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        # 规则配置卡片
+        card = QFrame(self)
+        card.setObjectName('tabexCard')
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout.setSpacing(8)
         form = QFormLayout()
-        self.find_edit = QLineEdit(self)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+        self.find_edit = QLineEdit(card)
+        self.find_edit.setClearButtonEnabled(True)
         self.find_edit.setPlaceholderText(tr("留空则不替换"))
-        self.replace_edit = QLineEdit(self)
+        self.replace_edit = QLineEdit(card)
+        self.replace_edit.setClearButtonEnabled(True)
         self.replace_edit.setPlaceholderText(tr("正则模式下可用 \\1 引用分组"))
         form.addRow(tr("查找"), self.find_edit)
         form.addRow(tr("替换为"), self.replace_edit)
         options = QHBoxLayout()
-        self.regex_check = QCheckBox(tr("正则表达式"), self)
-        self.case_check = QCheckBox(tr("区分大小写"), self)
+        options.setSpacing(14)
+        self.regex_check = QCheckBox(tr("正则表达式"), card)
+        self.case_check = QCheckBox(tr("区分大小写"), card)
         self.case_check.setChecked(True)
-        self.case_combo = QComboBox(self)
+        self.case_combo = QComboBox(card)
         for value, label in CASE_MODES:
             self.case_combo.addItem(tr(label), value)
         options.addWidget(self.regex_check)
         options.addWidget(self.case_check)
         options.addStretch(1)
-        options.addWidget(QLabel(tr("主文件名"), self))
+        options.addWidget(QLabel(tr("主文件名"), card))
         options.addWidget(self.case_combo)
         form.addRow('', options)
         numbering = QHBoxLayout()
-        self.template_edit = QLineEdit(self)
+        numbering.setSpacing(8)
+        self.template_edit = QLineEdit(card)
+        self.template_edit.setClearButtonEnabled(True)
         self.template_edit.setPlaceholderText(tr("例如 {name}_{n:3}{ext}；留空则不使用模板"))
         self.template_edit.setToolTip(tr("{name} 主文件名，{ext} 扩展名（含点），{n} 序号，{n:3} 补零到 3 位"))
-        self.start_spin = QSpinBox(self)
+        self.start_spin = QSpinBox(card)
         self.start_spin.setRange(0, 999999)
         self.start_spin.setValue(1)
+        self.start_spin.setMinimumWidth(84)
         numbering.addWidget(self.template_edit, 1)
-        numbering.addWidget(QLabel(tr("起始序号"), self))
+        numbering.addWidget(QLabel(tr("起始序号"), card))
         numbering.addWidget(self.start_spin)
         form.addRow(tr("新名称模板"), numbering)
-        layout.addLayout(form)
+        card_layout.addLayout(form)
+
+        # 一键常用规则胶囊
+        presets_row = QHBoxLayout()
+        presets_row.setSpacing(6)
+        presets_lbl = QLabel(tr("快捷预设:"), card)
+        presets_lbl.setObjectName('tabexMutedLabel')
+        presets_row.addWidget(presets_lbl)
+        for chip_label, preset_fn in (
+                (tr("序号前缀"), lambda: self.apply_preset('prefix_num')),
+                (tr("序号后缀"), lambda: self.apply_preset('suffix_num')),
+                (tr("空格转下划线"), lambda: self.apply_preset('space_to_underscore')),
+                (tr("全部小写"), lambda: self.apply_preset('lower')),
+                (tr("重置规则"), lambda: self.apply_preset('reset'))):
+            chip = QPushButton(chip_label, card)
+            chip.setObjectName('tabexChipBtn')
+            chip.clicked.connect(preset_fn)
+            presets_row.addWidget(chip)
+        presets_row.addStretch(1)
+        card_layout.addLayout(presets_row)
+        layout.addWidget(card)
+
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("原名称"), tr("新名称"), tr("状态")])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
+        self.table.setAlternatingRowColors(True)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         layout.addWidget(self.table, 1)
+
+        footer = QHBoxLayout()
         self.summary = QLabel(self)
-        layout.addWidget(self.summary)
+        self.summary.setObjectName('tabexMutedLabel')
+        footer.addWidget(self.summary, 1)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
-        self.buttons.button(QDialogButtonBox.Ok).setText(tr("重命名"))
+        ok_btn = self.buttons.button(QDialogButtonBox.Ok)
+        ok_btn.setText(tr("重命名"))
+        ok_btn.setDefault(True)
+        ok_btn.setMinimumWidth(88)
+        self.buttons.button(QDialogButtonBox.Cancel).setText(tr("取消"))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        layout.addWidget(self.buttons)
+        footer.addWidget(self.buttons)
+        layout.addLayout(footer)
+
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(120)
@@ -163,6 +213,31 @@ class BatchRenameDialog(QDialog):
             widget.toggled.connect(self._timer.start)
         self.case_combo.currentIndexChanged.connect(self._timer.start)
         self.start_spin.valueChanged.connect(self._timer.start)
+        self.refresh_preview()
+
+    def apply_preset(self, preset_id):
+        """一键填入常见批量重命名模式并刷新预览。"""
+        if preset_id == 'prefix_num':
+            self.template_edit.setText('{n:3}_{name}{ext}')
+        elif preset_id == 'suffix_num':
+            self.template_edit.setText('{name}_{n:3}{ext}')
+        elif preset_id == 'space_to_underscore':
+            self.regex_check.setChecked(False)
+            self.find_edit.setText(' ')
+            self.replace_edit.setText('_')
+        elif preset_id == 'lower':
+            idx = self.case_combo.findData('lower')
+            if idx >= 0:
+                self.case_combo.setCurrentIndex(idx)
+        elif preset_id == 'reset':
+            self.find_edit.clear()
+            self.replace_edit.clear()
+            self.template_edit.clear()
+            self.regex_check.setChecked(False)
+            self.case_check.setChecked(True)
+            self.case_combo.setCurrentIndex(0)
+            self.start_spin.setValue(1)
+        self._timer.stop()
         self.refresh_preview()
 
     def options(self):
@@ -181,7 +256,9 @@ class BatchRenameDialog(QDialog):
             self.summary.setText(tr("正则表达式无效") + f': {error}')
             ok_button.setEnabled(False)
             return
-        error_color = QColor('#d13438')
+        error_color = QColor(_theme.fg('#d13438'))
+        ok_color = QColor(_theme.fg('#16a34a'))
+        muted_color = _theme.qcolor('fg-muted')
         changed = errors = 0
         for source, target, error in self.rows:
             item = QTreeWidgetItem([ntpath.basename(source), ntpath.basename(target) if target else '',
@@ -193,6 +270,9 @@ class BatchRenameDialog(QDialog):
                     item.setForeground(column, error_color)
             elif target:
                 changed += 1
+                item.setForeground(2, ok_color)
+            else:
+                item.setForeground(2, muted_color)
             self.table.addTopLevelItem(item)
         self.summary.setText(tr("共 {} 项：将重命名 {} 项，错误 {} 项").format(len(self.rows), changed, errors))
         ok_button.setEnabled(changed > 0 and errors == 0)

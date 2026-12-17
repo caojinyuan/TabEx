@@ -44,12 +44,16 @@ def lifecycle_steps(check):
         yield 'address parent recovery reaches native folder', lambda: (
             ready(recovered, root) and recovered.explorer.isVisible()
             and recovered._explorer_placeholder.isHidden() and not recovered.net_banner.isVisible())
-        recovered.navigate_to(str(root / 'navigation'))
+        recovered._check_folder_size_async(str(root / 'navigation'), True)
         checker = recovered.folder_checker
         if checker is None or not checker.wait(2000):
             raise AssertionError('Folder checker did not finish for queued-navigation test')
         recovered.navigate_to(str(root / 'fixture'), skip_async_check=True)
         yield 'queued old folder check cannot override newer native target', lambda: ready(recovered, root / 'fixture')
+        # 本地直达导航不应常驻加载进度条
+        recovered.navigate_to(str(root / 'navigation'))
+        yield 'local direct navigation finishes without stuck loading bar', lambda: (
+            ready(recovered, root / 'navigation') and not recovered.loading_bar.isVisible())
         w.close_tab(w.content_stack.indexOf(recovered))
         yield 'recovered tab closes cleanly', lambda: w.tab_widget.count() == 1 and ready(left, root)
         w.add_new_tab(str(root))
@@ -69,6 +73,9 @@ def lifecycle_steps(check):
             ready(left, root / 'navigation' / 'nested') and ready(right, root / 'navigation' / 'nested'))
         left.navigate_to(str(root))
         yield 'return both panes', lambda: ready(left, root) and ready(right, root)
+        # 校验左右分屏交换与还原（无损、不触发 COM 重建）
+        if not w.swap_split_panes() or not w.swap_split_panes():
+            raise AssertionError('Split pane swap did not round-trip')
         w._merge_split_back()
         if w._sync_browse or not w.split_controls.isHidden():
             raise AssertionError('Split state survived merge')
@@ -126,7 +133,44 @@ def lifecycle_steps(check):
         if (dialog.result_model.result_for_row(0).get('line') != 2
                 or 'sample match' not in dialog.match_preview.toPlainText()):
             raise AssertionError('Content match line/preview is incorrect')
+        dialog.result_filter_input.setText('match.txt')
+        if dialog.result_model.rowCount() != 1:
+            raise AssertionError('Search live filter did not keep matching row')
+        dialog.result_filter_input.clear()
         dialog.close()
+
+        # 校验主题切换、新版弹窗与顶部资源详情弹窗无资源/对象泄漏
+        from . import theme as _theme
+        saved_theme = _theme._current.id
+        for tid in ('obsidian', 'alabaster', saved_theme):
+            _theme.set_theme(tid)
+        from .bookmarks import BookmarkManagerDialog
+        bm_dlg = BookmarkManagerDialog(w.bookmark_manager, w)
+        bm_dlg.filter_input.setText('nonexistent-probe')
+        bm_dlg.filter_input.clear()
+        bm_dlg.close()
+        bm_dlg.deleteLater()
+        from .batch_rename import BatchRenameDialog
+        rn_dlg = BatchRenameDialog([str(root / 'fixture' / 'match.txt')], w)
+        rn_dlg.apply_preset('lower')
+        rn_dlg.close()
+        rn_dlg.deleteLater()
+        from .search import QuickFindResultsDialog
+        qf_dlg = QuickFindResultsDialog([str(root / 'fixture' / 'match.txt')], w)
+        qf_dlg.filter_input.setText('match')
+        if qf_dlg.table.rowCount() != 1:
+            raise AssertionError('QuickFindResultsDialog filter failed')
+        qf_dlg.close()
+        qf_dlg.deleteLater()
+        w.show_resource_details_popup()
+        popup = getattr(w, '_resource_popup', None)
+        if popup is None or not popup.isVisible():
+            raise AssertionError('Resource details popup did not open')
+        w.show_resource_details_popup()
+        if popup.isVisible():
+            raise AssertionError('Resource details popup did not toggle closed')
+        popup.deleteLater()
+        w._resource_popup = None
         from .context_tools import ContextToolsDialog, configured_tools
         tool_dialog = ContextToolsDialog(configured_tools(w.config), w, w._external_tool_context())
         yield 'tool probes complete', lambda: tool_dialog._probe_worker is None

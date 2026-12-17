@@ -14,10 +14,11 @@ import uuid
 
 from PyQt5.QtCore import pyqtSignal, Qt, QThread, QTimer
 from PyQt5.QtWidgets import (
-    QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout,
 )
 
+from . import theme as _theme
 from .i18n import tr
 from .debuglog import _diagnostic_event
 from .system import format_file_size
@@ -618,11 +619,15 @@ class FileTaskPanel(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle(tr("文件任务"))
-        self.resize(960, 400)
+        self.resize(960, 420)
+        if '_theme' in globals():
+            _theme.bind_style(self, _theme.DIALOG_CSS)
         self.records = []
         self.max_running_tasks = 2
         self.max_finished_records = 50
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("操作"), tr("目标 / 来源"), tr("状态"), tr("进度")])
         self.table.setRootIsDecorated(False)
@@ -635,9 +640,10 @@ class FileTaskPanel(QDialog):
         self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
         for column in (0, 2, 3):
             self.table.header().setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        self.table.setStyleSheet(f'QTreeView::item {{ height: {max(28, self.fontMetrics().height() + 10)}px; }}')
-        layout.addWidget(self.table)
+        self.table.setStyleSheet(f'QTreeView::item {{ height: {max(30, self.fontMetrics().height() + 12)}px; }}')
+        layout.addWidget(self.table, 1)
         controls = QHBoxLayout()
+        controls.setSpacing(8)
         for name, label, icon, callback in (
                 ('cancel_button', '取消任务', QStyle.SP_BrowserStop, self.cancel_selected),
                 ('retry_button', '重试失败项', QStyle.SP_BrowserReload, self.retry_selected),
@@ -647,10 +653,13 @@ class FileTaskPanel(QDialog):
             button = QPushButton(tr(label), self)
             button.setIcon(self.style().standardIcon(icon))
             button.setToolTip(tr(label))
-            button.setMinimumHeight(28)
+            button.setMinimumHeight(30)
+            if name == 'cancel_button':
+                button.setObjectName('tabexDangerBtn')
             button.clicked.connect(callback)
             setattr(self, name, button)
             controls.addWidget(button)
+        controls.addStretch(1)
         layout.addLayout(controls)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
@@ -904,14 +913,20 @@ class CopyConflictDialog(QDialog):
         super().__init__(parent)
         from PyQt5.QtWidgets import QComboBox, QDialogButtonBox
         self.setWindowTitle(tr("同名项目"))
-        self.resize(640, 360)
+        self.resize(680, 400)
+        if '_theme' in globals():
+            _theme.bind_style(self, _theme.DIALOG_CSS)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         label = QLabel(tr("目标目录中已存在 {} 个同名项目：{}").format(len(conflicts), dst_dir), self)
+        label.setObjectName('tabexHintBanner')
         label.setWordWrap(True)
         layout.addWidget(label)
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("名称"), tr("处理方式")])
         self.table.setRootIsDecorated(False)
+        self.table.setAlternatingRowColors(True)
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -925,14 +940,20 @@ class CopyConflictDialog(QDialog):
             combo.addItem(tr("跳过"), 'skip')
             self.table.setItemWidget(item, 1, combo)
             self._combos[source] = combo
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)
         row = QHBoxLayout()
+        row.setSpacing(8)
         for text, value in ((tr("全部保留两者"), 'rename'), (tr("全部跳过"), 'skip')):
             button = QPushButton(text, self)
             button.clicked.connect(lambda _checked=False, choice=value: self.set_all(choice))
             row.addWidget(button)
         row.addStretch(1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        ok_btn.setText(tr("确定"))
+        ok_btn.setObjectName('tabexPrimaryBtn')
+        ok_btn.setDefault(True)
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("取消"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         row.addWidget(buttons)
@@ -1135,38 +1156,66 @@ class DirectoryCompareDialog(QDialog):
     def __init__(self, parent, left_path, right_path):
         super().__init__(parent)
         self.setWindowTitle(tr("目录差异比较"))
-        self.resize(900, 500)
+        self.resize(940, 560)
+        if '_theme' in globals():
+            _theme.bind_style(self, _theme.DIALOG_CSS)
         self.cancel_event = threading.Event()
         self.results = None
         self._compared_roots = None
         self._scan_roots = None
         self.running = False
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        # 顶部路径选择卡片（支持一键交换左右目录）
+        path_card = QFrame(self)
+        path_card.setObjectName('tabexCard')
+        card_row = QHBoxLayout(path_card)
+        card_row.setContentsMargins(12, 10, 12, 10)
+        card_row.setSpacing(10)
+        paths_col = QVBoxLayout()
+        paths_col.setSpacing(8)
         self.paths = []
         for label, path in (("左侧", left_path), ("右侧", right_path)):
             row = QHBoxLayout()
-            row.addWidget(QLabel(tr(label), self))
-            edit = QLineEdit(path, self)
+            row.setSpacing(8)
+            lbl = QLabel(tr(label), path_card)
+            lbl.setMinimumWidth(36)
+            row.addWidget(lbl)
+            edit = QLineEdit(path, path_card)
+            edit.setClearButtonEnabled(True)
             self.paths.append(edit)
-            row.addWidget(edit)
-            browse = QPushButton(tr("浏览..."), self)
+            row.addWidget(edit, 1)
+            browse = QPushButton(tr("浏览..."), path_card)
             browse.clicked.connect(lambda checked=False, target=edit: self.browse(target))
             row.addWidget(browse)
-            layout.addLayout(row)
+            paths_col.addLayout(row)
+        card_row.addLayout(paths_col, 1)
+        self.swap_paths_button = QPushButton(tr("⇄ 交换"), path_card)
+        self.swap_paths_button.setToolTip(tr("交换左右目录路径"))
+        self.swap_paths_button.clicked.connect(self.swap_sides)
+        card_row.addWidget(self.swap_paths_button)
+        layout.addWidget(path_card)
+
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("相对路径"), tr("差异"), tr("左侧"), tr("右侧")])
         self.table.setRootIsDecorated(False)
+        self.table.setUniformRowHeights(True)
+        self.table.setAlternatingRowColors(True)
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.header().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table.setColumnWidth(0, 200)
+        self.table.setColumnWidth(0, 220)
         self.table.setColumnWidth(1, 140)
         self.table.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.table.itemDoubleClicked.connect(self.open_item)
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)
+
         from PyQt5.QtWidgets import QComboBox
         from .context_tools import configured_tools, default_tools
         compare_controls = QHBoxLayout()
+        compare_controls.setSpacing(8)
         self.difference_filter = QComboBox(self)
         for label, key in (("全部差异", 'all'), ("仅左侧", 'left'), ("仅右侧", 'right'),
                            ("内容不同", 'changed'), ("错误或未比较", 'other')):
@@ -1192,11 +1241,18 @@ class DirectoryCompareDialog(QDialog):
         self.table.itemSelectionChanged.connect(self.update_diff_action)
         compare_controls.addWidget(self.view_diff_button)
         layout.addLayout(compare_controls)
+
         controls = QHBoxLayout()
+        controls.setSpacing(8)
         self.start_button = QPushButton(tr("比较"), self)
+        self.start_button.setObjectName('tabexPrimaryBtn')
+        self.start_button.setDefault(True)
+        self.start_button.setMinimumWidth(84)
         self.stop_button = QPushButton(tr("停止"), self)
+        self.stop_button.setObjectName('tabexDangerBtn')
         self.stop_button.setEnabled(False)
         self.status = QLabel('', self)
+        self.status.setObjectName('tabexMutedLabel')
         self.start_button.clicked.connect(self.start_compare)
         self.stop_button.clicked.connect(self.stop_compare)
         self.copy_right_button = QPushButton(tr("复制到右侧 →"), self)
@@ -1216,6 +1272,13 @@ class DirectoryCompareDialog(QDialog):
         for edit in self.paths:
             edit.textChanged.connect(self._invalidate_comparison)
         self.update_diff_action()
+
+    def swap_sides(self):
+        """交换左侧和右侧目录路径。"""
+        if len(self.paths) >= 2:
+            left_text, right_text = self.paths[0].text(), self.paths[1].text()
+            self.paths[0].setText(right_text)
+            self.paths[1].setText(left_text)
 
     def _invalidate_comparison(self):
         if self.running:

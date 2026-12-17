@@ -22,17 +22,27 @@ class BookmarkDialog(QDialog):
     def __init__(self, bookmark_manager, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("书签"))
-        self.resize(500, 600)
+        self.resize(560, 580)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.bookmark_manager = bookmark_manager
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels([tr("名称"), tr("路径")])
-        layout.addWidget(self.tree)
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setColumnWidth(0, 220)
+        layout.addWidget(self.tree, 1)
         self.populate_tree()
         self.tree.itemDoubleClicked.connect(self.on_item_double_clicked)
+        footer = QHBoxLayout()
+        footer.addStretch(1)
         close_btn = QPushButton(tr("关闭"))
+        close_btn.setMinimumWidth(84)
         close_btn.clicked.connect(self.accept)
-        layout.addWidget(close_btn)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
 
     def populate_tree(self):
         self.tree.clear()
@@ -79,19 +89,28 @@ class AddBookmarkDialog(QDialog):
         from PyQt5.QtWidgets import QDialogButtonBox, QLineEdit
         super().__init__(parent)
         self.setWindowTitle(tr("添加书签"))
-        self.resize(420, 420)
+        self.resize(460, 440)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.bookmark_manager = bookmark_manager
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
         layout.addWidget(QLabel(tr("名称:")))
         self.name_edit = QLineEdit(name)
+        self.name_edit.setClearButtonEnabled(True)
         self.name_edit.selectAll()
         layout.addWidget(self.name_edit)
         layout.addWidget(QLabel(tr("保存到:")))
         self.folder_tree = QTreeWidget()
         self.folder_tree.setHeaderHidden(True)
+        self.folder_tree.setAlternatingRowColors(True)
+        self.folder_tree.setUniformRowHeights(True)
         layout.addWidget(self.folder_tree, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText(tr("确定"))
+        ok_btn = buttons.button(QDialogButtonBox.Ok)
+        ok_btn.setText(tr("确定"))
+        ok_btn.setDefault(True)
+        ok_btn.setMinimumWidth(84)
         buttons.button(QDialogButtonBox.Cancel).setText(tr("取消"))
         new_folder_btn = buttons.addButton(tr("新建文件夹..."), QDialogButtonBox.ActionRole)
         new_folder_btn.clicked.connect(self._create_folder)
@@ -911,72 +930,120 @@ class BookmarkManagerDialog(QDialog):
         return result
     
     def __init__(self, bookmark_manager, parent=None):
+        from PyQt5.QtWidgets import QFrame, QHeaderView, QLineEdit
         super().__init__(parent)
         self.setWindowTitle(tr("书签管理"))
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.resize(600, 500)
+        self.resize(800, 560)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.bookmark_manager = bookmark_manager
         layout = QVBoxLayout(self)
-        
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        # 顶部搜索过滤与编辑工具栏卡片
+        top_card = QFrame(self)
+        top_card.setObjectName('tabexCard')
+        top_row = QHBoxLayout(top_card)
+        top_row.setContentsMargins(10, 8, 10, 8)
+        top_row.setSpacing(8)
+        self.filter_input = QLineEdit(top_card)
+        self.filter_input.setClearButtonEnabled(True)
+        self.filter_input.setPlaceholderText(tr("筛选书签名称或路径..."))
+        self.filter_input.textChanged.connect(self._apply_filter)
+        top_row.addWidget(self.filter_input, 1)
+
+        self.edit_btn = QPushButton(tr("编辑"), top_card)
+        self.edit_btn.clicked.connect(self.edit_item)
+        top_row.addWidget(self.edit_btn)
+        self.new_folder_btn = QPushButton(tr("新建文件夹"), top_card)
+        self.new_folder_btn.clicked.connect(self.create_folder)
+        top_row.addWidget(self.new_folder_btn)
+        self.up_btn = QPushButton(tr("上移"), top_card)
+        self.up_btn.clicked.connect(self.move_item_up)
+        top_row.addWidget(self.up_btn)
+        self.down_btn = QPushButton(tr("下移"), top_card)
+        self.down_btn.clicked.connect(self.move_item_down)
+        top_row.addWidget(self.down_btn)
+        self.delete_btn = QPushButton(tr("删除"), top_card)
+        self.delete_btn.setObjectName('tabexDangerBtn')
+        self.delete_btn.clicked.connect(self.delete_item)
+        top_row.addWidget(self.delete_btn)
+        layout.addWidget(top_card)
+
         # 使用标准树形控件（拖拽不自动保存）
         self.tree = _GroupAwareBookmarkTree(self)
         self.tree.setHeaderLabels([tr("名称"), tr("类型"), tr("路径")])
-        self.tree.setColumnWidth(0, 250)  # 第一列宽一些
-        
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.header().setStretchLastSection(True)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.setColumnWidth(0, 260)
+
         # 启用拖拽
         self.tree.setDragEnabled(True)
         self.tree.setAcceptDrops(True)
         self.tree.setDropIndicatorShown(True)
         self.tree.setDragDropMode(QTreeWidget.InternalMove)
         self.tree.setSelectionMode(QTreeWidget.SingleSelection)
-        
-        layout.addWidget(self.tree)
-        
-        # 添加拖拽提示
-        drag_hint = QLabel(tr("💡 提示：可以拖动书签和文件夹调整顺序和层级，调整后点击【保存】按钮保存更改"))
-        _theme.bind_style(drag_hint, "QLabel { color: #666; background: #f0f0f0; padding: 8px; border-radius: 4px; font-size: 10pt; }")
+        layout.addWidget(self.tree, 1)
+
+        # 柔和主题提示条
+        drag_hint = QLabel(tr("提示：可拖动书签与文件夹调整顺序和层级，调整后点击「保存」生效"))
+        drag_hint.setObjectName('tabexHintBanner')
+        drag_hint.setWordWrap(True)
         layout.addWidget(drag_hint)
-        
+
         self.populate_tree()
 
-        btn_layout = QHBoxLayout()
-        self.edit_btn = QPushButton(tr("编辑"))
-        self.edit_btn.clicked.connect(self.edit_item)
-        btn_layout.addWidget(self.edit_btn)
-        self.delete_btn = QPushButton(tr("删除"))
-        self.delete_btn.clicked.connect(self.delete_item)
-        btn_layout.addWidget(self.delete_btn)
-        self.new_folder_btn = QPushButton(tr("新建文件夹"))
-        self.new_folder_btn.clicked.connect(self.create_folder)
-        btn_layout.addWidget(self.new_folder_btn)
-        self.up_btn = QPushButton(tr("上移"))
-        self.up_btn.clicked.connect(self.move_item_up)
-        btn_layout.addWidget(self.up_btn)
-        self.down_btn = QPushButton(tr("下移"))
-        self.down_btn.clicked.connect(self.move_item_down)
-        btn_layout.addWidget(self.down_btn)
-        
-        # 添加导入/导出按钮
-        self.export_btn = QPushButton(tr("📤 导出"))
+        # 底部操作区：左侧导入导出，右侧主按钮保存 + 关闭
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.export_btn = QPushButton(tr("导出"), self)
         self.export_btn.setToolTip(tr("导出书签到JSON文件"))
         self.export_btn.clicked.connect(self.export_bookmarks)
-        btn_layout.addWidget(self.export_btn)
-        
-        self.import_btn = QPushButton(tr("📥 导入"))
+        footer.addWidget(self.export_btn)
+
+        self.import_btn = QPushButton(tr("导入"), self)
         self.import_btn.setToolTip(tr("从JSON文件导入书签"))
         self.import_btn.clicked.connect(self.import_bookmarks)
-        btn_layout.addWidget(self.import_btn)
-        
-        # 添加手动保存按钮
-        self.save_btn = QPushButton(tr("💾 保存"))
+        footer.addWidget(self.import_btn)
+
+        footer.addStretch(1)
+
+        self.save_btn = QPushButton(tr("保存"), self)
+        self.save_btn.setObjectName('tabexPrimaryBtn')
+        self.save_btn.setDefault(True)
+        self.save_btn.setMinimumWidth(88)
         self.save_btn.setToolTip(tr("保存当前书签顺序和层级"))
         self.save_btn.clicked.connect(self.manual_save)
-        btn_layout.addWidget(self.save_btn)
-        
-        close_btn = QPushButton(tr("关闭"))
+        footer.addWidget(self.save_btn)
+
+        close_btn = QPushButton(tr("关闭"), self)
+        close_btn.setMinimumWidth(84)
         close_btn.clicked.connect(self.accept)
-        btn_layout.addWidget(close_btn)
-        layout.addLayout(btn_layout)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+    def _apply_filter(self, text):
+        """按关键字即时过滤书签树（父文件夹包含匹配子项时保持展开可见）。"""
+        query = str(text or '').strip().casefold()
+
+        def _filter_node(item):
+            haystack = f"{item.text(0)} {item.text(2)}".casefold()
+            self_match = (not query) or (query in haystack)
+            child_match = False
+            for idx in range(item.childCount()):
+                if _filter_node(item.child(idx)):
+                    child_match = True
+            visible = self_match or child_match
+            item.setHidden(not visible)
+            if query and child_match:
+                item.setExpanded(True)
+            return visible
+
+        for i in range(self.tree.topLevelItemCount()):
+            _filter_node(self.tree.topLevelItem(i))
     
     def manual_save(self):
         """手动保存书签"""

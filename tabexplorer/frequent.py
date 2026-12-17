@@ -5,9 +5,10 @@ import time
 
 from PyQt5.QtCore import QEvent, Qt
 from PyQt5.QtWidgets import (
-    QDialog, QDialogButtonBox, QHeaderView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QDialog, QDialogButtonBox, QHeaderView, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
 )
 
+from . import theme as _theme
 from .i18n import tr
 from .paths import get_app_config_path
 from .json_store import JsonFileStore
@@ -112,26 +113,35 @@ class FrequentDirsDialog(QDialog):
         self.selected_path = ''
         self.open_in_new_tab = False
         self.setWindowTitle(tr("常用目录"))
-        self.resize(760, 440)
+        self.resize(780, 470)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
         self.filter_input = QLineEdit(self)
         self.filter_input.setPlaceholderText(tr("输入目录名或路径的一部分筛选；Enter 打开，Ctrl+Enter 新标签打开，Delete 移除"))
         self.filter_input.setClearButtonEnabled(True)
         layout.addWidget(self.filter_input)
+
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("目录"), tr("访问次数"), tr("最近访问")])
         self.table.setRootIsDecorated(False)
         self.table.setUniformRowHeights(True)
         self.table.setAlternatingRowColors(True)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.setColumnWidth(1, 80)
-        self.table.setColumnWidth(2, 140)
-        layout.addWidget(self.table)
+        self.table.setColumnWidth(1, 90)
+        self.table.setColumnWidth(2, 150)
+        layout.addWidget(self.table, 1)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Close, parent=self)
         buttons.button(QDialogButtonBox.Close).setText(tr("关闭"))
         open_button = buttons.addButton(tr("在当前标签打开"), QDialogButtonBox.AcceptRole)
+        open_button.setObjectName('tabexPrimaryBtn')
+        open_button.setDefault(True)
         new_tab_button = buttons.addButton(tr("在新标签打开"), QDialogButtonBox.ActionRole)
         remove_button = buttons.addButton(tr("移除记录"), QDialogButtonBox.ActionRole)
+        remove_button.setObjectName('tabexDangerBtn')
         open_button.clicked.connect(lambda: self.activate_selected(False))
         new_tab_button.clicked.connect(lambda: self.activate_selected(True))
         remove_button.clicked.connect(self.remove_selected)
@@ -150,6 +160,8 @@ class FrequentDirsDialog(QDialog):
         for entry in self.store.ranked(query):
             last = time.strftime('%Y-%m-%d %H:%M', time.localtime(entry['last'])) if entry['last'] else ''
             item = QTreeWidgetItem([entry['path'], str(int(round(entry['count']))), last])
+            item.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            item.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
             item.setToolTip(0, entry['path'])
             self.table.addTopLevelItem(item)
         if self.table.topLevelItemCount():

@@ -78,7 +78,10 @@ def install_qt_translator(qt_app=None):
 def _set_app_language(lang):
     global _app_language
     _app_language = lang if lang in ("zh", "en") else "zh"
-    install_qt_translator()
+    # 仅在已加载 Qt 的进程中安装翻译器；OCR 等无 Qt 隔离子进程绝不可提前导入 PyQt5（会与 onnxruntime 原生 DLL 冲突）
+    import sys
+    if 'PyQt5.QtWidgets' in sys.modules:
+        install_qt_translator()
 
 
 def tr(zh_text):
@@ -1733,10 +1736,41 @@ _LANG_EN = {
     "暂无可读取的进程信息": "No readable process information",
     "打开任务管理器": "Open Task Manager",
     "打开任务管理器失败": "Failed to Open Task Manager",
-    # ── Settings sections ────────────────────────────────────────────────
+    # ── Settings sections & modern dialogs ───────────────────────────────
     "外观与语言": "Appearance & Language",
     "版本与更新": "Version & Updates",
     "按住拖动窗口（双击最大化/还原）": "Drag to move window (double-click to maximize/restore)",
+    "筛选书签名称或路径...": "Filter bookmark name or path...",
+    "导出": "Export",
+    "导入": "Import",
+    "提示：可拖动书签与文件夹调整顺序和层级，调整后点击「保存」生效": "Tip: Drag bookmarks or folders to reorder or nest them, then click Save.",
+    "快捷预设:": "Quick Presets:",
+    "序号前缀": "Number Prefix",
+    "序号后缀": "Number Suffix",
+    "空格转下划线": "Spaces to _",
+    "重置规则": "Reset",
+    "⇄ 交换": "⇄ Swap",
+    "交换左右目录路径": "Swap left and right directory paths",
+    "按名称或路径筛选匹配项...": "Filter matches by name or path...",
+    "共 {} 项": "{} items",
+    "在当前目录新建文件夹...": "New Folder in Current Directory...",
+    "请输入文件夹名称：": "Enter folder name:",
+    "新建文件夹失败": "Failed to Create Folder",
+    "已创建文件夹": "Folder Created",
+    "交换左右分屏": "Swap Split Panes",
+    "请先开启左右分屏（F3）": "Enable split view first (F3)",
+    "请先开启分屏": "Enable split view first",
+    "Windows 多标签资源管理器增强工具": "Enhanced Multi-Tab File Explorer for Windows",
+    "复制运行信息": "Copy Runtime Info",
+    "已复制 TabEx 运行信息": "Copied TabEx runtime info",
+    "取消固定": "Unpin Tab",
+    "固定标签": "Pin Tab",
+    "添加书签": "Add Bookmark",
+    "恢复自动刷新": "Resume Auto-Refresh",
+    "冻结自动刷新": "Freeze Auto-Refresh",
+    "复制文件夹名": "Copy Folder Name",
+    "在此处打开终端": "Open Terminal Here",
+    "打开终端失败": "Failed to Open Terminal",
 }
 
 

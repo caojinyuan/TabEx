@@ -705,13 +705,17 @@ class CustomTabBar(QTabBar):
         return QRect(0, 0, max(0, clip_right), self.height())
 
     def _paint_chrome_active_tab(self, painter, rect, active_pane):
-        """Chrome 式无缝实体标签：顶部 8px 圆角 + 底部 6px 外扩微弧倒角，底边零分割线直接融进下方地址栏。"""
+        """Chrome 式高辨识无缝活动标签：
+        1) 柔和侧肩微影使活动纸页自然浮出；
+        2) 顶部 8px 圆角 + 底部 6px 外扩微弧倒角，底边零分割线融进正下方地址栏；
+        3) 顶部与两侧 1px 清晰轮廓微光（底部敞开），暗色/亮色屏下皆轮廓分明；
+        4) 仅活动标签独占顶部 3px 柔光焦点色条 + 极柔顶部光晕（与底部标签分组色轨完全正交）。"""
         from PyQt5.QtCore import QRectF
-        from PyQt5.QtGui import QPainter, QPainterPath, QPen
+        from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
         scale = float(getattr(getattr(self, 'main_window', None), 'dpi_scale', 1.0) or 1.0)
         top_r = max(6.0, 8.0 * scale)
         foot_r = max(4.0, 6.0 * scale)
-        top = float(rect.top() + int(4 * scale))
+        top = float(rect.top() + int(3 * scale))
         bottom = float(self.height())
         left = float(rect.left()) + 1.0
         right = float(rect.right())
@@ -720,7 +724,6 @@ class CustomTabBar(QTabBar):
 
         fill = _theme.qcolor('toolbar-surface-bg' if active_pane else 'tab-active-bg')
         path = QPainterPath()
-        # 从左底外扩脚开始顺时针绘制整张纸页轮廓
         path.moveTo(left - foot_r, bottom)
         path.quadTo(left, bottom, left, bottom - foot_r)
         path.lineTo(left, top + top_r)
@@ -733,20 +736,68 @@ class CustomTabBar(QTabBar):
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
+
+        # 1) 轻盈侧肩阴影，增强前后景深
+        shadow = QColor(0, 0, 0, 58 if _theme.is_dark() else 22)
+        shadow_path = QPainterPath()
+        shadow_path.moveTo(left - 1.0, bottom)
+        shadow_path.lineTo(left - 1.0, top + top_r)
+        shadow_path.quadTo(left - 1.0, top - 1.0, left + top_r, top - 1.0)
+        shadow_path.lineTo(right - top_r, top - 1.0)
+        shadow_path.quadTo(right + 1.0, top - 1.0, right + 1.0, top + top_r)
+        shadow_path.lineTo(right + 1.0, bottom)
+        painter.setPen(QPen(shadow, 2.0))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(shadow_path)
+
+        # 2) 主体抬升纸页填充（底边无缝直连地址栏）
         painter.setPen(Qt.NoPen)
         painter.setBrush(fill)
         painter.drawPath(path)
-        if getattr(_theme._current, 'high_contrast', False):
+
+        # 3) 仅活动侧的当前标签绘制柔和顶部光晕 + 独占 3px 主题焦点指示条
+        if active_pane:
+            accent = _theme.qcolor('tab-selected-accent')
+            if not accent.isValid():
+                accent = _theme.qcolor('focus-border')
+            if accent.isValid():
+                painter.save()
+                painter.setClipPath(path)
+                # 顶部微光渐变向下自然衰减 14px，显著拉开与非活动标签的视觉权重
+                glow_h = max(12.0, 14.0 * scale)
+                grad = QLinearGradient(left, top, left, top + glow_h)
+                top_glow = QColor(accent)
+                top_glow.setAlpha(46 if _theme.is_dark() else 28)
+                end_glow = QColor(accent)
+                end_glow.setAlpha(0)
+                grad.setColorAt(0.0, top_glow)
+                grad.setColorAt(1.0, end_glow)
+                painter.fillRect(QRectF(left, top, right - left, glow_h), grad)
+
+                # 顶部 3px 圆角焦点条（只属于当前选中页，永不与底部分组色轨冲突）
+                bar_h = max(2.6, 3.0 * scale)
+                bar_inset = max(4.0, top_r * 0.55)
+                bar_w = max(8.0, (right - left) - bar_inset * 2.0)
+                bar_rect = QRectF(left + bar_inset, top + 0.5, bar_w, bar_h)
+                bar_path = QPainterPath()
+                bar_path.addRoundedRect(bar_rect, bar_h / 2.0, bar_h / 2.0)
+                painter.fillPath(bar_path, accent)
+                painter.restore()
+
+        # 4) 顶部与两侧 1px 清晰高光描边（底部不封口，保持与地址栏连体无缝）
+        rim = _theme.qcolor('tab-selected-border' if active_pane else 'chrome-border')
+        if rim.isValid():
             outline = QPainterPath()
-            outline.moveTo(left, bottom)
-            outline.lineTo(left, top + top_r)
-            outline.quadTo(left, top, left + top_r, top)
-            outline.lineTo(right - top_r, top)
-            outline.quadTo(right, top, right, top + top_r)
-            outline.lineTo(right, bottom)
-            painter.setPen(QPen(_theme.qcolor('tab-selected-border'), 1.0))
+            outline.moveTo(left + 0.5, bottom)
+            outline.lineTo(left + 0.5, top + top_r)
+            outline.quadTo(left + 0.5, top + 0.5, left + top_r, top + 0.5)
+            outline.lineTo(right - top_r, top + 0.5)
+            outline.quadTo(right - 0.5, top + 0.5, right - 0.5, top + top_r)
+            outline.lineTo(right - 0.5, bottom)
+            painter.setPen(QPen(rim, 1.0))
             painter.setBrush(Qt.NoBrush)
             painter.drawPath(outline)
+
         painter.restore()
         return True
 
