@@ -88,6 +88,7 @@ class NavigationMixin:
         placeholder = getattr(self, '_explorer_placeholder', None)
         if (banner is not None and banner.isVisible()) or (placeholder is not None and not placeholder.isHidden()):
             QTimer.singleShot(0, self._dismiss_network_banner)
+        self._hide_loading_indicator()
 
     def _show_network_error(self, path, code):
         banner = getattr(self, 'net_banner', None)
@@ -144,7 +145,7 @@ class NavigationMixin:
         """导航真正完成（NavigateComplete2）时解除导航中锁定并隐藏 loading。"""
         if getattr(self, '_nav_in_progress', False):
             self._nav_in_progress = False
-            self._hide_loading_indicator()
+        self._hide_loading_indicator()
 
     def _mark_expected_navigation(self, path, is_shell):
         """记录短时导航期望，用于过滤乱序/迟到的 NavigateComplete2。"""
@@ -347,6 +348,9 @@ class NavigationMixin:
                             pass
                     self._clear_shell_item_activation("nav-complete-committed")
                     debug_print(f"[NavigateComplete2] Path updated: {local_path}")
+            elif self._should_accept_nav_completion(None, url):
+                self._clear_async_nav_lock()
+                self._on_navigation_succeeded(url)
         except Exception as ex:
             debug_print(f"[NavigateComplete2] Error: {ex}")
 
@@ -609,9 +613,12 @@ class NavigationMixin:
             self._perform_navigation(path, add_to_history)
         elif os.path.exists(path):
             # 本地目录直接开始 Shell 导航（IExplorerBrowser 自身异步加载内容），
-            # 不再先起线程扫目录阻塞导航启动；慢盘/超 250ms 加载仍自动触发悬浮进度条并在完成后隐藏。
+            # 不再先起线程扫目录阻塞导航启动；仅在控件已可见时才启用 250ms 延迟 loading，
+            # 避免启动阶段/隐藏标签页还未开始导航就误显示进度条。
             is_slow = self._is_slow_path(path)
-            if not skip_async_check and ASYNC_LOAD_ENABLED and os.path.isdir(path) and not is_slow:
+            explorer = getattr(self, 'explorer', None)
+            explorer_visible = True if explorer is None else bool(explorer.isVisible())
+            if not skip_async_check and ASYNC_LOAD_ENABLED and os.path.isdir(path) and not is_slow and explorer_visible:
                 self._show_loading_indicator()
             self._perform_navigation(path, add_to_history)
         elif path.startswith('\\\\') or path.startswith('//'):

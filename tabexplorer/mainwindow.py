@@ -50,7 +50,8 @@ from .titlebar import TitlebarMixin
 from .native_titlebar import NativeTitlebar, supported as native_titlebar_supported
 from .preview import file_view_has_focus, is_typing_key, TYPING_GUARD_SECONDS
 from .widgets import (
-    _active_toasts, _build_te_icon, _pinned_tab_icon, ResizableSplitter, _set_tool_icon, show_toast,
+    _active_toasts, _build_te_icon, _pinned_tab_icon, _refresh_menu_action_icons,
+    ResizableSplitter, _set_action_icon, _set_tool_icon, show_toast,
 )
 from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
@@ -3917,56 +3918,84 @@ class MainWindow(QMainWindow, TitlebarMixin):
         from PyQt5.QtWidgets import QStyle
         self.command_palette_action = menu.addAction(
             _hotkey_hint(self.config, tr('查找功能'), 'command_palette'), lambda: self.show_command_palette())
+        _set_action_icon(self.command_palette_action, 'menu-command-palette', QStyle.SP_FileDialogContentsView)
         self.quick_open_action = menu.addAction(
             _hotkey_hint(self.config, tr('快速打开...'), 'quick_open'), lambda: self.show_quick_open())
+        _set_action_icon(self.quick_open_action, 'menu-quick-open', QStyle.SP_DirOpenIcon)
         self.color_theme_action = menu.addAction(
             _hotkey_hint(self.config, tr('颜色主题...'), 'color_theme'), lambda: self.show_color_theme_picker())
+        _set_action_icon(self.color_theme_action, 'menu-color-theme', QStyle.SP_DialogResetButton)
         menu.addSection(tr('文件操作'))
         self.create_new_file_action = menu.addAction(
             _hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'),
             lambda: self.create_new_file_in_current_dir())
+        _set_action_icon(self.create_new_file_action, 'menu-new-file', QStyle.SP_FileIcon)
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
+        _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
-        menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
+        _set_action_icon(self.directory_compare_action, 'menu-dir-compare', QStyle.SP_FileDialogDetailedView)
+        batch_rename_action = menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
+        _set_action_icon(batch_rename_action, 'menu-batch-rename', QStyle.SP_FileDialogContentsView)
         self.copy_to_other_pane_action = menu.addAction(
             _hotkey_hint(self.config, tr('复制选中项到另一侧'), 'copy_to_other_pane'),
             self.copy_selection_to_other_pane)
+        _set_action_icon(self.copy_to_other_pane_action, 'menu-copy-pane', QStyle.SP_ArrowForward)
         self.move_to_other_pane_action = menu.addAction(
             _hotkey_hint(self.config, tr('移动选中项到另一侧'), 'move_to_other_pane'),
             self.move_selection_to_other_pane)
+        _set_action_icon(self.move_to_other_pane_action, 'menu-move-pane', QStyle.SP_ArrowRight)
         self.undo_file_op_action = menu.addAction(
             _hotkey_hint(self.config, tr('撤销上次重命名/移动'), 'undo_file_op'), self.undo_last_file_operation)
+        _set_action_icon(self.undo_file_op_action, 'edit-undo', QStyle.SP_BrowserReload)
         self.folder_size_action = menu.addAction(
             _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
-        menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
-        menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
+        _set_action_icon(self.folder_size_action, 'menu-folder-size', QStyle.SP_DriveHDIcon)
+        basket_add_action = menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
+        _set_action_icon(basket_add_action, 'menu-basket-add', QStyle.SP_FileDialogNewFolder)
+        basket_action = menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
+        _set_action_icon(basket_action, 'menu-basket', QStyle.SP_DirIcon)
         menu.addSection(tr('导航'))
         self.frequent_dirs_action = menu.addAction(
             _hotkey_hint(self.config, tr('常用目录...'), 'frequent_dirs'), self.show_frequent_dirs)
+        _set_action_icon(self.frequent_dirs_action, 'menu-frequent-dirs', QStyle.SP_DialogOpenButton)
         self.sync_browse_action = menu.addAction(tr('分屏同步浏览'), self.toggle_sync_browse)
         self.sync_browse_action.setCheckable(True)
         self.sync_browse_action.setChecked(bool(getattr(self, '_sync_browse', False)))
-        menu.addAction(tr('工作区'), self.manage_named_workspaces)
+        _set_action_icon(self.sync_browse_action, 'menu-sync-browse', QStyle.SP_DirLinkIcon)
+        workspace_action = menu.addAction(tr('工作区'), self.manage_named_workspaces)
+        _set_action_icon(workspace_action, 'menu-workspace', QStyle.SP_TitleBarNormalButton)
         self.undo_workspace_action = menu.addAction(tr('撤销工作区切换'), lambda: self.undo_workspace_switch())
         self.undo_workspace_action.setEnabled(False)
+        _set_action_icon(self.undo_workspace_action, 'menu-undo-workspace', QStyle.SP_ArrowBack)
         self.external_tools_menu = menu.addMenu(tr('外部工具'))
-        self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(self.external_tools_menu.menuAction(), 'menu-external-tools', QStyle.SP_ComputerIcon)
+        cfg_ext_action = self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(cfg_ext_action, 'menu-sliders', QStyle.SP_FileDialogInfoView)
         self.external_tools_menu.aboutToShow.connect(self._rebuild_external_tools_menu)
         menu.addSection(tr('系统'))
-        menu.addAction(tr('打开设备管理器'),
-                       lambda: self._open_windows_tool('devmgmt.msc', tr('设备管理器')))
-        menu.addAction(tr('打开高级系统设置'),
-                       lambda: self._open_windows_tool('SystemPropertiesAdvanced.exe', tr('高级系统设置')))
+        devmgmt_action = menu.addAction(
+            tr('打开设备管理器'),
+            lambda: self._open_windows_tool('devmgmt.msc', tr('设备管理器')))
+        _set_action_icon(devmgmt_action, 'menu-device-manager', QStyle.SP_ComputerIcon)
+        sysprops_action = menu.addAction(
+            tr('打开高级系统设置'),
+            lambda: self._open_windows_tool('SystemPropertiesAdvanced.exe', tr('高级系统设置')))
+        _set_action_icon(sysprops_action, 'menu-system-props', QStyle.SP_DesktopIcon)
         menu.addSection(tr('截图'))
         self.screenshot_action = menu.addAction(tr('屏幕截图'), lambda: self.start_screenshot(250))
-        menu.addAction(tr('截图历史图库'), self.show_screenshot_history)
+        _set_action_icon(self.screenshot_action, 'menu-screenshot', QStyle.SP_DialogApplyButton)
+        screenshot_hist_action = menu.addAction(tr('截图历史图库'), self.show_screenshot_history)
+        _set_action_icon(screenshot_hist_action, 'menu-screenshot-history', QStyle.SP_DirOpenIcon)
         menu.addSection(tr('危险操作'))
         danger = menu.addAction(tr('永久删除选中项...'), self.permanently_delete_selected)
-        danger.setIcon(self.style().standardIcon(QStyle.SP_MessageBoxWarning))
+        _set_action_icon(danger, 'menu-permanent-delete', QStyle.SP_MessageBoxWarning, tone='danger')
         menu.addSection(tr('诊断'))
         self.export_diagnostics_action = menu.addAction(tr('导出崩溃诊断包...'), self.export_diagnostics)
-        menu.addAction(tr('检查更新...'), lambda: self.check_for_updates(manual=True))
-        menu.addAction(tr('关于 TabEx...'), lambda: self.show_about())
+        _set_action_icon(self.export_diagnostics_action, 'menu-diagnostics', QStyle.SP_MessageBoxInformation)
+        updates_action = menu.addAction(tr('检查更新...'), lambda: self.check_for_updates(manual=True))
+        _set_action_icon(updates_action, 'menu-check-updates', QStyle.SP_BrowserReload)
+        about_action = menu.addAction(tr('关于 TabEx...'), lambda: self.show_about())
+        _set_action_icon(about_action, 'menu-about', QStyle.SP_MessageBoxInformation)
 
     def runtime_information(self):
         import sys
@@ -4012,7 +4041,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
             action = self.external_tools_menu.addAction(str(error))
             action.setEnabled(False)
         self.external_tools_menu.addSeparator()
-        self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        cfg_ext_action = self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
+        _set_action_icon(cfg_ext_action, 'menu-sliders')
 
     def configure_external_tools(self):
         from .context_tools import configured_tools, ContextToolsDialog

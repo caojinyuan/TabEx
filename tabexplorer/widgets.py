@@ -34,6 +34,16 @@ _TOOL_ICON_FILES = {
     'process-stop': 'square', 'accessories-calculator': 'calculator',
     'app-cmd': 'terminal', 'app-powershell': 'square-terminal', 'app-git-bash': 'git-fork',
     'app-tortoisegit-log': 'git-branch', 'app-tortoisegit-commit': 'git-commit-horizontal',
+    'menu-command-palette': 'command', 'menu-quick-open': 'zap', 'menu-color-theme': 'palette',
+    'menu-new-file': 'file-plus', 'menu-dir-compare': 'git-compare', 'menu-batch-rename': 'pencil-line',
+    'menu-copy-pane': 'copy', 'menu-move-pane': 'arrow-right-left', 'menu-folder-size': 'hard-drive',
+    'menu-basket-add': 'package-plus', 'menu-basket': 'shopping-basket',
+    'menu-frequent-dirs': 'star', 'menu-sync-browse': 'link-2', 'menu-workspace': 'layout-grid',
+    'menu-undo-workspace': 'rotate-ccw', 'menu-external-tools': 'wrench', 'menu-sliders': 'sliders-horizontal',
+    'menu-device-manager': 'cpu', 'menu-system-props': 'monitor-cog',
+    'menu-screenshot': 'scissors', 'menu-screenshot-history': 'images',
+    'menu-permanent-delete': 'trash-2', 'menu-diagnostics': 'bug',
+    'menu-check-updates': 'download', 'menu-about': 'info',
 }
 _TOOL_ASSET_CACHE = {}
 _TOOL_NATIVE_CACHE = {}
@@ -68,6 +78,8 @@ def _tool_asset_icon(name, tone=None):
     path = os.path.join(root, 'icons', name + '.svg')
     if tone == 'tab-active':
         color = _theme.color('tab-active-icon-fg') or _theme.icon_color()
+    elif tone == 'danger':
+        color = '#f87171' if _theme.is_dark() else '#dc2626'
     else:
         color = _theme.icon_color() if tone is None else None
     if color:
@@ -183,6 +195,37 @@ def _refresh_themed_icon(widget):
         widget = sip.cast(widget, QAbstractButton)
     theme_name, fallback, size, tone = spec
     _set_tool_icon(widget, theme_name, QStyle.StandardPixmap(fallback), size, tone or None)
+
+
+def _set_action_icon(action, theme_name, fallback=None, tone=None):
+    """为菜单项或子菜单设置随主题自适应的工具图标。"""
+    from PyQt5.QtGui import QIcon
+    icon = QIcon()
+    if theme_name in _TOOL_ICON_FILES:
+        icon = _tool_asset_icon(_TOOL_ICON_FILES[theme_name], tone)
+    if icon.isNull():
+        if fallback is not None:
+            icon = QApplication.style().standardIcon(fallback)
+        else:
+            icon = QIcon.fromTheme(theme_name)
+    action.setIcon(icon)
+    action.setProperty('tabexIconSpec', [theme_name, int(fallback) if fallback is not None else -1, tone or ''])
+
+
+def _refresh_menu_action_icons(menu):
+    """递归刷新菜单及其子菜单中带有 tabexIconSpec 的图标。"""
+    if menu is None:
+        return
+    from PyQt5.QtWidgets import QStyle
+    for action in menu.actions():
+        spec = action.property('tabexIconSpec')
+        if spec:
+            theme_name, fallback_val, tone = spec
+            fallback = QStyle.StandardPixmap(fallback_val) if fallback_val >= 0 else None
+            _set_action_icon(action, theme_name, fallback, tone or None)
+        submenu = action.menu()
+        if submenu is not None:
+            _refresh_menu_action_icons(submenu)
 
 
 _theme.add_widget_hook(_refresh_themed_icon)

@@ -1735,6 +1735,7 @@ class BackgroundWarmupTests(unittest.TestCase):
                 _navigation_request_id=0,
                 _pending_double_click_timers=[],
                 folder_checker=None,
+                explorer=types.SimpleNamespace(isVisible=lambda: True),
                 _normalize_local_path=lambda p: os.path.normpath(p),
                 _is_control_panel_path=lambda _p: False,
                 _is_slow_path=lambda _p: False,
@@ -1744,6 +1745,35 @@ class BackgroundWarmupTests(unittest.TestCase):
             )
             FileExplorerTab.navigate_to(host, tmp)
             host._perform_navigation.assert_called_once_with(os.path.normpath(tmp), True)
+            host._show_loading_indicator.assert_called_once()
+
+            # 启动/隐藏标签页期间尚未显示 explorer 时，不应预启动 loading 定时器
+            hidden_host = types.SimpleNamespace(**vars(host))
+            hidden_host.explorer = types.SimpleNamespace(isVisible=lambda: False)
+            hidden_host._show_loading_indicator = Mock()
+            hidden_host._perform_navigation = Mock()
+            FileExplorerTab.navigate_to(hidden_host, tmp)
+            hidden_host._show_loading_indicator.assert_not_called()
+
+    def test_clear_async_nav_lock_and_shell_completion_always_hide_loading_bar(self):
+        from tabexplorer.explorer_tab import FileExplorerTab
+        host = types.SimpleNamespace(
+            _nav_in_progress=False,
+            _hide_loading_indicator=Mock(),
+            _expected_nav_path='shell:MyComputerFolder',
+            _expected_nav_is_shell=True,
+            _expected_nav_until=time.monotonic() + 3.0,
+            _is_mycomputer_shell_target=lambda _u: False,
+            _should_accept_nav_completion=lambda lp, url: FileExplorerTab._should_accept_nav_completion(host, lp, url),
+            _clear_async_nav_lock=lambda: FileExplorerTab._clear_async_nav_lock(host),
+            _on_navigation_succeeded=Mock(),
+        )
+        FileExplorerTab._clear_async_nav_lock(host)
+        host._hide_loading_indicator.assert_called_once()
+        host._hide_loading_indicator.reset_mock()
+        FileExplorerTab._on_shell_navigate_complete(host, None, 'shell:MyComputerFolder')
+        host._hide_loading_indicator.assert_called_once()
+        host._on_navigation_succeeded.assert_called_once_with('shell:MyComputerFolder')
 
     def test_qss_conversion_caches_repeated_stylesheets(self):
         from tabexplorer import theme

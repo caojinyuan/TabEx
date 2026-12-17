@@ -959,8 +959,14 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self.loading_bar = QProgressBar(self)
         self.loading_bar.setMaximum(0)  # 不确定进度模式
         self.loading_bar.setTextVisible(True)
-        self.loading_bar.setFormat(tr("正在加载大文件夹..."))
+        self.loading_bar.setFormat(tr("正在加载..."))
         self.loading_bar.setFixedHeight(20)
+        _theme.bind_style(
+            self.loading_bar,
+            "QProgressBar { background: @chrome-bg; color: @fg-muted; border: none;"
+            " border-bottom: 1px solid @chrome-border; text-align: center; font-size: 11px; }"
+            "QProgressBar::chunk { background: @focus-border; border-radius: 2px; }"
+        )
         self.loading_bar.hide()
 
         # 设置为NoFocus，防止QAxWidget拦截键盘事件
@@ -2203,6 +2209,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
             '_path_sync_timer',
             '_path_sync_stop_timer',
             '_keepalive_sync_timer',
+            '_loading_show_timer',
+            '_loading_safety_timer',
         ):
             timer = getattr(self, timer_name, None)
             if timer:
@@ -2372,21 +2380,37 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if getattr(self, 'loading_bar', None) is not None and self.loading_bar.isVisible():
             self._position_loading_bar()
 
+    def hideEvent(self, event):
+        self._hide_loading_indicator()
+        super().hideEvent(event)
+
     def _do_show_loading_indicator(self):
         if hasattr(self, 'loading_bar'):
             banner = getattr(self, 'net_banner', None)
             if banner is not None and banner.isVisible():
                 return  # 提示条已显示重试/连接进度
+            if not self.isVisible():
+                return
             self._position_loading_bar()
             self.loading_bar.show()
             self.loading_bar.raise_()
+            # 非慢盘异步锁定场景下的兜底关闭，防止 COM 遗漏完成事件导致常驻
+            if not getattr(self, '_nav_in_progress', False):
+                safety = getattr(self, '_loading_safety_timer', None)
+                if safety is None:
+                    safety = QTimer(self)
+                    safety.setSingleShot(True)
+                    safety.timeout.connect(self._hide_loading_indicator)
+                    self._loading_safety_timer = safety
+                safety.start(5000)
             debug_print("[AsyncLoad] Loading indicator shown")
 
     def _hide_loading_indicator(self):
         """隐藏加载指示器"""
-        timer = getattr(self, '_loading_show_timer', None)
-        if timer is not None:
-            timer.stop()
+        for attr in ('_loading_show_timer', '_loading_safety_timer'):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                timer.stop()
         if hasattr(self, 'loading_bar'):
             self.loading_bar.hide()
             debug_print("[AsyncLoad] Loading indicator hidden")

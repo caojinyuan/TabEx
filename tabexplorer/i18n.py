@@ -1649,6 +1649,7 @@ _LANG_EN = {
     "文件已存在": "File Already Exists",
     "已存在同名项目: {}": "An item with this name already exists: {}",
     "新建文件失败": "Failed to Create File",
+    "正在加载...": "Loading...",
     "已创建文件": "File Created",
 }
 

@@ -900,6 +900,24 @@ class InterfaceTests(unittest.TestCase):
         self.module.MainWindow._populate_workspace_tools_menu(owner, menu)
         sections = [action.text() for action in menu.actions() if action.isSeparator()]
         self.assertEqual(sections, ['文件操作', '导航', '系统', '截图', '危险操作', '诊断'])
+        for action in menu.actions():
+            if not action.isSeparator():
+                self.assertFalse(action.icon().isNull(), action.text())
+        for sub_action in owner.external_tools_menu.actions():
+            if not sub_action.isSeparator():
+                self.assertFalse(sub_action.icon().isNull(), sub_action.text())
+        # 切换主题后刷新菜单图标，所有图标仍保持有效
+        from tabexplorer import theme as _theme
+        saved_theme = _theme._current.id
+        try:
+            _theme.set_theme('dark')
+            self.module._refresh_menu_action_icons(menu)
+            for action in menu.actions():
+                if not action.isSeparator():
+                    self.assertFalse(action.icon().isNull(), action.text())
+        finally:
+            _theme.set_theme(saved_theme)
+            self.module._refresh_menu_action_icons(menu)
         for label, target, name in (
                 ('打开设备管理器', 'devmgmt.msc', '设备管理器'),
                 ('打开高级系统设置', 'SystemPropertiesAdvanced.exe', '高级系统设置')):

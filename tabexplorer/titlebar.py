@@ -8,7 +8,7 @@ from .constants import ENABLE_AI_MCP
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .title_shortcuts import TitleShortcutBar
-from .widgets import _set_tool_icon
+from .widgets import _refresh_menu_action_icons, _set_tool_icon
 
 
 class TitlebarMixin:
@@ -207,7 +207,7 @@ class TitlebarMixin:
         self.workspace_tools_menu = tools_menu
         self.workspace_tools_button.setMenu(tools_menu)
         tools_menu.setToolTipsVisible(True)
-        tools_menu.aboutToShow.connect(lambda: self._refresh_context_actions())
+        tools_menu.aboutToShow.connect(lambda: (_refresh_menu_action_icons(tools_menu), self._refresh_context_actions()))
         titlebar_layout.addWidget(self.workspace_tools_button)
 
         self.file_tasks_button = QToolButton(self)
