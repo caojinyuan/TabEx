@@ -94,9 +94,10 @@ class SettingsDialog(QDialog):
         # 设置为不可调边框的对话框
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         # 宽度固定，高度按内容自动计算
-        self.setFixedWidth(700)
+        self.setFixedWidth(740)
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setContentsMargins(12, 12, 12, 12)
         main_layout.setSpacing(12)
 
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
@@ -106,7 +107,8 @@ class SettingsDialog(QDialog):
 
         general_page = QWidget()
         general_layout = QVBoxLayout(general_page)
-        general_layout.setSpacing(6)
+        general_layout.setContentsMargins(10, 10, 10, 10)
+        general_layout.setSpacing(8)
         general_scroll = QScrollArea()
         general_scroll.setFrameShape(QFrame.NoFrame)
         general_scroll.setWidgetResizable(True)
@@ -114,37 +116,41 @@ class SettingsDialog(QDialog):
 
         input_page = QWidget()
         input_layout = QVBoxLayout(input_page)
-        input_layout.setSpacing(6)
+        input_layout.setContentsMargins(10, 10, 10, 10)
+        input_layout.setSpacing(8)
 
         tools_page = QWidget()
         tools_page_layout = QVBoxLayout(tools_page)
-        tools_page_layout.setSpacing(6)
+        tools_page_layout.setContentsMargins(10, 10, 10, 10)
+        tools_page_layout.setSpacing(8)
 
         ai_page = QWidget()
         ai_page_layout = QVBoxLayout(ai_page)
-        ai_page_layout.setSpacing(6)
+        ai_page_layout.setContentsMargins(10, 10, 10, 10)
+        ai_page_layout.setSpacing(8)
         self.ai_page = ai_page
 
         mcp_page = QWidget()
         mcp_page_layout = QVBoxLayout(mcp_page)
-        mcp_page_layout.setSpacing(6)
+        mcp_page_layout.setContentsMargins(10, 10, 10, 10)
+        mcp_page_layout.setSpacing(8)
         self.mcp_page = mcp_page
 
         advanced_page = QWidget()
         advanced_layout = QVBoxLayout(advanced_page)
-        advanced_layout.setSpacing(6)
+        advanced_layout.setContentsMargins(10, 10, 10, 10)
+        advanced_layout.setSpacing(8)
 
         # 紧凑化所有GroupBox和控件的布局
         def compact_groupbox(groupbox):
             lay = groupbox.layout()
             if lay:
-                lay.setContentsMargins(6, 6, 6, 6)
-                lay.setSpacing(4)
+                lay.setContentsMargins(10, 10, 10, 10)
+                lay.setSpacing(6)
 
-        # 控件紧凑化工具
-        def compact_widget(widget):
-            if hasattr(widget, 'setStyleSheet'):
-                widget.setStyleSheet("font-size: 10.5pt; padding: 2px 4px;")
+        # 控件统一留白，外观交给主题样式表
+        def compact_widget(_widget):
+            pass
 
         # 路径栏分隔符设置组
         pathbar_group = QGroupBox(tr("路径栏分隔符设置"))
@@ -313,7 +319,8 @@ class SettingsDialog(QDialog):
         )
         _theme.bind_style(
             gesture_help,
-            "QLabel { color: #555; background: #f0f0f0; padding: 8px; border-radius: 4px; font-size: 10pt; }"
+            "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
+            " padding: 8px 10px; border-radius: 6px; font-size: 9.5pt; }"
         )
         gesture_layout.addWidget(gesture_help)
         gesture_group.setLayout(gesture_layout)
@@ -606,7 +613,7 @@ class SettingsDialog(QDialog):
         ai_layout.addLayout(model_row)
         self.ai_model_status = QLabel("")
         self.ai_model_status.setWordWrap(True)
-        _theme.bind_style(self.ai_model_status, "color:#666; font-size:8.5pt; padding:0 4px;")
+        _theme.bind_style(self.ai_model_status, "color: @fg-muted; font-size: 8.5pt; padding: 0 4px;")
         ai_layout.addWidget(self.ai_model_status)
 
         self.ai_vio_agent_mode_cb = QCheckBox(

@@ -608,16 +608,12 @@ class NavigationMixin:
         elif is_zip_shell_path(path):
             self._perform_navigation(path, add_to_history)
         elif os.path.exists(path):
-            # 如果skip_async_check=True或禁用异步，直接导航
-            # OneDrive/网络路径的os.scandir()可能永久阻塞，直接跳过异步检查
+            # 本地目录直接开始 Shell 导航（IExplorerBrowser 自身异步加载内容），
+            # 不再先起线程扫目录阻塞导航启动；慢盘/超 250ms 加载仍自动触发悬浮进度条并在完成后隐藏。
             is_slow = self._is_slow_path(path)
-            if is_slow:
-                debug_print(f"[navigate_to] OneDrive/network path detected, skipping async check: {path}")
-            if skip_async_check or not ASYNC_LOAD_ENABLED or not os.path.isdir(path) or is_slow:
-                self._perform_navigation(path, add_to_history)
-            else:
-                # 异步检查文件夹大小
-                self._check_folder_size_async(path, add_to_history)
+            if not skip_async_check and ASYNC_LOAD_ENABLED and os.path.isdir(path) and not is_slow:
+                self._show_loading_indicator()
+            self._perform_navigation(path, add_to_history)
         elif path.startswith('\\\\') or path.startswith('//'):
             # UNC 网络路径可能因网络延迟导致 os.path.exists 返回 False，直接尝试导航
             debug_print(f"[navigate_to] UNC path, attempting navigation despite exists=False: {path}")

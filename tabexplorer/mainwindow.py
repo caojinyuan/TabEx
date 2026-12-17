@@ -1602,6 +1602,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
                                             else tr('同步导航：关'))
             self.split_scope_label.setText(tr('当前操作：{}').format(side))
             self.split_scope_label.setToolTip(path)
+        action = getattr(self, 'create_new_file_action', None)
+        if action is not None:
+            action.setEnabled(local)
+            action.setProperty('unavailable_reason', '' if local else tr('请先打开一个文件夹'))
+            action.setText(_hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'))
         for attr, label, command in (('command_palette_action', '查找功能', 'command_palette'),
                                      ('quick_open_action', '快速打开...', 'quick_open'),
                                      ('color_theme_action', '颜色主题...', 'color_theme'),
@@ -3462,10 +3467,14 @@ class MainWindow(QMainWindow, TitlebarMixin):
             return False
         handlers = {
             'new_tab': lambda: self.add_new_tab(),
+            'duplicate_tab': self.duplicate_current_tab,
             'close_tab': self.close_current_tab,
             'reopen_tab': self.reopen_closed_tab,
             'next_tab': lambda: self._cycle_main_tab(1),
             'prev_tab': lambda: self._cycle_main_tab(-1),
+            'focus_address_bar': self.focus_active_address_bar,
+            'switch_pane': self.switch_active_pane,
+            'create_new_file': self.create_new_file_in_current_dir,
             'switch_tab_number': lambda: self._select_tab_by_number(vk - 0x30),
             'search': self.show_search_dialog,
             'command_palette': lambda: self.show_command_palette(),
@@ -3913,6 +3922,9 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.color_theme_action = menu.addAction(
             _hotkey_hint(self.config, tr('颜色主题...'), 'color_theme'), lambda: self.show_color_theme_picker())
         menu.addSection(tr('文件操作'))
+        self.create_new_file_action = menu.addAction(
+            _hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'),
+            lambda: self.create_new_file_in_current_dir())
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
         menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
@@ -4552,6 +4564,68 @@ class MainWindow(QMainWindow, TitlebarMixin):
             tw.tabBar().moveTab(new_index, index + 1)
             new_index = index + 1
         return new_index
+
+    def duplicate_current_tab(self):
+        """复制当前活动面板所在的标签页。"""
+        tw = self.get_active_group_tabwidget()
+        _tw, cs, _is_right = self._resolve_group(tw)
+        pane = cs.widget(tw.currentIndex()) if (cs is not None and tw is not None and tw.currentIndex() >= 0) else self.get_active_pane()
+        if pane is None:
+            return -1
+        return self.duplicate_tab(pane, tw)
+
+    def focus_active_address_bar(self):
+        """聚焦当前活动面板的地址栏并进入编辑模式。"""
+        pane = self.get_active_pane()
+        bar = getattr(pane, 'path_bar', None)
+        if bar is not None and hasattr(bar, 'enter_edit_mode'):
+            bar.enter_edit_mode()
+            return True
+        return False
+
+    def switch_active_pane(self):
+        """在左右分屏模式下切换当前活动面板。"""
+        if not getattr(self, '_split_active', False):
+            return False
+        current = self.get_active_pane()
+        target_tw = self.tab_widget if current is self._get_split_pane() else self.split_tab_widget
+        self.set_active_pane_to_group(target_tw)
+        return True
+
+    def create_new_file_in_current_dir(self):
+        """在当前活动面板目录快速创建空白文件并在视图中选中。"""
+        pane = self.get_active_pane()
+        directory = str(getattr(pane, 'current_path', '') or '').strip()
+        if not directory or directory.startswith(('shell:', '::')) or not os.path.isdir(directory):
+            show_toast(self, tr("提示"), tr("请先打开一个本地文件夹"), level="warning")
+            return False
+        name, ok = QInputDialog.getText(self, tr("新建文件"), tr("请输入文件名（例如 notes.md 或 main.py）："))
+        if not ok:
+            return False
+        filename = str(name or '').strip()
+        invalid_chars = set('<>:"/\\|?*')
+        if not filename or filename in ('.', '..') or any(ch in invalid_chars or ord(ch) < 32 for ch in filename):
+            show_toast(self, tr("文件名无效"), tr("文件名包含非法字符或为空"), level="warning")
+            return False
+        target = os.path.join(directory, filename)
+        if os.path.exists(target):
+            show_toast(self, tr("文件已存在"), tr("已存在同名项目: {}").format(filename), level="warning")
+            return False
+        try:
+            with open(target, 'w', encoding='utf-8'):
+                pass
+        except OSError as error:
+            show_toast(self, tr("新建文件失败"), str(error), level="error")
+            return False
+        if hasattr(pane, 'refresh_view'):
+            try:
+                pane.refresh_view()
+            except Exception:
+                pass
+        if hasattr(pane, 'select_file_in_explorer'):
+            QTimer.singleShot(180, lambda p=pane, fn=filename: p.select_file_in_explorer(fn))
+        show_toast(self, tr("已创建文件"), filename, level="success")
+        return True
 
     def move_tab_to_other_group(self, tab, target_tabwidget=None):
         """左侧标签移到右侧分屏（未分屏时开启分屏），右侧标签移回左侧。"""
@@ -5396,7 +5470,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 border: none;
                 border-top-left-radius: {tab_radius}px;
                 border-top-right-radius: {tab_radius}px;
-                margin: {tab_margin_top}px 0px 0px 0px;
+                margin: {tab_margin_top}px 1px 0px 1px;
                 padding: 0px {tab_padding_h}px;
                 height: {tab_height}px;
                 text-align: left;
@@ -5406,17 +5480,24 @@ class MainWindow(QMainWindow, TitlebarMixin):
             }}
             QTabBar::tab:hover:!selected {{
                 background: @toolbar-hover-bg;
+                color: @fg;
+                border-radius: {tab_radius}px;
             }}
             QTabBar::tab:selected {{
                 background: @tab-active-bg;
                 color: @tab-active-fg;
+                font-weight: 600;
                 height: {tab_height - tab_active_indicator_width}px;
                 border: none;
                 border-top: {tab_active_indicator_width}px solid @tab-active-border-top;
-                border-radius: {tab_radius}px;
+                border-top-left-radius: {tab_radius}px;
+                border-top-right-radius: {tab_radius}px;
+                border-bottom-left-radius: 0px;
+                border-bottom-right-radius: 0px;
             }}
             QTabBar[activePane="false"]::tab:selected {{
                 color: @tab-unfocused-active-fg;
+                font-weight: normal;
                 border-top-color: @tab-unfocused-border-top;
             }}
         """
@@ -5522,12 +5603,15 @@ class MainWindow(QMainWindow, TitlebarMixin):
         split_controls_layout.addWidget(self.sync_browse_button)
         split_controls_layout.addWidget(self.compare_directories_button)
         split_controls_layout.addWidget(self.split_scope_label, 1)
-        _theme.bind_style(self.split_controls, 'QToolButton { padding: 4px; border: 1px solid @chrome-border;'
-                          ' border-radius: 4px; color: @fg; background: transparent; }'
+        self.split_controls.setObjectName('tabexSplitControls')
+        _theme.bind_style(self.split_controls,
+                          'QWidget#tabexSplitControls { background: @chrome-bg; border-bottom: 1px solid @chrome-border; }'
+                          'QToolButton { padding: 4px 10px; border: 1px solid @chrome-border;'
+                          ' border-radius: 6px; color: @fg; background: @editor-bg; }'
                           'QToolButton:hover { background: @toolbar-hover-bg; }'
                           'QToolButton:checked { background: @toolbar-checked-bg;'
-                          ' border-color: @toolbar-checked-border; }'
-                          'QLabel { color: @fg-muted; }')
+                          ' border-color: @toolbar-checked-border; font-weight: 600; }'
+                          'QLabel { color: @fg-muted; background: transparent; padding: 0 4px; }')
         self.split_controls.hide()
         main_layout.addWidget(self.split_controls)
 

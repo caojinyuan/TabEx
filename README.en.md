@@ -1,10 +1,16 @@
 # TabEx
 
+### MyBuddy / MCP
+
+The source supports an opt-in, read-only Streamable HTTP MCP server. Enable it under Settings → MCP, then configure MyBuddy with the displayed `/mcp` URL and bearer token. Access is limited to the active directory. For headless operation set `TABEX_MCP_TOKEN` to a secret of at least 24 ASCII characters and run `python .\TabEx.py --mcp-server --root "D:\your-project" --port 8765`; it listens on loopback only. The token must not be committed or shared.
+
+Available tools include `get_context`, `list_folder`, `search`, `get_properties`, `read_file`, and `search_content`. Content search covers UTF-8/GBK files up to 1 MiB, with limits of 32 MiB scanned, 10,000 entries and 100 matches. It reports skipped files, errors and truncation. Write, Git and GUI control tools are not yet available.
+
 English · [简体中文](README.md)
 
 A multi-tab file explorer for **Windows x64**, similar to Clover. It keeps the native Windows file view and adds tab management, split panes, search, and everyday utilities.
 
-**Current source version: v4.47.** Debug logs and diagnostics can now be controlled together in Settings > Advanced > Debug Settings (off by default); IExplorerBrowser warm-up sizing and tab switching are improved, and TortoiseGit status overlays are refreshed when a prewarmed view is first shown. See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
+**Current source version: v4.47.** Includes UI refinements, productivity features, and runtime performance improvements: a Fluent rounded address bar (with inline Up and Copy buttons plus a context menu), theme-aware rounded Toast cards, unified Settings/Search dialog styling and tab hierarchy; new `Ctrl+L` focus address bar, `Ctrl+Shift+D` duplicate tab, `F6` switch active split pane, quick “New File in Current Folder...”, and live search result filtering; plus non-blocking local navigation, LRU-cached QSS conversion, and reduced tab-switch polling overhead. Debug logs and diagnostics can be controlled in Settings > Advanced > Debug Settings (off by default). See the [changelog](docs/DESIGN.md#changes); the new EXE has not yet been packaged or released.
 
 [Download](https://github.com/caojinyuan/TabEx/releases/latest) · [Feature demos](#demos) · [Quick start](#quickstart) · [Usage](#usage) · [Shortcuts](#shortcuts) · [Design docs](docs/DESIGN.md)
 
@@ -126,7 +132,7 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Enhanced tab groups (`F4`)** - Add or remove a color group for the current tab. Removing a group affects only the current tab. Dragging a whole group preserves its color; inserting it into another group splits that group into two. Groups can be named, collapsed or expanded with an approximately 500 ms ease-in/ease-out animation, ungrouped, or closed. Group backgrounds are more visible in dark themes.
 - ✅ **Mouse gestures** - Hold the right mouse button and draw in the file area to navigate back/forward, create or close tabs, and more. Gestures have a live trail and direction hint and can be disabled in Settings.
 - ✅ **High-DPI support** - Detects display DPI and scales the UI dynamically for crisp high-resolution displays.
-- ✅ **Windows 11-style UI and color themes** - Rounded tabs, address box, native system font, single-row title bar, menus, and scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
+- ✅ **Windows 11-style UI and color themes** - Rounded tabs (seamless active top indicator and bold active label), Fluent rounded address bar, unified dialog cards and grouped forms, Toast cards with a left status accent bar, native system font, single-row title bar, menus, and slim rounded scrollbars. Themes include Explorer Light/Dark (neutral colors with orange accents), Light Modern, Dark Modern, Light+, Dark+, Monokai, Monokai Black, Solarized Light/Dark, One Dark Pro, GitHub Dark, high-contrast light/dark, and gray; the app can follow the system theme. Preview themes with the arrow keys under Tools → Color theme. On Windows 11 the system title bar follows the selected colors. The file list and navigation tree remain native Windows views, whose layout and some colors are controlled by the system.
 - ✅ **Quick Open** - Press `Ctrl+P` to fuzzy-search open tabs, bookmarks, frequent folders, and recently closed tabs, or enter a path directly. Type `>` to switch to feature search.
 - ✅ **Chinese and English UI** - Switch between Chinese and English on the General settings page.
 - ✅ **Network location disconnect notice** - If a network or mapped drive cannot be opened or times out, the tab shows the reason and “Retry” / “Reconnect” buttons. The notice disappears when the location is available again.
@@ -139,9 +145,10 @@ Press `F3` to move the current tab to the right pane. With “Sync navigation”
 - ✅ **Find in current folder** - Press `Ctrl+G` to search files and folders by name in the current directory. Choose among multiple matches in a table and select the target in place.
 - ✅ **Feature search** - Press `Ctrl+Shift+P` or choose Tools → Find feature. A VS Code-style input at the top of the window fuzzy-matches and highlights commands, puts recent commands first, and shows shortcuts and unavailable reasons. Use the arrow keys and Enter; click elsewhere or press `Esc` to close.
 - ✅ **Frequent folders** - Press `Ctrl+J` to list folders by visit count and recency, filter by keyword, and open one with Enter.
-- ✅ **Quick navigation** - Back/forward, breadcrumb navigation (click `›` between segments for sibling folders), path autocomplete in edit mode, and a compact address bar. Text is sized consistently in browse and edit modes.
-- ✅ **Everything search** - Millisecond full-disk filename search, typically 100–1000 times faster; supports regular expressions, size and modification-time filters, and saved search conditions.
+- ✅ **Quick navigation** - Back/forward, breadcrumb navigation (bold active segment, click `›` between segments for sibling folders, inline `↑` Up and Copy Path buttons, and a context menu for slash-variant copying, editing, or opening in a new tab), `Ctrl+L` to focus and edit with path autocomplete, and a compact address bar. Text is sized consistently in browse and edit modes.
+- ✅ **Everything search** - Millisecond full-disk filename search, typically 100–1000 times faster; supports regular expressions, size and modification-time filters, saved search conditions, and a live keyword filter box beside the result list.
 - ✅ **Streaming content search** - ripgrep streams results as it searches and avoids repeated directory scans for content-only searches. Supports matching-line previews and opening a result at its line in VS Code.
+- ✅ **Quick new file** - Create an empty file directly in the active local folder from Tools → New File in Current Folder... or Command Palette and select it in place, with invalid-name and duplicate checks.
 - ✅ **External tools with context** - Configure parameters for the current folder, selected files, both pane paths, and match locations. Includes WinMerge and VS Code presets; external tools must be installed separately.
 - ✅ **Project search scope** - Optionally honor Git/ripgrep ignore rules and exclude build and dependency directories. Custom exclusions can be saved with frequent searches.
 - ✅ **File basket** - Collect path references across folders and search results, deduplicate them, then copy files or paths together. Clearing the basket does not delete source files.
@@ -313,10 +320,13 @@ Basic previews are included in the core app. Install the optional PDF / Office p
 | Shortcut | Action |
 |---|---|
 | `Ctrl+T` | Create a tab |
+| `Ctrl+Shift+D` | Duplicate the current tab |
 | `Ctrl+W` | Close the current tab |
 | `Ctrl+Shift+T` | Restore a closed tab |
 | `Ctrl+1`…`Ctrl+8` / `Ctrl+9` | Switch to tab 1–8 on the active pane / last tab |
+| `Ctrl+L` | Focus and edit the address bar |
 | `F3` | Toggle side-by-side split view |
+| `F6` | Switch the active split pane |
 | `F4` | Group tabs / ungroup the current tab |
 | `Ctrl+G` | Find a folder or filename in the current directory and select it |
 | `Ctrl+J` | Open frequent folders |

@@ -621,17 +621,22 @@ class QuickFindResultsDialog(QDialog):
 # 自定义委托：在文件名列实现省略号在开头
 
 class ElideLeftDelegate(QStyledItemDelegate):
-    """自定义委托，文本过长时在开头显示省略号"""
+    """自定义委托，文本过长时在开头显示省略号，并保留选中与悬停背景。"""
     def paint(self, painter, option, index):
         if index.column() == 0:  # 只对第一列（文件名列）应用
+            from PyQt5.QtWidgets import QApplication, QStyle, QStyleOptionViewItem
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            style = opt.widget.style() if opt.widget else QApplication.style()
             painter.save()
-            # 获取完整文本
-            text = index.data(Qt.DisplayRole)
-            # 使用字体度量计算省略文本
+            text = str(index.data(Qt.DisplayRole) or '')
+            opt.text = ''
+            style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
             fm = painter.fontMetrics()
-            elided_text = fm.elidedText(text, Qt.ElideLeft, option.rect.width() - 10)
-            # 绘制文本
-            painter.drawText(option.rect.adjusted(5, 0, -5, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
+            elided_text = fm.elidedText(text, Qt.ElideLeft, max(10, opt.rect.width() - 12))
+            role = opt.palette.HighlightedText if (opt.state & QStyle.State_Selected) else opt.palette.Text
+            painter.setPen(opt.palette.color(role))
+            painter.drawText(opt.rect.adjusted(6, 0, -6, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
             painter.restore()
         else:
             super().paint(painter, option, index)
@@ -642,7 +647,9 @@ class SearchResultsTableModel(QAbstractTableModel):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._all_rows = []
         self._rows = []
+        self._filter_tokens = ()
 
     @property
     def HEADERS(self):
@@ -712,17 +719,36 @@ class SearchResultsTableModel(QAbstractTableModel):
                           for index, identity in zip(indexes, identities)])
         self.layoutChanged.emit()
 
+    def _matches_filter(self, row):
+        if not self._filter_tokens:
+            return True
+        haystack = f"{row.get('name', '')} {row.get('file_type', '')} {row.get('path', '')}".lower()
+        return all(token in haystack for token in self._filter_tokens)
+
+    def set_filter_text(self, text):
+        tokens = tuple(part for part in str(text or '').strip().lower().split() if part)
+        if tokens == self._filter_tokens:
+            return
+        self._filter_tokens = tokens
+        self.beginResetModel()
+        if not tokens:
+            self._rows = list(self._all_rows)
+        else:
+            self._rows = [row for row in self._all_rows if self._matches_filter(row)]
+        self.endResetModel()
+
+    def total_count(self):
+        return len(self._all_rows)
+
     def clear(self):
         self.beginResetModel()
+        self._all_rows = []
         self._rows = []
         self.endResetModel()
 
     def append_results(self, rows):
         if not rows:
             return 0
-        start_row = len(self._rows)
-        end_row = start_row + len(rows) - 1
-        self.beginInsertRows(QModelIndex(), start_row, end_row)
         normalized_rows = []
         for row in rows:
             if not isinstance(row, dict):
@@ -731,8 +757,17 @@ class SearchResultsTableModel(QAbstractTableModel):
             row_copy.setdefault('sort_date_ts', None)
             row_copy.setdefault('sort_size_bytes', None)
             normalized_rows.append(row_copy)
-        self._rows.extend(normalized_rows)
-        self.endInsertRows()
+        if not normalized_rows:
+            return 0
+        self._all_rows.extend(normalized_rows)
+        visible_rows = ([row for row in normalized_rows if self._matches_filter(row)]
+                        if self._filter_tokens else normalized_rows)
+        if visible_rows:
+            start_row = len(self._rows)
+            end_row = start_row + len(visible_rows) - 1
+            self.beginInsertRows(QModelIndex(), start_row, end_row)
+            self._rows.extend(visible_rows)
+            self.endInsertRows()
         return len(normalized_rows)
 
     def path_for_row(self, row):
@@ -842,7 +877,8 @@ class SearchDialog(QDialog):
         )
         # 关闭时立即销毁 C++ 对象（释放所有 Qt 子控件占用的内存）
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.resize(800, 500)  # 初始大小，但允许调整
+        self.resize(840, 540)  # 初始大小，但允许调整
+        _theme.bind_style(self, _theme.DIALOG_CSS)
         self.search_path = search_path
         self.main_window = parent
         self.search_thread = None
@@ -868,6 +904,8 @@ class SearchDialog(QDialog):
         self.batch_insert_size = 500  # 批量插入大小
         
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
         
         # 搜索选项区域
         search_options = QHBoxLayout()
@@ -913,7 +951,7 @@ class SearchDialog(QDialog):
         path_layout.addWidget(QLabel(tr("搜索路径:")))
         self.path_input = QLineEdit(search_path)
         self.path_input.setClearButtonEnabled(True)
-        _theme.bind_style(self.path_input, "QLineEdit { color: #0066cc; font-weight: bold; padding: 5px; }")
+        _theme.bind_style(self.path_input, "QLineEdit { color: @link-fg; font-weight: 600; padding: 4px 8px; }")
         self.path_input.setPlaceholderText(tr("输入要搜索的文件夹路径..."))
         path_layout.addWidget(self.path_input)
         layout.addLayout(path_layout)
@@ -1036,12 +1074,18 @@ class SearchDialog(QDialog):
             combo.currentIndexChanged.connect(self._update_filter_summary)
         self._update_filter_summary()
         
-        # 状态标签
+        # 状态标签与结果即时筛选框
         self.status_label = QLabel(tr("就绪"))
         self.status_label.setWordWrap(True)
         self.status_label.setMinimumWidth(0)
         status_row = QHBoxLayout()
         status_row.addWidget(self.status_label, 1)
+        self.result_filter_input = QLineEdit(self)
+        self.result_filter_input.setClearButtonEnabled(True)
+        self.result_filter_input.setPlaceholderText(tr("筛选当前结果..."))
+        self.result_filter_input.setMaximumWidth(220)
+        self.result_filter_input.textChanged.connect(self._on_result_filter_changed)
+        status_row.addWidget(self.result_filter_input)
         status_row.addWidget(self.ai_summary_btn)
         self.ai_summary_btn.setVisible(ENABLE_AI_MCP)
         layout.addLayout(status_row)
@@ -1073,13 +1117,28 @@ class SearchDialog(QDialog):
         self.result_list.verticalHeader().setDefaultSectionSize(max(28, self.fontMetrics().height() + 10))
         self.result_list.setShowGrid(False)
         self.result_list.setAlternatingRowColors(True)  # 启用交替行颜色
-        # 设置表头样式
+        # 设置现代风格表格与表头样式
         _theme.bind_style(self.result_list, """
+            QTableView {
+                background-color: @editor-bg;
+                alternate-background-color: @chrome-bg;
+                border: 1px solid @chrome-border;
+                border-radius: 6px;
+                outline: 0;
+                selection-background-color: @selection-bg;
+                selection-color: @selection-fg;
+            }
             QHeaderView::section {
-                background-color: #E0E0E0;
-                padding: 4px;
-                border: 1px solid #C0C0C0;
-                font-weight: bold;
+                background-color: @chrome-bg;
+                color: @fg;
+                padding: 6px 8px;
+                border: none;
+                border-bottom: 1px solid @chrome-border;
+                border-right: 1px solid @chrome-border;
+                font-weight: 600;
+            }
+            QHeaderView::section:last {
+                border-right: none;
             }
         """)
         layout.addWidget(self.result_list)
@@ -1111,6 +1170,13 @@ class SearchDialog(QDialog):
         self.ui_update_timer = QTimer(self)
         self.ui_update_timer.timeout.connect(self.update_ui_from_queue)
         self.ui_update_timer.start(80)  # 搜索时动态提速，空闲时降频
+
+    def _on_result_filter_changed(self, text):
+        self.result_model.set_filter_text(text)
+        total = self.result_model.total_count()
+        shown = self.result_model.rowCount()
+        if str(text or '').strip():
+            self.status_label.setText(tr("已筛选：{} / {} 个结果").format(shown, total))
 
     def _drain_result_queue(self):
         if not self.result_queue:

@@ -696,7 +696,7 @@ class IExplorerBrowserWidget(QWidget):
             return
         if not self._init_ok:
             self._pending_path = path
-            self._pending_nav_timer.start(200)
+            self._pending_nav_timer.start(25)
             return
         if not self._ensure_browser():
             self._pending_path = path
@@ -852,7 +852,7 @@ class IExplorerBrowserWidget(QWidget):
             self._has_view = False
             self._created_dark = _theme.is_dark()
             QTimer.singleShot(0, self.update_gray_tint)
-            for delay in (300, 1200):
+            for delay in (150, 800):
                 QTimer.singleShot(delay, self._sync_tree_colors)
             _ieb_keyboard_filter.register_ieb_hwnd(hwnd, widget=self)
             debug_print("[IExplorerBrowser] Initialized successfully")
@@ -905,7 +905,7 @@ class IExplorerBrowserWidget(QWidget):
         self._location_url = url
         self.NavigateComplete2.emit(None, url)
         self._git_overlay.schedule(norm)
-        for delay in (150, 800, 2500):
+        for delay in (150, 900):
             QTimer.singleShot(delay, self._sync_tree_colors)
 
     def _on_nav_failed(self, path):
@@ -1034,7 +1034,7 @@ class IExplorerBrowserWidget(QWidget):
         QTimer.singleShot(0, self._sync_browser_rect_if_stale)
         QTimer.singleShot(150, self._sync_browser_rect_if_stale)
         if self._pending_path and self._warmup_path is None:
-            self._pending_nav_timer.start(200)
+            self._pending_nav_timer.start(25)
         elif self._browser and self._location_url:
             self._git_overlay.schedule(self._url_to_path(self._location_url))
         if self._warmup_refresh_path is not None:

@@ -218,49 +218,52 @@ class ToastMessage(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.destroyed.connect(lambda: _active_toasts.remove(self) if self in _active_toasts else None)
 
-        bg_map = {
-            "info": "#1767b5",
-            "warning": "#946000",
-            "error": "#b42318",
-            "critical": "#b42318",
-            "success": "#18733b",
+        accent_map = {
+            "info": "#2563EB",
+            "warning": "#D97706",
+            "error": "#DC2626",
+            "critical": "#DC2626",
+            "success": "#16A34A",
         }
-        bg_color = bg_map.get(level, bg_map['info'])
+        self._accent_color = accent_map.get(level, accent_map['info'])
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 10, 12, 10)
+        layout.setSpacing(5)
 
-        # 标题行（标题 + 倒计时）
+        # 标题行（标题 + 倒计时 + 关闭按钮）
         title_layout = QHBoxLayout()
         title_layout.setContentsMargins(0, 0, 0, 0)
         title_layout.setSpacing(8)
-        
+
         title_label = QLabel(title)
         title_label.setTextFormat(Qt.PlainText)
         title_label.setWordWrap(True)
-        title_label.setStyleSheet("font-weight: bold; color: #ffffff; background: transparent;")
+        _theme.bind_style(title_label, "font-weight: 600; color: @widget-fg; background: transparent;")
         title_layout.addWidget(title_label)
-        
+
         title_layout.addStretch()
-        
+
         self.countdown_label = QLabel(f"{self.remaining_seconds}s")
-        self.countdown_label.setStyleSheet("color: #ffffff; background: transparent; font-size: 11px;")
+        _theme.bind_style(self.countdown_label,
+                          "color: @fg-muted; background: @cc-bg; border-radius: 4px;"
+                          " padding: 1px 5px; font-size: 10px;")
         title_layout.addWidget(self.countdown_label)
         from PyQt5.QtWidgets import QStyle
         self.close_button = QToolButton(self)
         self.close_button.setToolTip(tr('关闭'))
-        self.close_button.setFixedSize(24, 24)
-        _set_tool_icon(self.close_button, 'window-close', QStyle.SP_TitleBarCloseButton, 14, tone='dark')
+        self.close_button.setFixedSize(22, 22)
+        _set_tool_icon(self.close_button, 'window-close', QStyle.SP_TitleBarCloseButton, 13)
         self.close_button.clicked.connect(self.close)
         title_layout.addWidget(self.close_button)
-        
+
         layout.addLayout(title_layout)
-        
+
         msg_label = QLabel(message)
         msg_label.setTextFormat(Qt.PlainText)
         msg_label.setWordWrap(True)
-        msg_label.setStyleSheet("color: #ffffff; background: transparent;")
+        _theme.bind_style(msg_label, "color: @fg-muted; background: transparent;")
         msg_label.setMinimumWidth(0)
         msg_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
@@ -271,7 +274,7 @@ class ToastMessage(QWidget):
             self.action_button.setText(action_text)
             self.action_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             self.action_button.setToolTip(action_text)
-            _set_tool_icon(self.action_button, 'document-open', QStyle.SP_DirOpenIcon, 16, tone='dark')
+            _set_tool_icon(self.action_button, 'document-open', QStyle.SP_DirOpenIcon, 15)
 
             def activate():
                 self.close()
@@ -281,12 +284,13 @@ class ToastMessage(QWidget):
             layout.addWidget(self.action_button, 0, Qt.AlignRight)
 
         self.setObjectName('tabexToast')
-        self.setStyleSheet(
-            f"QWidget#tabexToast {{ background: {bg_color}; border: 1px solid rgba(0, 0, 0, 40); border-radius: 6px; }}"
-            "QToolButton { color: #202020; background: #ffffff; padding: 3px; border: 1px solid #d3deea; border-radius: 3px; }"
-            "QToolButton:hover { background: #edf3f9; }"
-            "QToolButton:pressed { background: #d9e4f0; }"
-            "QToolButton:focus { border-color: #202020; }"
+        _theme.bind_style(
+            self,
+            "QToolButton { color: @widget-fg; background: transparent; padding: 2px 6px;"
+            " border: 1px solid transparent; border-radius: 5px; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; border-color: @chrome-border; }"
+            "QToolButton:pressed { background: @toolbar-active-bg; }"
+            "QToolButton:focus { border-color: @focus-border; }"
         )
 
         # 倒计时定时器（每秒更新一次）
@@ -299,6 +303,23 @@ class ToastMessage(QWidget):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.close)
         self._timer.start(self.duration)
+
+    def paintEvent(self, event):
+        from PyQt5.QtCore import QRectF
+        from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        card = QPainterPath()
+        card.addRoundedRect(rect, 8.0, 8.0)
+        painter.fillPath(card, _theme.qcolor('widget-bg'))
+        painter.save()
+        painter.setClipPath(card)
+        painter.fillRect(QRectF(0.0, 0.0, 4.5, float(self.height())), QColor(self._accent_color))
+        painter.restore()
+        painter.setPen(QPen(_theme.qcolor('widget-border'), 1.0))
+        painter.drawPath(card)
+        painter.end()
 
     def _update_countdown(self):
         """更新倒计时显示"""

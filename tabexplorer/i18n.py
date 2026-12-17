@@ -1630,6 +1630,26 @@ _LANG_EN = {
     "路径不是文件夹:": "Path is not a folder:",
     "Everything 搜索失败": "Everything search failed",
     "Everything 搜索超时": "Everything search timed out",
+    "筛选当前结果...": "Filter current results...",
+    "已筛选：{} / {} 个结果": "Filtered: {} / {} results",
+    # ── Address bar, new file & quick navigation ──────────────────────────
+    "复制路径 (/)": "Copy Path (/)",
+    "复制路径 (\\)": "Copy Path (\\)",
+    "编辑地址": "Edit Address",
+    "在新标签页中打开": "Open in New Tab",
+    "聚焦地址栏": "Focus Address Bar",
+    "复制当前标签页": "Duplicate Current Tab",
+    "切换活动分屏面板": "Switch Active Split Pane",
+    "在当前目录新建文件...": "New File in Current Folder...",
+    "请先打开一个本地文件夹": "Open a local folder first",
+    "新建文件": "New File",
+    "请输入文件名（例如 notes.md 或 main.py）：": "Enter file name (e.g. notes.md or main.py):",
+    "文件名无效": "Invalid File Name",
+    "文件名包含非法字符或为空": "File name is empty or contains invalid characters",
+    "文件已存在": "File Already Exists",
+    "已存在同名项目: {}": "An item with this name already exists: {}",
+    "新建文件失败": "Failed to Create File",
+    "已创建文件": "File Created",
 }
 
 
