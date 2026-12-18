@@ -4,8 +4,11 @@
 
 The TabEx application icon (a folder stack with forward-navigation chevrons) is
 drawn in one place, `tabexplorer/app_icon.py`, and used both at runtime and for
-[TabEx.ico](TabEx.ico). [generate_icon.py](generate_icon.py) regenerates the ICO
-from the repository root (uses PyQt5, no Pillow needed):
+[TabEx.ico](TabEx.ico) (11 sizes, 16-256 px, covering every size Windows asks for
+at 100%-250% scaling) and [TabEx.png](TabEx.png) (512 px). Small sizes use a
+simplified, bolder drawing so the artwork fills the cell at every size.
+[generate_icon.py](generate_icon.py) regenerates both from the repository root
+(uses PyQt5, no Pillow needed):
 
 ```powershell
 python icons/generate_icon.py

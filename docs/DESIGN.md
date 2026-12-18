@@ -67,7 +67,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 ## 🆕 最近更新
 
 ### v4.49 (2026-12-18)
-- **新应用图标**：蓝色渐变圆角底板加双层文件夹与「››」前进符号，由 `tabexplorer/app_icon.py` 统一绘制（4 倍超采样），窗口图标与 `icons/TabEx.ico` 同源，16–24 px 自动简化为单个粗体「›」；`icons/generate_icon.py` 不再依赖 Pillow，并新增测试检查 ICO 与绘制代码是否同步。
+- **新应用图标**：蓝色渐变圆角底板加双层文件夹与「››」前进符号，由 `tabexplorer/app_icon.py` 统一绘制（4 倍超采样），窗口图标与 `icons/TabEx.ico` 同源；按显示尺寸分三档绘制（大图完整细节，中图加粗，≤24 px 单文件夹加单粗箭头），底板与图形撑满格子，任务栏、标题栏、资源管理器各尺寸下都不再显得偏小；ICO 覆盖 Windows 100%–250% 缩放请求的 11 个尺寸并附 512 px PNG；`icons/generate_icon.py` 不再依赖 Pillow，并新增测试检查 ICO 与绘制代码是否同步、各尺寸是否撑满。
 - **主窗口精简**：实验性功能的面板与服务逻辑从 `mainwindow.py` 拆出为独立的 `ai_mixin.py`，按需导入；功能关闭时不创建界面、不导入相关模块、不监听端口，命令行入口也不可用。修复分屏代码在只有一个分割区时对 `QSplitter.setCollapsible` 的越界调用。
 - **验证**：全量 723 项单元测试通过。
 
@@ -778,8 +778,9 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 - `0_install_requirements.bat` - 安装项目本地 Python 及运行依赖（无需系统 Python）
 - `1_run_TabEx.bat` - 源码运行脚本
 - `2_build_exe.bat` - PyInstaller 打包脚本（仅使用项目本地 Python）
-- [tabexplorer/app_icon.py](../tabexplorer/app_icon.py) - 应用图标的唯一矢量绘制来源（Qt 绘制，4 倍超采样），运行时窗口图标与 `.ico` 同源；16–24 px 自动简化为单个粗体「›」
-- [icons/generate_icon.py](../icons/generate_icon.py) - 调用 `app_icon.write_ico` 重新生成 `icons/TabEx.ico`（不依赖 Pillow）；在项目根目录运行 `python icons/generate_icon.py`
-- [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标（PNG 压缩，含 256/128/64/48/32/24/20/16 px），打包时直接使用
+- [tabexplorer/app_icon.py](../tabexplorer/app_icon.py) - 应用图标的唯一矢量绘制来源（Qt 绘制，4 倍超采样），窗口图标、任务栏、`.ico` 与 `.png` 同源；按尺寸分三档光学规格：≥48 px 完整细节，28–40 px 去高光加粗，≤24 px 单文件夹加单粗箭头且底板铺满，保证每个尺寸下图形都撑满格子；进程内只绘制一次并共用
+- [icons/generate_icon.py](../icons/generate_icon.py) - 重新生成 `icons/TabEx.ico` 与 `icons/TabEx.png`（不依赖 Pillow）；在项目根目录运行 `python icons/generate_icon.py`
+- [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标（PNG 压缩，含 256/128/96/64/48/40/32/28/24/20/16 px，覆盖 Windows 100%–250% 缩放所请求的全部尺寸），打包时直接使用
+- [icons/TabEx.png](../icons/TabEx.png) - 512 px 单张图标，用于文档、发布页和社交头像
 
 > `TabEx_config/` 中的四个 JSON 配置文件及损坏时保留的 `*.broken-*` 备份均为运行时自动生成的本地数据文件，已在 `.gitignore` 中忽略，不随仓库分发。
