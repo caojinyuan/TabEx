@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PyQt5.QtGui import QColor, QImage, QMouseEvent, QPainter, QPixmap
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QPushButton
 
 from tabexplorer import screenshot
@@ -107,12 +108,100 @@ class ScreenshotTests(unittest.TestCase):
         overlay = self.make_overlay(windows=windows)
         with patch.object(screenshot, '_child_rects', return_value=children):
             _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
-            self.assertEqual(overlay._chain, [QRect(40, 40, 200, 150), QRect(60, 60, 80, 40)])
-            self.assertEqual(overlay._chain_index, 1)
-            overlay._chain_index = 0
+            self.assertEqual(overlay._chain, [QRect(0, 0, 400, 300), QRect(40, 40, 200, 150), QRect(60, 60, 80, 40)])
+            self.assertEqual(overlay._chain_kinds, ['screen', 'window', 'control'])
+            self.assertEqual(overlay._chain_index, 2)
+            overlay._chain_index = 1
             _send(overlay, QEvent.MouseButtonPress, QPoint(70, 70))
             _send(overlay, QEvent.MouseButtonRelease, QPoint(70, 70), Qt.LeftButton, Qt.NoButton)
         self.assertEqual(overlay._sel, QRect(40, 40, 200, 150))
+
+    def test_hover_auto_highlights_the_innermost_control_and_wheel_expands_outward(self):
+        windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
+        children = [QRect(100 + 60, 50 + 60, 80, 40)]
+        overlay = self.make_overlay(windows=windows)
+        with patch.object(screenshot, '_child_rects', return_value=children):
+            _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
+            self.assertEqual(overlay._display_rect(), QRect(60, 60, 80, 40))
+            overlay._step_level(-1)
+            self.assertEqual(overlay._display_rect(), QRect(40, 40, 200, 150))
+            overlay._step_level(-1)
+            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
+            overlay._step_level(-1)
+            self.assertEqual(overlay._chain_index, 0)
+            _send(overlay, QEvent.MouseButtonPress, QPoint(70, 70))
+            _send(overlay, QEvent.MouseButtonRelease, QPoint(70, 70), Qt.LeftButton, Qt.NoButton)
+        self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
+        self.assertIsNotNone(overlay._toolbar)
+
+    def test_fast_sweep_highlights_the_whole_screen_and_settles_back_to_the_control(self):
+        windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
+        children = [QRect(100 + 60, 50 + 60, 80, 40)]
+        overlay = self.make_overlay(windows=windows)
+        clock = [100.0]
+        with patch.object(screenshot, '_child_rects', return_value=children), \
+                patch.object(screenshot.time, 'monotonic', side_effect=lambda: clock[0]):
+            _send(overlay, QEvent.MouseMove, QPoint(10, 10), Qt.NoButton, Qt.NoButton)
+            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
+            clock[0] += 0.5
+            _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
+            self.assertFalse(overlay._fast_sweep)
+            self.assertEqual(overlay._display_rect(), QRect(60, 60, 80, 40))
+            clock[0] += 0.02
+            _send(overlay, QEvent.MouseMove, QPoint(70 + 150, 70 + 100), Qt.NoButton, Qt.NoButton)
+            self.assertTrue(overlay._fast_sweep)
+            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
+            _send(overlay, QEvent.MouseButtonPress, QPoint(220, 170))
+            _send(overlay, QEvent.MouseButtonRelease, QPoint(220, 170), Qt.LeftButton, Qt.NoButton)
+            self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
+            overlay._reset_or_close()
+            overlay._end_fast_sweep()
+            self.assertFalse(overlay._fast_sweep)
+            self.assertEqual(overlay._display_rect(), QRect(60, 60, 80, 40))
+
+    def test_slow_movement_never_triggers_the_full_screen_highlight(self):
+        windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
+        overlay = self.make_overlay(windows=windows)
+        clock = [100.0]
+        with patch.object(screenshot, '_child_rects', return_value=[]), \
+                patch.object(screenshot.time, 'monotonic', side_effect=lambda: clock[0]):
+            for x in range(60, 200, 10):
+                _send(overlay, QEvent.MouseMove, QPoint(x, 70), Qt.NoButton, Qt.NoButton)
+                clock[0] += 0.05
+            self.assertFalse(overlay._fast_sweep)
+            self.assertEqual(overlay._display_rect(), QRect(40, 40, 200, 150))
+
+    def test_maximized_window_does_not_duplicate_the_screen_level(self):
+        overlay = self.make_overlay(windows=[(1, QRect(100, 50, 400, 300))])
+        with patch.object(screenshot, '_child_rects', return_value=[]):
+            _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
+        self.assertEqual(overlay._chain, [QRect(0, 0, 400, 300)])
+        self.assertEqual(overlay._chain_index, 0)
+
+    def test_ctrl_a_selects_the_whole_screen_and_arrows_nudge_the_selection(self):
+        overlay = self.make_overlay()
+        overlay.show()
+        QTest.keyClick(overlay, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
+        self.assertIsNotNone(overlay._toolbar)
+        overlay._reset_or_close()
+        _drag(overlay, QPoint(20, 30), QPoint(120, 130))
+        QTest.keyClick(overlay, Qt.Key_Right)
+        QTest.keyClick(overlay, Qt.Key_Down, Qt.ShiftModifier)
+        self.assertEqual(overlay._sel, QRect(21, 40, 100, 100))
+        overlay.close()
+
+    def test_arrow_keys_change_hover_level_before_selecting(self):
+        windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
+        overlay = self.make_overlay(windows=windows)
+        overlay.show()
+        with patch.object(screenshot, '_child_rects', return_value=[]):
+            _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
+            QTest.keyClick(overlay, Qt.Key_Up)
+            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
+            QTest.keyClick(overlay, Qt.Key_Down)
+            self.assertEqual(overlay._display_rect(), QRect(40, 40, 200, 150))
+        overlay.close()
 
     def test_render_result_uses_physical_pixels_and_burns_annotations(self):
         """125% 缩放下输出为物理像素尺寸，矩形标注边框被烧录进图片。"""

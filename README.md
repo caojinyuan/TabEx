@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.49-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.50-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.49 更新亮点**：全新应用图标（文件夹叠层加前进符号，按 16–256 px 共 11 个尺寸分档绘制并撑满格子，任务栏、标题栏、资源管理器及高 DPI 缩放下都清晰统一）、主窗口精简（实验性功能拆出独立模块并按需加载）、启动更轻；同时包含 v4.48 的 Chrome 式两层材质布局（单屏「标签栏 ↔ 胶囊地址栏 → 极简书签栏 → 文件列表」，分屏「全局书签栏 + 左右对称独立工作台」）、16 套内置主题（新增 **Alabaster** / **Obsidian Slate**）、全量弹窗 Fluent 统一重构、标题栏常驻拖动手柄与空白区拖拽、点击顶部内存/CPU 查看 Top 8 进程、面包屑中键新标签打开、一键交换左右分屏，以及 3 小时原生长期浸泡验证。详见 [更新记录](docs/DESIGN.md#changes)。
+> **v4.50 更新亮点**：截图改为 PixPin 式自动框选（悬停自动高亮最内层控件，滚轮 / ↑↓ 逐级扩到窗口、整屏，鼠标快速划过直接选整屏，`Ctrl+A` 全屏，方向键微调选区）；空格预览大幅增强文本兼容（UTF-8 / GBK / Big5 / Shift-JIS / UTF-16/32 自动识别，不再因编码或零星乱码无法打开），新增 CSV / TSV 表格、大日志末尾、`.gz` 文本、ODT / ODS / ODP、RTF、SQLite 结构与更多压缩包和代码类型预览。
+>
+> **v4.49**：全新应用图标（文件夹叠层加前进符号，按 16–256 px 共 11 个尺寸分档绘制并撑满格子，任务栏、标题栏、资源管理器及高 DPI 缩放下都清晰统一）、主窗口精简（实验性功能拆出独立模块并按需加载）、启动更轻；同时包含 v4.48 的 Chrome 式两层材质布局（单屏「标签栏 ↔ 胶囊地址栏 → 极简书签栏 → 文件列表」，分屏「全局书签栏 + 左右对称独立工作台」）、16 套内置主题（新增 **Alabaster** / **Obsidian Slate**）、全量弹窗 Fluent 统一重构、标题栏常驻拖动手柄与空白区拖拽、点击顶部内存/CPU 查看 Top 8 进程、面包屑中键新标签打开、一键交换左右分屏，以及 3 小时原生长期浸泡验证。详见 [更新记录](docs/DESIGN.md#changes)。
 
 ---
 

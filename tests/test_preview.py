@@ -51,8 +51,111 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(text, 'a' * 8)
         self.assertTrue(notice)
         path.write_bytes(b'MZ\x00binary')
-        with self.assertRaises(preview.PreviewError):
-            preview.load_preview(str(path))
+        self.assertEqual(preview.load_preview(str(path))[0], 'hex')
+
+    def test_txt_legacy_encodings_and_odd_content_are_previewable(self):
+        path = self.root / 'legacy.txt'
+        samples = (
+            ('latin-1 accents', 'caf\u00e9 \u00a9 2024'.encode('cp1252')),
+            ('invalid gb18030 byte', 'ok '.encode() + b'\xa9' + b' more'),
+            ('utf-16 without BOM', 'hello \u4e2d\u6587 world'.encode('utf-16-le')),
+            ('utf-16 BE without BOM', 'hello world'.encode('utf-16-be')),
+            ('utf-32 BOM', 'hello'.encode('utf-32')),
+            ('big5', '\u7e41\u9ad4\u4e2d\u6587\u6587\u4ef6'.encode('big5')),
+            ('shift-jis', '\u65e5\u672c\u8a9e\u306e\u30c6\u30ad\u30b9\u30c8'.encode('shift_jis')),
+            ('stray NUL', b'line one\n' * 200 + b'x\x00y\n'),
+            ('ANSI escapes', b'\x1b[31mred\x1b[0m\nplain'),
+            ('mixed UTF-8 and GBK', 'utf8 \u4e2d\u6587\n'.encode() + 'gbk \u4e2d\u6587'.encode('gb18030')),
+        )
+        for label, data in samples:
+            with self.subTest(label):
+                path.write_bytes(data)
+                kind, text, _notice = preview.load_preview(str(path))
+                self.assertEqual(kind, 'text')
+                self.assertTrue(text.strip())
+        path.write_bytes('hello \u4e2d\u6587'.encode('utf-16-le'))
+        self.assertEqual(preview.load_preview(str(path))[1], 'hello \u4e2d\u6587')
+        path.write_bytes(b'')
+        self.assertEqual(preview.load_preview(str(path))[:2], ('text', ''))
+        path.write_bytes(bytes(range(256)) * 8)
+        self.assertEqual(preview.load_preview(str(path))[0], 'hex')
+
+    def test_large_log_shows_its_end_and_gz_text_is_readable(self):
+        import gzip
+        path = self.root / 'big.log'
+        path.write_text('\n'.join(f'line {i}' for i in range(100)), encoding='utf-8')
+        with patch.object(preview, 'TEXT_LIMIT', 200):
+            kind, text, notice = preview.load_preview(str(path))
+        self.assertEqual(kind, 'text')
+        self.assertTrue(text.endswith('line 99'))
+        self.assertNotIn('line 0\n', text)
+        self.assertIn(preview.tr("\u4ec5\u663e\u793a\u6587\u4ef6\u672b\u5c3e\u90e8\u5206\u3002"), notice)
+        archive = self.root / 'notes.txt.gz'
+        with gzip.open(archive, 'wb') as stream:
+            stream.write('compressed hello'.encode())
+        self.assertEqual(preview.load_preview(str(archive))[:2], ('text', 'compressed hello'))
+
+    def test_csv_and_tsv_open_as_table_and_search(self):
+        path = self.root / 'data.csv'
+        path.write_text('name,city\n"Smith, J",Paris\nLi,"Bei\nJing"\n', encoding='utf-8')
+        kind, sheets, _notice = preview.load_preview(str(path))
+        self.assertEqual(kind, 'sheet')
+        _name, rows, columns, cells = sheets[0]
+        self.assertEqual((rows, columns), (3, 2))
+        self.assertIn((1, 0, 'Smith, J'), cells)
+        tsv = self.root / 'data.tsv'
+        tsv.write_text('a\tb\n1\t2\n', encoding='utf-8')
+        self.assertIn((1, 1, '2'), preview.load_preview(str(tsv))[1][0][3])
+        semi = self.root / 'semi.csv'
+        semi.write_text('a;b\n1;2\n', encoding='utf-8')
+        self.assertIn((1, 1, '2'), preview.load_preview(str(semi))[1][0][3])
+        dialog = preview.PreviewDialog(str(path))
+        self.addCleanup(dialog.close)
+        dialog.show()
+        self.wait_for(lambda: dialog._kind == 'sheet')
+        self.assertTrue(dialog.table.isVisible())
+        self.assertFalse(dialog.sheets.isVisible())
+        dialog.search.setText('Paris')
+        dialog.find_next()
+        self.assertEqual((dialog.table.currentRow(), dialog.table.currentColumn()), (1, 1))
+
+    def test_extra_text_formats_odf_rtf_sqlite_and_svg(self):
+        odt = self.root / 'doc.odt'
+        with zipfile.ZipFile(odt, 'w') as stream:
+            stream.writestr(
+                'content.xml',
+                '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text>'
+                '<text:h>Title</text:h><text:p>Hello <text:s/>world</text:p></office:text></office:body>'
+                '</office:document-content>')
+        kind, text, _notice = preview.load_preview(str(odt))
+        self.assertEqual(kind, 'text')
+        self.assertIn('Title', text)
+        self.assertIn('Hello  world', text)
+        rtf = self.root / 'doc.rtf'
+        rtf.write_bytes(rb"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0 Arial;}}\f0 Hello \b bold\b0  caf\'e9 \u20013?\par Next}")
+        text = preview.load_preview(str(rtf))[1]
+        self.assertIn('Hello bold caf\u00e9', text)
+        self.assertIn('\u4e2d', text)
+        self.assertNotIn('Arial', text)
+        self.assertIn('Next', text)
+        import sqlite3
+        database = self.root / 'data.db'
+        connection = sqlite3.connect(database)
+        connection.execute('CREATE TABLE people (id INTEGER, name TEXT)')
+        connection.execute("INSERT INTO people VALUES (1, 'A')")
+        connection.commit()
+        connection.close()
+        kind, text, _notice = preview.load_preview(str(database))
+        self.assertEqual(kind, 'text')
+        self.assertIn('[TABLE] people', text)
+        self.assertIn('CREATE TABLE people', text)
+        fake = self.root / 'fake.db'
+        fake.write_bytes(b'\x00\x01\x02not sqlite')
+        self.assertEqual(preview.load_preview(str(fake))[0], 'info')
+        svg = self.root / 'broken.svg'
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>', encoding='utf-8')
+        self.assertIn(preview.load_preview(str(svg))[0], ('image', 'text', 'code'))
 
     def test_image_and_archive_listing(self):
         image = QImage(3, 2, QImage.Format_RGB32)

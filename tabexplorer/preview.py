@@ -3,6 +3,9 @@
 import ctypes
 import ctypes.wintypes
 import codecs
+import csv
+import gzip
+import io
 import math
 import os
 import re
@@ -55,7 +58,22 @@ INFO_EXTENSIONS = {'.elf', '.axf', '.msi', '.msix', '.iso', '.dmp', '.lnk', '.co
 CODE_EXTENSIONS = {
     '.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hxx', '.py', '.js', '.ts', '.java',
     '.cs', '.go', '.rs', '.xml', '.json', '.yaml', '.yml', '.html', '.css', '.sh', '.ps1',
+    '.svg', '.bat', '.cmd', '.sql', '.php', '.rb', '.lua', '.kt', '.swift', '.vue', '.jsx', '.tsx',
+    '.scss', '.less', '.toml', '.ini', '.cfg', '.cmake', '.mk', '.s', '.asm', '.proto', '.gradle',
+    '.ipynb', '.jsonl', '.arxml', '.xsd', '.xaml',
 }
+TEXT_EXTENSIONS = {
+    '.txt', '.log', '.csv', '.tsv', '.conf', '.properties', '.env', '.rst', '.tex', '.srt', '.vtt', '.nfo',
+    '.diff', '.patch', '.reg', '.inf', '.map', '.ld', '.lds', '.dbc', '.a2l', '.ldf', '.pem', '.crt', '.cer',
+}
+CSV_EXTENSIONS = {'.csv', '.tsv'}
+CSV_ROW_LIMIT = 1000
+ZIP_EXTENSIONS = {'.zip', '.jar', '.apk', '.whl', '.epub', '.war', '.ear', '.aar', '.vsix', '.nupkg', '.xpi', '.crx'}
+ODF_EXTENSIONS = {'.odt', '.ods', '.odp'}
+SQLITE_EXTENSIONS = {'.db', '.sqlite', '.sqlite3', '.db3'}
+TAIL_EXTENSIONS = {'.log'}
+NO_HIGHLIGHT_EXTENSIONS = ({'.docx', '.pptx', '.rtf', '.tar', '.tgz', '.gz', '.bz2', '.xz'}
+                           | ZIP_EXTENSIONS | ODF_EXTENSIONS | SQLITE_EXTENSIONS)
 
 
 class PreviewError(Exception):
@@ -295,20 +313,268 @@ def _pdf_text(path):
     return 'text', '\n\n'.join(pages)[:TEXT_LIMIT], tr("仅显示前 30 页提取的文本，不保留原始排版。")
 
 
-def _decode_text(data, truncated=False):
-    if data.startswith((b'\xff\xfe', b'\xfe\xff')):
-        return codecs.getincrementaldecoder('utf-16')().decode(data, final=not truncated)
-    if b'\x00' in data:
-        raise PreviewError(tr("此文件格式不支持预览。"))
-    for encoding in ('utf-8-sig', 'gb18030'):
+_WIDE_BOMS = ((codecs.BOM_UTF32_LE, 'utf-32'), (codecs.BOM_UTF32_BE, 'utf-32'),
+              (codecs.BOM_UTF16_LE, 'utf-16'), (codecs.BOM_UTF16_BE, 'utf-16'))
+_FALLBACK_ENCODINGS = ('utf-8-sig', 'gb18030', 'big5', 'shift_jis', 'euc_kr')
+_ENCODING_LABELS = {
+    'utf-8-sig': 'UTF-8', 'utf-16': 'UTF-16', 'utf-16-le': 'UTF-16 LE', 'utf-16-be': 'UTF-16 BE',
+    'utf-32': 'UTF-32', 'gb18030': 'GB18030', 'big5': 'Big5', 'shift_jis': 'Shift-JIS',
+    'euc_kr': 'EUC-KR', 'cp1252': 'Windows-1252',
+}
+
+
+def _guess_wide_encoding(sample):
+    pairs = len(sample) // 2
+    if pairs < 4:
+        return None
+    even_zero, odd_zero = sample[0::2].count(0), sample[1::2].count(0)
+    if odd_zero > pairs * 0.3 and even_zero < pairs * 0.05:
+        return 'utf-16-le'
+    if even_zero > pairs * 0.3 and odd_zero < pairs * 0.05:
+        return 'utf-16-be'
+    return None
+
+
+def _decode_text_with_encoding(data, truncated=False):
+    """Decode text without failing on legacy encodings; binary data raises PreviewError."""
+    preferred = next((name for bom, name in _WIDE_BOMS if data.startswith(bom)), None)
+    if preferred is None:
+        sample = data[:8192]
+        preferred = _guess_wide_encoding(sample)
+        if preferred is None and sample.count(0) > len(sample) * 0.01:
+            raise PreviewError(tr("此文件格式不支持预览。"))
+    text = encoding = None
+    for candidate in ((preferred,) if preferred else ()) + _FALLBACK_ENCODINGS:
         try:
-            text = codecs.getincrementaldecoder(encoding)().decode(data, final=not truncated)
-            if sum(ord(c) < 32 and c not in '\r\n\t\f' for c in text[:4096]) > 20:
-                raise PreviewError(tr("此文件格式不支持预览。"))
-            return text
+            text = codecs.getincrementaldecoder(candidate)().decode(data, final=not truncated)
         except UnicodeDecodeError:
             continue
-    raise PreviewError(tr("无法识别文本编码。"))
+        encoding = candidate
+        break
+    if text is None:
+        encoding = 'cp1252'
+        text = codecs.getincrementaldecoder(encoding)('replace').decode(data, final=True)
+    text = text.replace('\x00', '\u2400')
+    sample = text[:4096]
+    if sum(c < ' ' and c not in '\t\n\r\f\x1b' for c in sample) > len(sample) * 0.1:
+        raise PreviewError(tr("此文件格式不支持预览。"))
+    return text, _ENCODING_LABELS.get(encoding, encoding)
+
+
+def _decode_text(data, truncated=False):
+    return _decode_text_with_encoding(data, truncated)[0]
+
+
+def _read_text_bytes(path, ext):
+    """Return (data, truncated, from_end); logs larger than the limit show their end."""
+    if ext == '.gz':
+        with gzip.open(path, 'rb') as stream:
+            data = stream.read(TEXT_LIMIT + 1)
+        return data[:TEXT_LIMIT], len(data) > TEXT_LIMIT, False
+    with open(path, 'rb') as stream:
+        data = stream.read(TEXT_LIMIT + 1)
+        if len(data) > TEXT_LIMIT and ext in TAIL_EXTENSIONS and not data.startswith(tuple(bom for bom, _ in _WIDE_BOMS)):
+            size = os.fstat(stream.fileno()).st_size
+            stream.seek(max(0, size - TEXT_LIMIT))
+            tail = stream.read(TEXT_LIMIT)
+            cut = tail.find(b'\n')
+            if 0 <= cut < len(tail) - 1:
+                tail = tail[cut + 1:]
+            return tail, True, True
+    return data[:TEXT_LIMIT], len(data) > TEXT_LIMIT, False
+
+
+def _csv_table(text, ext):
+    first = next((line for line in text[:8192].splitlines() if line.strip()), '')
+    delimiter = '\t' if ext == '.tsv' else (max(',;\t|', key=first.count) if first else ',')
+    cells, rows, columns, clipped = [], 0, 0, False
+    try:
+        for row_index, row in enumerate(csv.reader(io.StringIO(text, newline=''), delimiter=delimiter)):
+            if row_index >= CSV_ROW_LIMIT:
+                clipped = True
+                break
+            rows = row_index + 1
+            clipped = clipped or len(row) > COLUMN_LIMIT
+            columns = max(columns, min(len(row), COLUMN_LIMIT))
+            for column, value in enumerate(row[:COLUMN_LIMIT]):
+                if value:
+                    cells.append((row_index, column, value[:10000]))
+    except csv.Error:
+        return None
+    if not rows:
+        return None
+    return ('csv', rows, max(columns, 1), cells), clipped
+
+
+def _column_letter(index):
+    name = ''
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+
+def _odf_text(path):
+    if os.path.getsize(path) > DOCUMENT_LIMIT:
+        raise PreviewError(tr("文档内容过大，无法预览。"))
+    with zipfile.ZipFile(path) as archive:
+        root = _read_xml(archive, 'content.xml')
+    text_ns = '{urn:oasis:names:tc:opendocument:xmlns:text:1.0}'
+
+    def paragraph(node):
+        parts = [node.text or '']
+        for child in node:
+            tag = child.tag.rsplit('}', 1)[-1]
+            if tag == 's':
+                parts.append(' ' * int(child.get(text_ns + 'c', '1') or 1))
+            elif tag == 'tab':
+                parts.append('\t')
+            elif tag == 'line-break':
+                parts.append('\n')
+            else:
+                parts.append(paragraph(child))
+            parts.append(child.tail or '')
+        return ''.join(parts)
+
+    lines, size = [], 0
+
+    def collect(node, out):
+        tag = node.tag.rsplit('}', 1)[-1]
+        if tag in ('p', 'h'):
+            out.append(paragraph(node))
+        elif tag == 'table-row':
+            cells = []
+            for cell in node:
+                inner = []
+                for child in cell:
+                    collect(child, inner)
+                cells.append(' '.join(inner))
+            row = '\t'.join(cells).rstrip('\t')
+            if row:
+                out.append(row)
+        else:
+            for child in node:
+                collect(child, out)
+
+    collect(root, lines)
+    result = []
+    for line in lines:
+        size += len(line) + 1
+        result.append(line)
+        if size > TEXT_LIMIT:
+            break
+    return '\n'.join(result), size > TEXT_LIMIT
+
+
+_RTF_SKIP_WORDS = {
+    'fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'header', 'footer', 'headerl', 'headerr', 'footerl',
+    'footerr', 'footnote', 'themedata', 'colorschememapping', 'datastore', 'latentstyles', 'listtable',
+    'listoverridetable', 'rsidtbl', 'generator', 'fldinst', 'object', 'xmlnstbl',
+}
+_RTF_CHARS = {
+    'emdash': '\u2014', 'endash': '\u2013', 'bullet': '\u2022', 'lquote': '\u2018', 'rquote': '\u2019',
+    'ldblquote': '\u201c', 'rdblquote': '\u201d', 'tab': '\t', 'par': '\n', 'line': '\n', 'page': '\n',
+}
+_RTF_TOKEN = re.compile(r"\\([a-zA-Z]+)(-?\d+)? ?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z0-9])|([{}])|([^\\{}]+)")
+
+
+def _rtf_text(path):
+    if os.path.getsize(path) > DOCUMENT_LIMIT:
+        raise PreviewError(tr("文档内容过大，无法预览。"))
+    with open(path, 'rb') as stream:
+        raw = stream.read()
+    if not raw.lstrip().startswith(b'{\\rtf'):
+        raise PreviewError(tr("此文件格式不支持预览。"))
+    source = raw.decode('latin-1')
+    found = re.search(r'\\ansicpg(\d+)', source[:4096])
+    codepage = 'cp' + found.group(1) if found else 'cp1252'
+    try:
+        codecs.lookup(codepage)
+    except LookupError:
+        codepage = 'cp1252'
+    out, pending, depth, skip_depth, group_start, fallback = [], bytearray(), 0, None, False, 0
+
+    def flush():
+        if pending:
+            out.append(pending.decode(codepage, 'replace'))
+            pending.clear()
+
+    for match in _RTF_TOKEN.finditer(source):
+        word, number, hexa, symbol, brace, plain = match.groups()
+        if brace:
+            flush()
+            if brace == '{':
+                depth += 1
+                group_start = True
+            else:
+                if skip_depth == depth:
+                    skip_depth = None
+                depth = max(0, depth - 1)
+                group_start = False
+            continue
+        starting, group_start = group_start, False
+        if starting and skip_depth is None and (symbol == '*' or word in _RTF_SKIP_WORDS):
+            skip_depth = depth
+        if skip_depth is not None:
+            continue
+        if hexa:
+            if fallback:
+                fallback -= 1
+            else:
+                pending.append(int(hexa, 16))
+        elif word:
+            flush()
+            if word == 'u' and number:
+                out.append(chr(int(number) % 65536))
+                fallback = 1
+            elif word in _RTF_CHARS:
+                out.append(_RTF_CHARS[word])
+        elif symbol:
+            flush()
+            if symbol in '\\{}':
+                out.append(symbol)
+            elif symbol == '~':
+                out.append('\u00a0')
+        elif plain:
+            flush()
+            plain = plain.replace('\r', '').replace('\n', '')
+            if fallback:
+                plain, fallback = plain[fallback:], max(0, fallback - len(plain))
+            out.append(plain)
+    flush()
+    return re.sub(r'\n{3,}', '\n\n', ''.join(out)).strip()
+
+
+def _sqlite_summary(path):
+    import sqlite3
+    import time
+    from pathlib import Path
+
+    with open(path, 'rb') as stream:
+        if stream.read(16) != b'SQLite format 3\x00':
+            return None
+    connection = sqlite3.connect(Path(os.path.abspath(path)).as_uri() + '?mode=ro&immutable=1', uri=True, timeout=1)
+    connection.text_factory = lambda value: value.decode('utf-8', 'replace')
+    deadline = time.monotonic() + 3
+    connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
+    try:
+        entries = connection.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+            "ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'view' THEN 1 ELSE 2 END, name LIMIT ?",
+            (ITEM_LIMIT,)).fetchall()
+        lines = [tr("SQLite 数据库：{} 个对象").format(len(entries)), '']
+        for kind, name, sql in entries:
+            title = f'[{kind.upper()}] {name}'
+            if kind == 'table':
+                try:
+                    count = connection.execute('SELECT COUNT(*) FROM "' + name.replace('"', '""') + '"').fetchone()[0]
+                    title += '  (' + tr("{} 行").format(count) + ')'
+                except sqlite3.Error as error:
+                    debug_print(f"[Preview] SQLite row count unavailable: {error}")
+            lines += [title, (sql or '').strip(), '']
+        return '\n'.join(lines).rstrip()
+    finally:
+        connection.close()
 
 
 def _file_fields(path):
@@ -450,7 +716,11 @@ def load_preview(path):
         rows, notice = read_records(path, ext in SREC_EXTENSIONS)
         return 'records', rows, notice
     if ext in IMAGE_EXTENSIONS:
-        return 'image', _read_image(path), ''
+        try:
+            return 'image', _read_image(path), ''
+        except PreviewError:
+            if ext != '.svg':
+                raise
     if ext in ('.xls', '.xlsx', '.xlsm', '.xltx', '.xltm'):
         return 'sheet', _spreadsheet(path, ext), tr("只显示单元格内容；样式、图表和图片可能不同。")
     if ext == '.xlsb':
@@ -470,7 +740,7 @@ def load_preview(path):
             raise PreviewError(tr("文档内容过大，无法预览。"))
         image, count, scale = _render_pdf_page(path, 0, 1.5)
         return 'pdf', (image, count, scale), ''
-    if ext in ('.zip', '.jar', '.apk', '.whl'):
+    if ext in ZIP_EXTENSIONS:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
             return 'text', '\n'.join(item.filename for item in entries[:ITEM_LIMIT]), \
@@ -483,19 +753,40 @@ def load_preview(path):
                 if len(names) > ITEM_LIMIT:
                     break
         return 'text', '\n'.join(names[:ITEM_LIMIT]), tr("内容已截断。") if len(names) > ITEM_LIMIT else ''
-    with open(path, 'rb') as stream:
-        data = stream.read(TEXT_LIMIT + 1)
-    truncated = len(data) > TEXT_LIMIT
-    if truncated:
-        data = data[:TEXT_LIMIT]
-    kind = 'markdown' if ext in ('.md', '.markdown') else 'text'
+    if ext in ODF_EXTENSIONS:
+        content, clipped = _odf_text(path)
+        notice = tr("仅显示提取的文本，不保留原始排版。")
+        return 'text', content, notice + (' ' + tr("内容已截断。") if clipped else '')
+    if ext == '.rtf':
+        content = _rtf_text(path)
+        notice = tr("仅显示提取的文本，不保留原始排版。")
+        return 'text', content[:TEXT_LIMIT], notice + (' ' + tr("内容已截断。") if len(content) > TEXT_LIMIT else '')
+    if ext in SQLITE_EXTENSIONS:
+        summary = _sqlite_summary(path)
+        if summary is not None:
+            return 'text', summary, tr("仅显示数据库结构和行数；不会修改数据库。")
+    data, truncated, from_end = _read_text_bytes(path, ext)
+    text_ext = os.path.splitext(path[:-3])[1].lower() if ext == '.gz' else ext
+    kind = 'markdown' if text_ext in ('.md', '.markdown') else 'text'
     try:
-        text = _decode_text(data, truncated)
+        text, encoding = _decode_text_with_encoding(data, truncated and not from_end)
     except (PreviewError, UnicodeDecodeError):
-        if kind == 'markdown' or ext in CODE_EXTENSIONS or ext in ('.txt', '.log', '.csv', '.tsv'):
-            raise
+        if ext != '.gz' and (kind == 'markdown' or ext in CODE_EXTENSIONS or ext in TEXT_EXTENSIONS):
+            return 'hex', read_hex_page(path), ''
         return 'info', _file_fields(path), tr("没有适用的内容预览，仅显示文件信息。")
-    return kind, text, tr("内容已截断。") if truncated else ''
+    notes = [tr("编码：{}").format(encoding)] if encoding != 'UTF-8' else []
+    if from_end:
+        notes.append(tr("仅显示文件末尾部分。"))
+    elif truncated:
+        notes.append(tr("内容已截断。"))
+    if text_ext in CSV_EXTENSIONS and ext != '.gz':
+        table = _csv_table(text, ext)
+        if table:
+            sheet, clipped = table
+            if clipped:
+                notes.append(tr("表格视图仅显示前 {} 行、{} 列。").format(CSV_ROW_LIMIT, COLUMN_LIMIT))
+            return 'sheet', [sheet], ' '.join(notes)
+    return kind, text, ' '.join(notes)
 
 
 def _preview_error_text(error):
@@ -552,8 +843,7 @@ class _Loader(QObject):
         try:
             result = load_preview(path)
             kind, content, notice = result
-            if kind == 'text' and os.path.isfile(path) and os.path.splitext(path)[1].lower() not in (
-                    '.docx', '.pptx', '.zip', '.jar', '.apk', '.whl', '.tar', '.tgz', '.gz', '.bz2', '.xz'):
+            if kind == 'text' and os.path.isfile(path) and os.path.splitext(path)[1].lower() not in NO_HIGHLIGHT_EXTENSIONS:
                 content = content.replace('\r\n', '\n').replace('\r', '\n')
                 spans = highlight_spans(path, content)
                 if spans is None and len(content) > HIGHLIGHT_LIMIT and os.path.splitext(path)[1].lower() in CODE_EXTENSIONS:
@@ -607,6 +897,7 @@ class PreviewDialog(QDialog):
         self._pdf_search_backward = False
         self._search_fresh = True
         self._sheets = []
+        self._sheet_notice = None
         filename_text = os.path.basename(os.path.normpath(path)) or path
         self.setWindowTitle(filename_text)
         file_info = QFileInfo(path)
@@ -829,10 +1120,12 @@ class PreviewDialog(QDialog):
         self.wrap.setVisible(kind in ('text', 'code'))
         self.wrap.setChecked(kind == 'text')
         self.errors_only.setVisible(kind == 'records')
-        self.controls.setVisible(kind in ('hex', 'sheet', 'pdf', 'image'))
+        csv_table = kind == 'sheet' and os.path.splitext(self._path)[1].lower() in CSV_EXTENSIONS
+        self._sheet_notice = notice if csv_table else None
+        self.controls.setVisible(kind in ('hex', 'sheet', 'pdf', 'image') and not csv_table)
         self.image_zoom.setVisible(kind == 'image')
         self.hex_tools.setVisible(kind == 'hex')
-        self.sheets.setVisible(kind == 'sheet')
+        self.sheets.setVisible(kind == 'sheet' and not csv_table)
         for widget in (self.pdf_previous, self.pdf_page, self.pdf_next, self.pdf_smaller,
                        self.pdf_larger, self.pdf_text_button):
             widget.setVisible(kind == 'pdf')
@@ -898,6 +1191,9 @@ class PreviewDialog(QDialog):
             self.info_panel.show()
         else:
             self.text.setPlainText(content)
+            if kind == 'text' and tr("仅显示文件末尾部分。") in notice:
+                self.text.moveCursor(QTextCursor.End)
+                self.text.ensureCursorVisible()
 
     def _size_image(self):
         pixmap = self.image.pixmap()
@@ -1027,16 +1323,22 @@ class PreviewDialog(QDialog):
         if not 0 <= index < len(self._sheets):
             return
         self._reset_search()
-        from openpyxl.utils import get_column_letter
         _name, rows, columns, cells = self._sheets[index]
         self.table.clear()
         self.table.setRowCount(rows)
         self.table.setColumnCount(columns)
-        self.table.setHorizontalHeaderLabels([get_column_letter(index + 1) for index in range(columns)])
+        self.table.setHorizontalHeaderLabels([_column_letter(index + 1) for index in range(columns)])
         for row, column, value in cells:
             self.table.setItem(row, column, QTableWidgetItem(value))
-        self._notice = (tr("只显示单元格内容；样式、图表和图片可能不同。") + ' ' +
-                        tr("每表最多显示前 200 行、50 列，最多 30 个工作表。"))
+        if self._sheet_notice is None:
+            self._notice = (tr("只显示单元格内容；样式、图表和图片可能不同。") + ' ' +
+                            tr("每表最多显示前 200 行、50 列，最多 30 个工作表。"))
+        else:
+            self._notice = self._sheet_notice
+            self.table.resizeColumnsToContents()
+            for column in range(columns):
+                if self.table.columnWidth(column) > 420:
+                    self.table.setColumnWidth(column, 420)
         self.status.setText(self._notice)
 
     def _update_pdf_page_label(self, actual_zoom=None):

@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.49-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.50-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.49**: a brand-new app icon (stacked folders with a forward chevron, drawn in size-specific tiers across 11 sizes from 16 to 256 px so it fills its cell and stays crisp and consistent on the taskbar, title bar, Explorer and high-DPI displays), a slimmer main window (experimental features moved into a separate, lazily loaded module) and a lighter startup; also includes the v4.48 Chrome-style two-layer layout (single pane: *Tab Bar ↔ Pill Address Bar → Minimalist Bookmark Bar → File List*; split view: *Global Bookmark Bar + Symmetric Independent Panes*), 16 built-in themes (adding **Alabaster** and **Obsidian Slate**), unified Fluent styling across every dialog, permanent title-bar drag grips + blank-area window dragging, clickable top CPU/RAM chip with Top 8 process breakdown, middle-click breadcrumbs to open in a new tab, lossless split-pane swapping, and a 3-hour continuous native soak verification. See [Changelog](docs/DESIGN.md#changes).
+> **What's new in v4.50**: PixPin-style automatic screenshot selection (hover to auto-highlight the innermost control, wheel / ↑↓ to widen to the window or whole screen, sweep the mouse quickly to pick the full screen, `Ctrl+A` for full screen, arrow keys to nudge the selection); much more tolerant text preview (UTF-8 / GBK / Big5 / Shift-JIS / UTF-16/32 auto-detected, no more failures on odd encodings or stray bytes), plus CSV / TSV tables, the tail of large logs, `.gz` text, ODT / ODS / ODP, RTF, SQLite schema, and more archive and code types.
+>
+> **v4.49**: a brand-new app icon (stacked folders with a forward chevron, drawn in size-specific tiers across 11 sizes from 16 to 256 px so it fills its cell and stays crisp and consistent on the taskbar, title bar, Explorer and high-DPI displays), a slimmer main window (experimental features moved into a separate, lazily loaded module) and a lighter startup; also includes the v4.48 Chrome-style two-layer layout (single pane: *Tab Bar ↔ Pill Address Bar → Minimalist Bookmark Bar → File List*; split view: *Global Bookmark Bar + Symmetric Independent Panes*), 16 built-in themes (adding **Alabaster** and **Obsidian Slate**), unified Fluent styling across every dialog, permanent title-bar drag grips + blank-area window dragging, clickable top CPU/RAM chip with Top 8 process breakdown, middle-click breadcrumbs to open in a new tab, lossless split-pane swapping, and a 3-hour continuous native soak verification. See [Changelog](docs/DESIGN.md#changes).
 
 ---
 

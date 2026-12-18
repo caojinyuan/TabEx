@@ -52,6 +52,9 @@ ACTIONS = (
 MOSAIC_BLOCK = 10
 MAGNIFIER_GRID = 15
 MAGNIFIER_ZOOM = 8
+FAST_SWEEP_SPEED = 2.0  # 逻辑像素/毫秒：超过即视为快速划过
+FAST_SWEEP_SAMPLE_MS = 12
+FAST_SWEEP_SETTLE_MS = 180
 
 _pins = []
 _last_save_dir = ''
@@ -371,7 +374,7 @@ class ScreenshotOverlay(QWidget):
         self._mosaic = None
         self._sel = None
         self._drag_rect = None
-        self._chain, self._chain_index = [], 0
+        self._chain, self._chain_index, self._chain_kinds = [], 0, []
         self._mode = None
         self._handle = None
         self._press_pos = QPoint()
@@ -390,6 +393,11 @@ class ScreenshotOverlay(QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._clear_flash)
+        self._fast_sweep = False
+        self._speed_sample = None
+        self._sweep_timer = QTimer(self)
+        self._sweep_timer.setSingleShot(True)
+        self._sweep_timer.timeout.connect(self._end_fast_sweep)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setWindowModality(Qt.ApplicationModal)
@@ -423,20 +431,70 @@ class ScreenshotOverlay(QWidget):
         return None
 
     def _update_hover(self):
+        """层级链：整屏 → 顶层窗口 → 逐级子控件。默认自动高亮光标下最内层的控件；
+        滚轮/方向键向外扩到窗口、整屏；快速划过时直接高亮整屏。"""
         x, y = self._map.point_to_physical(self._cursor_pos)
-        chain = []
+        window_chain = []
         for hwnd, rect in self._windows:
             if rect.contains(x, y):
-                chain = [rect] + _child_rects(hwnd, x, y)
+                window_chain = [rect] + _child_rects(hwnd, x, y)
                 break
         bounds = self.rect()
-        widget_rects = []
-        for rect in chain:
+        levels = [(bounds, 'screen')]
+        for depth, rect in enumerate(window_chain):
             widget_rect = self._map.rect_to_widget(rect).intersected(bounds)
-            if not widget_rect.isEmpty() and (not widget_rects or widget_rects[-1] != widget_rect):
-                widget_rects.append(widget_rect)
-        self._chain = widget_rects or [bounds]
-        self._chain_index = len(self._chain) - 1
+            if widget_rect.isEmpty():
+                continue
+            if widget_rect != levels[-1][0]:
+                levels.append((widget_rect, 'window' if depth == 0 else 'control'))
+        self._chain = [rect for rect, _kind in levels]
+        self._chain_kinds = [kind for _rect, kind in levels]
+        self._chain_index = 0 if self._fast_sweep else len(levels) - 1
+
+    def _track_speed(self, pos):
+        now = time.monotonic()
+        if self._speed_sample is None:
+            self._speed_sample = (now, pos)
+            return
+        started, origin = self._speed_sample
+        elapsed = (now - started) * 1000
+        if elapsed < FAST_SWEEP_SAMPLE_MS:
+            return
+        distance = math.hypot(pos.x() - origin.x(), pos.y() - origin.y())
+        self._speed_sample = (now, pos)
+        if distance / elapsed >= FAST_SWEEP_SPEED:
+            self._fast_sweep = True
+            self._sweep_timer.start(FAST_SWEEP_SETTLE_MS)
+
+    def _end_fast_sweep(self):
+        self._fast_sweep = False
+        self._speed_sample = None
+        if self._sel is None and self._mode is None:
+            self._update_hover()
+            self.update()
+
+    def _step_level(self, step):
+        if self._sel is None and self._chain and self._mode is None:
+            self._chain_index = max(0, min(len(self._chain) - 1, self._chain_index + step))
+            self.update()
+
+    def _select_full(self):
+        if self._mode is not None:
+            return
+        self._finish_text(True)
+        self._drag_rect = None
+        self._sel = QRect(self.rect())
+        self._show_toolbar()
+        self.update()
+
+    def _nudge(self, dx, dy):
+        bounds = self.rect()
+        moved = self._sel.translated(dx, dy)
+        moved.moveLeft(max(0, min(moved.left(), bounds.width() - moved.width())))
+        moved.moveTop(max(0, min(moved.top(), bounds.height() - moved.height())))
+        self._sel = moved
+        self._place_toolbar()
+        self.update()
 
     def _handle_points(self):
         r = self._sel
@@ -500,7 +558,8 @@ class ScreenshotOverlay(QWidget):
             painter.setPen(QPen(ACCENT, 2))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(QRectF(rect).adjusted(-1, -1, 1, 1))
-            self._paint_size_label(painter, rect)
+            hovering = self._sel is None and self._drag_rect is None and bool(self._chain)
+            self._paint_size_label(painter, rect, self._chain_kinds[self._chain_index] if hovering and self._chain_kinds else '')
             if self._sel is not None:
                 painter.setPen(QPen(ACCENT, 1))
                 painter.setBrush(QColor('#ffffff'))
@@ -524,14 +583,17 @@ class ScreenshotOverlay(QWidget):
         painter.setPen(QColor('#ffffff'))
         painter.drawText(box, Qt.AlignCenter, text)
 
-    def _paint_size_label(self, painter, rect):
+    def _paint_size_label(self, painter, rect, kind=''):
         dpr = self._map.dpr
         text = f"{round(rect.width() * dpr)} × {round(rect.height() * dpr)}"
+        names = {'screen': tr("整屏"), 'window': tr("窗口"), 'control': tr("控件")}
+        if kind in names:
+            text = f"{names[kind]} · {text}"
         y = rect.top() - 28
         self._paint_label(painter, text, QPoint(max(0, rect.left()), y if y >= 0 else rect.top() + 4))
 
     def _paint_hint(self, painter):
-        text = tr("拖拽选择区域 · 单击选中窗口/控件 · 滚轮切换层级 · C 复制颜色 · Esc 退出")
+        text = tr("拖拽框选 · 单击选中高亮区域 · 快速划过选整屏 · 滚轮/↑↓ 切换层级 · C 复制颜色 · Esc 退出")
         font = painter.font()
         font.setPixelSize(13)
         width = QFontMetrics(font).horizontalAdvance(text) + 12
@@ -633,6 +695,7 @@ class ScreenshotOverlay(QWidget):
         elif self._mode == 'draw':
             self._extend_draft(pos)
         elif self._sel is None:
+            self._track_speed(pos)
             self._update_hover()
         else:
             self._update_cursor(pos)
@@ -657,10 +720,7 @@ class ScreenshotOverlay(QWidget):
         self.update()
 
     def wheelEvent(self, event):
-        if self._sel is None and self._chain and self._mode is None:
-            step = -1 if event.angleDelta().y() > 0 else 1
-            self._chain_index = max(0, min(len(self._chain) - 1, self._chain_index + step))
-            self.update()
+        self._step_level(-1 if event.angleDelta().y() > 0 else 1)
 
     def _resize(self, pos):
         bounds = self.rect()
@@ -683,6 +743,15 @@ class ScreenshotOverlay(QWidget):
         ctrl = bool(mods & Qt.ControlModifier)
         if key == Qt.Key_Escape:
             self.close()
+        elif ctrl and key == Qt.Key_A:
+            self._select_full()
+        elif self._sel is None and key in (Qt.Key_Up, Qt.Key_Down):
+            self._step_level(-1 if key == Qt.Key_Up else 1)
+        elif (self._sel is not None and self._mode is None and self._text_edit is None
+              and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)):
+            step = 10 if mods & Qt.ShiftModifier else 1
+            self._nudge({Qt.Key_Left: -step, Qt.Key_Right: step}.get(key, 0),
+                        {Qt.Key_Up: -step, Qt.Key_Down: step}.get(key, 0))
         elif key in (Qt.Key_Return, Qt.Key_Enter) and self._sel is not None:
             self._perform('copy')
         elif ctrl and key == Qt.Key_Z:
