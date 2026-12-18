@@ -4,22 +4,27 @@ import ctypes
 import ctypes.wintypes
 import codecs
 import csv
+import functools
 import gzip
 import io
 import math
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import threading
+import uuid
 import zipfile
 from datetime import datetime
 from xml.etree import ElementTree
 
-from PyQt5.QtCore import QByteArray, QBuffer, QEvent, QFileInfo, QIODevice, QObject, QSize, Qt, QUrl, pyqtSignal
+from PyQt5.QtCore import (
+    QByteArray, QBuffer, QEvent, QFileInfo, QIODevice, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal,
+)
 from PyQt5.QtGui import QColor, QFontDatabase, QImage, QImageReader, QKeySequence, QPixmap, QTextCursor, QTextDocument
 from PyQt5.QtWidgets import (
-    QAbstractButton, QApplication, QComboBox, QDialog, QFileIconProvider, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileIconProvider, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QHeaderView, QPlainTextEdit, QPushButton, QScrollArea, QShortcut, QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser,
     QVBoxLayout, QWidget,
 )
@@ -30,6 +35,8 @@ from .i18n import _set_app_language, tr
 from .firmware_preview import (
     BINARY_EXTENSIONS, HEX_PAGE_BYTES, IHEX_EXTENSIONS, SREC_EXTENSIONS, read_hex_page, read_records,
 )
+from .motion import fade_in
+from .screenshot_icons import make_icon
 from .syntax_preview import CodeHighlighter, HIGHLIGHT_LIMIT, PreviewTextEdit, highlight_spans
 from .system import format_file_size
 
@@ -74,6 +81,15 @@ SQLITE_EXTENSIONS = {'.db', '.sqlite', '.sqlite3', '.db3'}
 TAIL_EXTENSIONS = {'.log'}
 NO_HIGHLIGHT_EXTENSIONS = ({'.docx', '.pptx', '.rtf', '.tar', '.tgz', '.gz', '.bz2', '.xz'}
                            | ZIP_EXTENSIONS | ODF_EXTENSIONS | SQLITE_EXTENSIONS)
+DEGRADED_EXTENSIONS = {'.docx', '.pptx', '.xls', '.xlsx', '.xlsm', '.xltx', '.xltm', '.xlsb',
+                       '.odt', '.ods', '.odp', '.rtf'}
+UNSAFE_OPEN_EXTENSIONS = (PE_EXTENSIONS | INFO_EXTENSIONS | {
+    '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.reg', '.jar',
+    '.msi', '.msp', '.scr', '.pif', '.lnk', '.url', '.application', '.gadget', '.cpl', '.msc', '.appx',
+    '.py', '.pyw', '.sh'})
+SIBLING_LIMIT = 5000
+THUMBNAIL_SIZE = 320
+NAVIGATION_KINDS = ('image', 'media', 'exe', 'info')
 
 
 class PreviewError(Exception):
@@ -697,7 +713,8 @@ def load_preview(path):
                 names.append(entry.name + ('/' if entry.is_dir(follow_symlinks=False) else ''))
                 if len(names) >= ITEM_LIMIT + 1:
                     break
-        return 'text', '\n'.join(names[:ITEM_LIMIT]), tr("内容已截断。") if len(names) > ITEM_LIMIT else ''
+        notice = tr("内容已截断。") if len(names) > ITEM_LIMIT else (tr("文件夹为空。") if not names else '')
+        return 'text', '\n'.join(names[:ITEM_LIMIT]), notice
     ext = os.path.splitext(path)[1].lower()
     if (ext in {'.pdf', '.docx', '.pptx', '.xls', '.xlsx', '.xlsm', '.xltx', '.xltm', '.xlsb'}
             and not _ADVANCED_DOCUMENT_PREVIEW_ENABLED):
@@ -724,14 +741,14 @@ def load_preview(path):
     if ext in ('.xls', '.xlsx', '.xlsm', '.xltx', '.xltm'):
         return 'sheet', _spreadsheet(path, ext), tr("只显示单元格内容；样式、图表和图片可能不同。")
     if ext == '.xlsb':
-        raise PreviewError(tr("不支持 XLSB 文件。"))
+        raise PreviewError(tr("不支持 XLSB（二进制工作簿）预览；请用默认程序打开，或另存为 XLSX。"))
     if ext in ('.docx', '.pptx'):
         if os.path.getsize(path) > DOCUMENT_LIMIT:
             raise PreviewError(tr("文档内容过大，无法预览。"))
         if ext == '.docx':
-            return 'word', _word_document(path), tr("文档为简化排版，部分样式和图片可能不同。")
+            return 'word', _word_document(path), tr("简化排版预览：表格线、页眉页脚、文本框和部分样式可能与原文档不同。")
         content = _office_text(path, ext)
-        notice = tr("仅显示提取的文本，不保留原始排版。")
+        notice = tr("仅提取幻灯片文字，不显示版式、图片和动画。")
         if len(content) > TEXT_LIMIT:
             notice += ' ' + tr("内容已截断。")
         return 'text', content[:TEXT_LIMIT], notice
@@ -775,6 +792,8 @@ def load_preview(path):
             return 'hex', read_hex_page(path), ''
         return 'info', _file_fields(path), tr("没有适用的内容预览，仅显示文件信息。")
     notes = [tr("编码：{}").format(encoding)] if encoding != 'UTF-8' else []
+    if not text and not truncated:
+        notes.append(tr("文件为空。"))
     if from_end:
         notes.append(tr("仅显示文件末尾部分。"))
     elif truncated:
@@ -789,6 +808,194 @@ def load_preview(path):
     return kind, text, ' '.join(notes)
 
 
+def _natural_key(text):
+    """自然排序键：按奇偶位置区分文本与数字，保证列表逐项类型一致、可比较。"""
+    return [int(part) if index % 2 else part.casefold() for index, part in enumerate(re.split(r'(\d+)', text))]
+
+
+def _natural_compare(left, right):
+    try:
+        return ctypes.windll.shlwapi.StrCmpLogicalW(left, right)
+    except (OSError, AttributeError):
+        a, b = _natural_key(left), _natural_key(right)
+        return (a > b) - (a < b)
+
+
+def list_siblings(path):
+    """同目录下的文件（按资源管理器的自然排序，跳过隐藏/系统文件）；当前文件始终包含在内。"""
+    absolute = os.path.abspath(path)
+    directory = os.path.dirname(absolute)
+    entries = []
+    with os.scandir(directory) as scan:
+        for entry in scan:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    continue
+                attributes = getattr(entry.stat(follow_symlinks=False), 'st_file_attributes', 0)
+            except OSError:
+                continue
+            if attributes & 0x6 and os.path.normcase(entry.path) != os.path.normcase(absolute):
+                continue
+            entries.append(entry.path)
+            if len(entries) >= SIBLING_LIMIT:
+                break
+    if not any(os.path.normcase(item) == os.path.normcase(absolute) for item in entries):
+        entries.append(absolute)
+    entries.sort(key=functools.cmp_to_key(
+        lambda a, b: _natural_compare(os.path.basename(a), os.path.basename(b))))
+    return entries
+
+
+def can_open_default(path):
+    """仅允许对非可执行类型的普通文件使用“用默认程序打开”，避免预览窗口成为运行程序的入口。"""
+    return os.path.isfile(path) and os.path.splitext(path)[1].lower() not in UNSAFE_OPEN_EXTENSIONS
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [('Data1', ctypes.wintypes.DWORD), ('Data2', ctypes.wintypes.WORD),
+                ('Data3', ctypes.wintypes.WORD), ('Data4', ctypes.c_ubyte * 8)]
+
+
+class _BITMAP(ctypes.Structure):
+    _fields_ = [('bmType', ctypes.wintypes.LONG), ('bmWidth', ctypes.wintypes.LONG),
+                ('bmHeight', ctypes.wintypes.LONG), ('bmWidthBytes', ctypes.wintypes.LONG),
+                ('bmPlanes', ctypes.wintypes.WORD), ('bmBitsPixel', ctypes.wintypes.WORD),
+                ('bmBits', ctypes.c_void_p)]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [('biSize', ctypes.wintypes.DWORD), ('biWidth', ctypes.wintypes.LONG),
+                ('biHeight', ctypes.wintypes.LONG), ('biPlanes', ctypes.wintypes.WORD),
+                ('biBitCount', ctypes.wintypes.WORD), ('biCompression', ctypes.wintypes.DWORD),
+                ('biSizeImage', ctypes.wintypes.DWORD), ('biXPelsPerMeter', ctypes.wintypes.LONG),
+                ('biYPelsPerMeter', ctypes.wintypes.LONG), ('biClrUsed', ctypes.wintypes.DWORD),
+                ('biClrImportant', ctypes.wintypes.DWORD)]
+
+
+_IID_SHELL_ITEM_IMAGE_FACTORY = '{bcc18b79-ba16-442f-80c4-8a59c30c463b}'
+
+
+def _hbitmap_to_image(hbitmap):
+    gdi32, user32 = ctypes.windll.gdi32, ctypes.windll.user32
+    gdi32.GetObjectW.argtypes = (ctypes.wintypes.HGDIOBJ, ctypes.c_int, ctypes.c_void_p)
+    gdi32.GetDIBits.argtypes = (ctypes.wintypes.HDC, ctypes.wintypes.HBITMAP, ctypes.wintypes.UINT,
+                                ctypes.wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, ctypes.wintypes.UINT)
+    user32.GetDC.restype = ctypes.wintypes.HDC
+    user32.GetDC.argtypes = (ctypes.wintypes.HWND,)
+    user32.ReleaseDC.argtypes = (ctypes.wintypes.HWND, ctypes.wintypes.HDC)
+    bitmap = _BITMAP()
+    if not gdi32.GetObjectW(hbitmap, ctypes.sizeof(bitmap), ctypes.byref(bitmap)):
+        raise PreviewError('bitmap')
+    width, height = bitmap.bmWidth, abs(bitmap.bmHeight)
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise PreviewError('bitmap size')
+    header = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), width, -height, 1, 32, 0, 0, 0, 0, 0, 0)
+    buffer = ctypes.create_string_buffer(width * height * 4)
+    dc = user32.GetDC(None)
+    try:
+        copied = gdi32.GetDIBits(dc, hbitmap, 0, height, buffer, ctypes.byref(header), 0)
+    finally:
+        user32.ReleaseDC(None, dc)
+    if copied != height:
+        raise PreviewError('bitmap bits')
+    data = bytes(buffer)
+    fmt = QImage.Format_ARGB32_Premultiplied if any(data[3::4]) else QImage.Format_RGB32
+    return QImage(data, width, height, width * 4, fmt).copy()
+
+
+def _shell_thumbnail(path, size=THUMBNAIL_SIZE):
+    """由系统外壳生成的缩略图（视频首帧、音频封面等）；不播放、不执行文件。失败抛出 PreviewError。"""
+    if os.name != 'nt':
+        raise PreviewError('unsupported')
+    ole32, shell32, gdi32 = ctypes.windll.ole32, ctypes.windll.shell32, ctypes.windll.gdi32
+    shell32.SHCreateItemFromParsingName.argtypes = (ctypes.wintypes.LPCWSTR, ctypes.c_void_p,
+                                                    ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
+    shell32.SHCreateItemFromParsingName.restype = ctypes.c_long
+    gdi32.DeleteObject.argtypes = (ctypes.wintypes.HGDIOBJ,)
+    initialized = ole32.CoInitializeEx(None, 2) in (0, 1)
+    factory = ctypes.c_void_p()
+    try:
+        iid = _GUID.from_buffer_copy(uuid.UUID(_IID_SHELL_ITEM_IMAGE_FACTORY).bytes_le)
+        if shell32.SHCreateItemFromParsingName(os.path.abspath(path), None, ctypes.byref(iid),
+                                               ctypes.byref(factory)) != 0 or not factory:
+            raise PreviewError('no thumbnail provider')
+        table = ctypes.cast(factory, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        get_image = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.wintypes.SIZE, ctypes.c_int,
+                                       ctypes.POINTER(ctypes.wintypes.HBITMAP))(table[3])
+        release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])
+        hbitmap = ctypes.wintypes.HBITMAP()
+        try:
+            result = get_image(factory, ctypes.wintypes.SIZE(size, size), 0x8, ctypes.byref(hbitmap))  # THUMBNAILONLY
+            if result != 0 or not hbitmap:
+                raise PreviewError('no thumbnail')
+            try:
+                return _hbitmap_to_image(hbitmap)
+            finally:
+                gdi32.DeleteObject(hbitmap)
+        finally:
+            release(factory)
+    finally:
+        if initialized:
+            ole32.CoUninitialize()
+
+
+def _number_value(text):
+    text = text.strip().replace(',', '').rstrip('%')
+    if not text or text.lower() in ('nan', 'inf', '-inf', 'infinity', '+inf'):
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+class _SortItem(QTableWidgetItem):
+    """表格排序项：数字按数值、文本按自然顺序比较，数字排在文本之前。"""
+
+    def __lt__(self, other):
+        left, right = self.text(), other.text()
+        number_left, number_right = _number_value(left), _number_value(right)
+        if number_left is not None and number_right is not None:
+            return number_left < number_right
+        if (number_left is None) != (number_right is None):
+            return number_left is not None
+        return _natural_key(left) < _natural_key(right)
+
+
+_inflight = set()
+_inflight_lock = threading.Lock()
+
+
+def _spawn(loader, method, *args):
+    """在后台线程运行 loader.method；在线程结束前持有 loader 的强引用，避免切换文件或关闭窗口后
+    Python 对象被回收、工作线程向已销毁的 QObject 发射信号造成崩溃。"""
+    with _inflight_lock:
+        _inflight.add(loader)
+
+    def run():
+        try:
+            method(*args)
+        finally:
+            with _inflight_lock:
+                _inflight.discard(loader)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+class _SiblingLoader(QObject):
+    completed = pyqtSignal(object)
+
+    def run(self, path):
+        try:
+            result = list_siblings(path)
+        except OSError as error:
+            debug_print(f"[Preview] sibling listing failed: {error}")
+            result = []
+        self.completed.emit(result)
+
+
 def _preview_error_text(error):
     if isinstance(error, ImportError):
         from .optional_components import component_installed
@@ -800,10 +1007,13 @@ def _preview_error_text(error):
 class _MarkdownBrowser(QTextBrowser):
     def __init__(self, path, parent=None):
         super().__init__(parent)
-        self._directory = os.path.realpath(os.path.dirname(os.path.abspath(path)))
-        self.document().setBaseUrl(QUrl.fromLocalFile(self._directory + os.sep))
+        self.set_path(path)
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
+
+    def set_path(self, path):
+        self._directory = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+        self.document().setBaseUrl(QUrl.fromLocalFile(self._directory + os.sep))
 
     def loadResource(self, resource_type, name):
         if resource_type != QTextDocument.ImageResource:
@@ -898,6 +1108,13 @@ class PreviewDialog(QDialog):
         self._search_fresh = True
         self._sheets = []
         self._sheet_notice = None
+        self._generation = 0
+        self._siblings, self._sibling_index = [], -1
+        self._thumb_loader = None
+        self._details = ''
+        self._highlighter = None
+        self._image_fitted = True
+        self._image_full_size = False
         filename_text = os.path.basename(os.path.normpath(path)) or path
         self.setWindowTitle(filename_text)
         file_info = QFileInfo(path)
@@ -922,12 +1139,26 @@ class PreviewDialog(QDialog):
             QLabel#previewType { background: @surface-card; color: @fg-muted; border: 1px solid @chrome-border;
                 border-radius: 10px; padding: 2px 10px; font-weight: 600; }
             QLabel#previewStatus { color: @fg-muted; }
+            QLabel#previewStateTitle { font-size: 16px; font-weight: 600; }
+            QLabel#previewStateMessage { color: @fg-muted; }
+            QPushButton#previewIcon { padding: 4px; min-width: 22px; max-width: 30px; }
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
         heading = QHBoxLayout()
-        filename = QLabel(filename_text, self)
+        heading.setSpacing(6)
+        self.nav_previous = self._icon_button('chevron_left', tr("上一个文件 (Alt+←)"))
+        self.nav_next = self._icon_button('chevron_right', tr("下一个文件 (Alt+→)"))
+        self.nav_label = QLabel(self)
+        self.nav_label.setObjectName('previewStatus')
+        self.nav_previous.clicked.connect(lambda: self._navigate(-1))
+        self.nav_next.clicked.connect(lambda: self._navigate(1))
+        for widget in (self.nav_previous, self.nav_next, self.nav_label):
+            heading.addWidget(widget)
+            widget.hide()
+        self.filename_label = QLabel(filename_text, self)
+        filename = self.filename_label
         filename.setTextFormat(Qt.PlainText)
         filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         filename.setToolTip(path)
@@ -937,14 +1168,22 @@ class PreviewDialog(QDialog):
         filename.setFont(title_font)
         heading.addWidget(filename, 1)
         file_type = tr("文件夹") if file_info.isDir() else os.path.splitext(path)[1].upper().lstrip('.') or tr("文件")
-        badge = QLabel(self)
+        self.type_badge = QLabel(self)
+        badge = self.type_badge
         badge.setTextFormat(Qt.PlainText)
         badge.setText(file_type[:16])
         badge.setObjectName('previewType')
         heading.addWidget(badge)
+        self.open_default = self._icon_button('open_external', tr("用默认程序打开"))
+        self.open_default.clicked.connect(self._open_default)
+        heading.addWidget(self.open_default)
+        self.reveal = self._icon_button('folder', tr("在文件夹中显示"))
+        self.reveal.clicked.connect(self._reveal)
+        heading.addWidget(self.reveal)
         self.copy_path = QPushButton(tr("复制路径"), self)
         self.copy_path.clicked.connect(lambda: QApplication.clipboard().setText(os.path.abspath(self._path)))
         heading.addWidget(self.copy_path)
+        self._update_actions()
         layout.addLayout(heading)
         self.search_bar = QWidget(self)
         search_row = QHBoxLayout(self.search_bar)
@@ -1029,6 +1268,7 @@ class PreviewDialog(QDialog):
         card = QWidget()
         info_layout = QVBoxLayout(card)
         info_layout.setContentsMargins(24, 18, 24, 18)
+        self._info_layout = info_layout
         self.info_icon = QLabel(card)
         info_layout.addWidget(self.info_icon)
         self.info_fields = QFormLayout()
@@ -1036,11 +1276,46 @@ class PreviewDialog(QDialog):
         self.info_fields.setVerticalSpacing(10)
         info_layout.addLayout(self.info_fields)
         self.copy_info = QPushButton(tr("复制文件信息"), card)
+        self.copy_info.clicked.connect(lambda: QApplication.clipboard().setText(self._details))
         info_layout.addWidget(self.copy_info, 0, Qt.AlignLeft)
         info_layout.addStretch()
         self.info_panel.setWidget(card)
         self.info_panel.hide()
         layout.addWidget(self.info_panel, 1)
+        self.state_panel = QWidget(self)
+        state_layout = QVBoxLayout(self.state_panel)
+        state_layout.setAlignment(Qt.AlignCenter)
+        state_layout.setSpacing(10)
+        self.state_icon = QLabel(self.state_panel)
+        self.state_icon.setAlignment(Qt.AlignCenter)
+        self.state_title = QLabel(self.state_panel)
+        self.state_title.setObjectName('previewStateTitle')
+        self.state_title.setAlignment(Qt.AlignCenter)
+        self.state_message = QLabel(self.state_panel)
+        self.state_message.setObjectName('previewStateMessage')
+        self.state_message.setAlignment(Qt.AlignCenter)
+        self.state_message.setWordWrap(True)
+        self.state_message.setMinimumWidth(380)
+        self.state_message.setMaximumWidth(560)
+        self.state_message.setTextFormat(Qt.PlainText)
+        self.state_message.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.state_open = QPushButton(tr("用默认程序打开"), self.state_panel)
+        self.state_open.clicked.connect(self._open_default)
+        self.state_reveal = QPushButton(tr("在文件夹中显示"), self.state_panel)
+        self.state_reveal.clicked.connect(self._reveal)
+        state_buttons = QHBoxLayout()
+        state_buttons.setAlignment(Qt.AlignCenter)
+        state_buttons.addWidget(self.state_open)
+        state_buttons.addWidget(self.state_reveal)
+        for widget in (self.state_icon, self.state_title, self.state_message):
+            state_layout.addWidget(widget)
+        state_layout.addLayout(state_buttons)
+        self.state_panel.hide()
+        layout.addWidget(self.state_panel, 1)
+        self.thumbnail = QLabel(card)
+        self.thumbnail.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self._info_layout.insertWidget(1, self.thumbnail)
+        self.thumbnail.hide()
         self.image = QLabel(self)
         self.image.setAlignment(Qt.AlignCenter)
         self.image_scroll = QScrollArea(self)
@@ -1051,6 +1326,7 @@ class PreviewDialog(QDialog):
         self.table = QTableWidget(self)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
+        self.table.setAccessibleName(tr("表格预览"))
         self.table.hide()
         layout.addWidget(self.table, 1)
         self.markdown = _MarkdownBrowser(path, self)
@@ -1070,14 +1346,177 @@ class PreviewDialog(QDialog):
         self._next_shortcut = QShortcut(QKeySequence('F3'), self, activated=self.find_next)
         self._previous_shortcut = QShortcut(QKeySequence('Shift+F3'), self,
                                             activated=lambda: self.find_next(backward=True))
+        self.text.setAccessibleName(tr("文本预览"))
+        self.markdown.setAccessibleName(tr("Markdown 预览"))
+        self.word.setAccessibleName(tr("文档预览"))
+        self.image.setAccessibleName(tr("图片预览"))
+        self.info_panel.setAccessibleName(tr("文件信息"))
+        self.search.setAccessibleName(tr("搜索文本"))
+        self.status.setAccessibleName(tr("预览状态"))
+        self.type_badge.setAccessibleName(tr("文件类型"))
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
+            if not button.accessibleName():
+                button.setAccessibleName(button.toolTip() or button.text())
+        self._sibling_loader = _SiblingLoader()
+        self._sibling_loader.completed.connect(self._siblings_ready)
+        self._start_load()
+        _spawn(self._sibling_loader, self._sibling_loader.run, path)
         QApplication.instance().installEventFilter(self)
-        self._loader = _Loader()
-        self._loader.completed.connect(self._loaded)
-        self._loader.failed.connect(self._failed)
-        self._thread = threading.Thread(target=self._loader.run, args=(path,), daemon=True)
-        self._thread.start()
+
+    def _icon_button(self, icon_name, tooltip):
+        button = QPushButton(self)
+        button.setObjectName('previewIcon')
+        button.setIcon(make_icon(icon_name, theme.color('fg') or '#202020'))
+        button.setIconSize(QSize(16, 16))
+        button.setToolTip(tooltip)
+        button.setAccessibleName(tooltip)
+        button.setFocusPolicy(Qt.TabFocus)
+        return button
+
+    # -- 加载与切换
+    def _start_load(self):
+        """异步加载当前文件；代际号保证切换文件后旧结果被丢弃。"""
+        self._generation += 1
+        loader = _Loader()
+        loader.completed.connect(self._on_load_completed)
+        loader.failed.connect(self._on_load_failed)
+        self._loader = loader
+        self._thread = _spawn(loader, loader.run, self._path)
+
+    def _on_load_completed(self, result):
+        """绑定方法槽会排队到 GUI 线程；只接受当前加载器的结果，切换文件后的旧结果直接丢弃。"""
+        if self.sender() is self._loader:
+            self._loaded(result)
+
+    def _on_load_failed(self, message):
+        if self.sender() is self._loader:
+            self._failed(message)
+
+    def _siblings_ready(self, siblings):
+        self._siblings = siblings
+        self._update_navigation()
+
+    def _current_sibling_index(self):
+        target = os.path.normcase(os.path.abspath(self._path))
+        for index, item in enumerate(self._siblings):
+            if os.path.normcase(item) == target:
+                return index
+        return -1
+
+    def _update_navigation(self):
+        self._sibling_index = self._current_sibling_index()
+        visible = len(self._siblings) > 1 and self._sibling_index >= 0
+        for widget in (self.nav_previous, self.nav_next, self.nav_label):
+            widget.setVisible(visible)
+        if visible:
+            self.nav_previous.setEnabled(self._sibling_index > 0)
+            self.nav_next.setEnabled(self._sibling_index + 1 < len(self._siblings))
+            self.nav_label.setText(f'{self._sibling_index + 1} / {len(self._siblings)}')
+
+    def _update_actions(self):
+        exists = os.path.exists(self._path)
+        self.open_default.setEnabled(can_open_default(self._path))
+        self.open_default.setToolTip(tr("用默认程序打开") if self.open_default.isEnabled()
+                                     else tr("出于安全考虑，可执行文件和脚本不提供从预览直接打开"))
+        self.reveal.setEnabled(exists)
+
+    def _open_default(self):
+        if not can_open_default(self._path):
+            return
+        try:
+            os.startfile(os.path.abspath(self._path))
+        except OSError as error:
+            debug_print(f"[Preview] open default failed: {error}")
+            self.status.setText(tr("预览失败：{}").format(error))
+
+    def _reveal(self):
+        path = os.path.abspath(self._path)
+        if not os.path.exists(path):
+            return
+        try:
+            subprocess.Popen(['explorer.exe', '/select,', path], close_fds=True)
+        except OSError as error:
+            debug_print(f"[Preview] reveal failed: {error}")
+            self.status.setText(tr("预览失败：{}").format(error))
+
+    def _reset_views(self):
+        for widget in (self.text, self.info_panel, self.image_scroll, self.table, self.markdown, self.word,
+                       self.state_panel, self.thumbnail):
+            widget.hide()
+        self.search_bar.hide()
+        self.search_bar.setEnabled(False)
+        self.controls.hide()
+        self.errors_only.setChecked(False)
+        self.text.clear()
+        self.text.set_line_numbers_visible(False)
+        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
+        if self._highlighter is not None:
+            self._highlighter.setDocument(None)
+            self._highlighter = None
+        self.markdown.clear()
+        self.word.clear()
+        self.table.setSortingEnabled(False)
+        self.table.clear()
+        self.table.setRowCount(0)
+        self.table.setColumnCount(0)
+        self.sheets.blockSignals(True)
+        self.sheets.clear()
+        self.sheets.blockSignals(False)
+        while self.info_fields.rowCount():
+            self.info_fields.removeRow(0)
+        self.image.clear()
+        self._kind = ''
+        self._sheets = []
+        self._pdf_index, self._pdf_zoom, self._pdf_count = 0, 1.5, 0
+        self._pdf_requested = None
+        self._pdf_text_loaded = False
+        self._pdf_text_mode = False
+        self._pdf_text_notice = ''
+        self.pdf_text_button.setText(tr("查看 PDF 文本"))
+        self.pdf_text_button.setEnabled(True)
+        self.search.setPlaceholderText(tr("搜索文本"))
+        self.search.clear()
+        self._notice = ''
+        self._details = ''
+
+    def navigate_to(self, path):
+        """在同一窗口切换到另一个文件。"""
+        if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self._path)):
+            return
+        self._path = path
+        self._generation += 1
+        self._thumb_loader = None
+        self._reset_views()
+        name = os.path.basename(os.path.normpath(path)) or path
+        self.setWindowTitle(name)
+        self.filename_label.setText(name)
+        self.filename_label.setToolTip(path)
+        self.setWindowIcon(QFileIconProvider().icon(QFileInfo(path)))
+        self.type_badge.setText((tr("文件夹") if os.path.isdir(path)
+                                 else os.path.splitext(path)[1].upper().lstrip('.') or tr("文件"))[:16])
+        self.markdown.set_path(path)
+        self.status.setText(tr("正在加载预览…"))
+        self._update_actions()
+        self._update_navigation()
+        self._start_load()
+
+    def _navigate(self, step):
+        if self._sibling_index < 0:
+            return
+        target = self._sibling_index + step
+        if not 0 <= target < len(self._siblings):
+            return
+        candidate = self._siblings[target]
+        if not os.path.exists(candidate):
+            self._siblings = [item for item in self._siblings if os.path.exists(item)]
+            self._update_navigation()
+            return
+        self.navigate_to(candidate)
+
+    def _typing_widget_focused(self):
+        widget = QApplication.focusWidget()
+        return isinstance(widget, (QLineEdit, QAbstractSpinBox, QComboBox))
 
     def eventFilter(self, obj, event):
         if self._kind == 'image' and obj in (self.image, self.image_scroll.viewport()):
@@ -1094,6 +1533,20 @@ class PreviewDialog(QDialog):
                     and event.modifiers() == Qt.NoModifier):
                 self.close()
                 return True
+            if self.isActiveWindow() and not self._typing_widget_focused():
+                key, mods = event.key(), event.modifiers()
+                step = 0
+                if mods == Qt.AltModifier and key in (Qt.Key_Left, Qt.Key_Right):
+                    step = -1 if key == Qt.Key_Left else 1
+                elif mods == Qt.NoModifier and key in (Qt.Key_PageUp, Qt.Key_PageDown) \
+                        and self._kind in NAVIGATION_KINDS:
+                    step = -1 if key == Qt.Key_PageUp else 1
+                elif mods == Qt.NoModifier and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) \
+                        and (self._kind in NAVIGATION_KINDS or self._kind == 'state'):
+                    step = -1 if key in (Qt.Key_Left, Qt.Key_Up) else 1
+                if step:
+                    self._navigate(step)
+                    return True
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):
@@ -1102,13 +1555,55 @@ class PreviewDialog(QDialog):
             return
         super().keyPressEvent(event)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, '_faded', False):
+            self._faded = True
+            self._fade = fade_in(self)
+
     def closeEvent(self, event):
+        self._generation += 1
         QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)
+
+    def _show_state(self, icon, title, message, offer_open=True):
+        self._kind = 'state'
+        self.text.hide()
+        self.search_bar.hide()
+        self.search_bar.setEnabled(False)
+        self.controls.hide()
+        for shortcut in (self._search_shortcut, self._previous_shortcut, self._next_shortcut):
+            shortcut.setEnabled(False)
+        color = theme.color('fg-muted') or '#808080'
+        self.state_icon.setPixmap(make_icon(icon, color, 44).pixmap(44, 44))
+        self.state_title.setText(title)
+        self.state_message.setText(message)
+        self.state_open.setVisible(offer_open and can_open_default(self._path))
+        self.state_reveal.setVisible(os.path.exists(self._path))
+        self.state_panel.show()
+
+    def _load_thumbnail(self):
+        loader = _PageLoader()
+        loader.completed.connect(self._thumbnail_ready)
+        loader.failed.connect(self._thumbnail_failed)
+        self._thumb_loader = loader
+        _spawn(loader, loader.run, _shell_thumbnail, self._path, ())
+
+    def _thumbnail_ready(self, _request, image):
+        if self.sender() is not self._thumb_loader or self._kind != 'media' or image.isNull():
+            return
+        self.thumbnail.setPixmap(QPixmap.fromImage(image))
+        self.thumbnail.setAccessibleName(tr("缩略图"))
+        self.thumbnail.show()
+
+    def _thumbnail_failed(self, _request, error):
+        debug_print(f"[Preview] thumbnail unavailable: {error}")
 
     def _loaded(self, result):
         kind, content, notice = result
         self._kind = kind
+        self.state_panel.hide()
+        self.text.show()
         self._reset_search()
         self._notice = notice
         self.status.setText(notice)
@@ -1148,7 +1643,9 @@ class PreviewDialog(QDialog):
         elif kind == 'sheet':
             self.text.hide()
             self._sheets = content
+            self.sheets.blockSignals(True)
             self.sheets.addItems([sheet[0] for sheet in content])
+            self.sheets.blockSignals(False)
             self._show_sheet(0)
             self.table.show()
         elif kind == 'records':
@@ -1186,14 +1683,19 @@ class PreviewDialog(QDialog):
                 field.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
                 field.setWordWrap(True)
                 self.info_fields.addRow(label + ':', field)
-            details = '\n'.join(f'{label}: {value}' for label, value in content)
-            self.copy_info.clicked.connect(lambda: QApplication.clipboard().setText(details))
+            self._details = '\n'.join(f'{label}: {value}' for label, value in content)
             self.info_panel.show()
+            if kind == 'media':
+                self._load_thumbnail()
+        elif kind == 'text' and not content:
+            self._show_state('empty', tr("没有可显示的内容"), notice or tr("文件为空。"), offer_open=False)
+            self.wrap.hide()
         else:
             self.text.setPlainText(content)
             if kind == 'text' and tr("仅显示文件末尾部分。") in notice:
                 self.text.moveCursor(QTextCursor.End)
                 self.text.ensureCursorVisible()
+        self._update_actions()
 
     def _size_image(self):
         pixmap = self.image.pixmap()
@@ -1219,7 +1721,7 @@ class PreviewDialog(QDialog):
             self._original_loader = _PageLoader()
             self._original_loader.completed.connect(self._original_ready)
             self._original_loader.failed.connect(self._original_failed)
-            threading.Thread(target=self._original_loader.run, args=(_read_image, self._path, (True,)), daemon=True).start()
+            _spawn(self._original_loader, self._original_loader.run, _read_image, self._path, (True,))
         else:
             self._image_fitted = not self._image_fitted
             self._size_image()
@@ -1301,7 +1803,7 @@ class PreviewDialog(QDialog):
         self._hex_loader = _PageLoader()
         self._hex_loader.completed.connect(self._hex_ready)
         self._hex_loader.failed.connect(self._hex_failed)
-        threading.Thread(target=self._hex_loader.run, args=(read_hex_page, self._path, (offset,)), daemon=True).start()
+        _spawn(self._hex_loader, self._hex_loader.run, read_hex_page, self._path, (offset,))
 
     def _hex_ready(self, request, page):
         self._show_hex_page(page)
@@ -1324,12 +1826,22 @@ class PreviewDialog(QDialog):
             return
         self._reset_search()
         _name, rows, columns, cells = self._sheets[index]
+        self.table.setSortingEnabled(False)
         self.table.clear()
         self.table.setRowCount(rows)
         self.table.setColumnCount(columns)
         self.table.setHorizontalHeaderLabels([_column_letter(index + 1) for index in range(columns)])
+        sortable = self._sheet_notice is not None
+        item_class = _SortItem if sortable else QTableWidgetItem
         for row, column, value in cells:
-            self.table.setItem(row, column, QTableWidgetItem(value))
+            self.table.setItem(row, column, item_class(value))
+        if sortable:
+            header = self.table.horizontalHeader()
+            header.setSectionsClickable(True)
+            header.setSortIndicatorShown(True)
+            header.setSortIndicator(-1, Qt.AscendingOrder)
+            self.table.setSortingEnabled(True)
+            header.setToolTip(tr("点击列标题排序"))
         if self._sheet_notice is None:
             self._notice = (tr("只显示单元格内容；样式、图表和图片可能不同。") + ' ' +
                             tr("每表最多显示前 200 行、50 列，最多 30 个工作表。"))
@@ -1366,9 +1878,8 @@ class PreviewDialog(QDialog):
         self._pdf_loader = _PageLoader()
         self._pdf_loader.completed.connect(self._pdf_page_loaded)
         self._pdf_loader.failed.connect(self._pdf_page_failed)
-        self._pdf_thread = threading.Thread(target=self._pdf_loader.run,
-                                            args=(_render_pdf_page, self._path, self._pdf_requested), daemon=True)
-        self._pdf_thread.start()
+        self._pdf_thread = _spawn(self._pdf_loader, self._pdf_loader.run,
+                                  _render_pdf_page, self._path, self._pdf_requested)
 
     def _pdf_page_loaded(self, request, result):
         self._pdf_rendering = False
@@ -1408,9 +1919,7 @@ class PreviewDialog(QDialog):
             self._pdf_text_loader = _Loader()
             self._pdf_text_loader.completed.connect(self._pdf_text_ready)
             self._pdf_text_loader.failed.connect(self._pdf_text_failed)
-            self._pdf_text_thread = threading.Thread(target=self._pdf_text_loader.run_pdf_text,
-                                                     args=(self._path,), daemon=True)
-            self._pdf_text_thread.start()
+            self._pdf_text_thread = _spawn(self._pdf_text_loader, self._pdf_text_loader.run_pdf_text, self._path)
 
     def _pdf_text_ready(self, result):
         _kind, content, notice = result
@@ -1436,9 +1945,10 @@ class PreviewDialog(QDialog):
         self.search.setFocus()
 
     def _failed(self, message):
-        self.status.setText(tr("预览失败：{}").format(message))
-        self.search_bar.hide()
-        self.search_bar.setEnabled(False)
+        self.status.setText('')
+        self._show_state('warning', tr("无法预览此文件"), message)
+        self._notice = ''
+        self._update_actions()
 
     def _reset_search(self):
         self._search_fresh = True

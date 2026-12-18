@@ -324,7 +324,9 @@ class OcrTests(unittest.TestCase):
 
     def test_dynamic_ocr_labels_are_translated(self):
         labels = [label for _code, label in ocr.LANGUAGES]
-        labels.extend(label for _name, _glyph, label in screenshot.ACTIONS)
+        labels.extend(label for _name, _icon, label in screenshot.ACTIONS)
+        labels.extend(label for _name, _icon, label in screenshot.TOOLS)
+        labels.extend(label for _name, _icon, label in screenshot.PIN_ACTIONS)
         self.assertTrue(all(label in _LANG_EN for label in labels))
 
 

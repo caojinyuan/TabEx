@@ -25,7 +25,15 @@ from . import theme as _theme
 from .debuglog import debug_print
 from .i18n import tr
 from .menus import exec_menu
+from .motion import fade_in
 from .ocr import LANGUAGES, OcrWorker
+from .screenshot_annotate import (  # noqa: F401  (re-exported for callers and tests)
+    ACCENT, AnnotationMixin, MOSAIC_BLOCK, PALETTE, WIDTHS, _Item, _TextInput, _contrast, _paint_item, _polyline,
+    _rect_between, _text_font,
+)
+from .screenshot_beautify import beautify_pixmap, normalize as normalize_beautify
+from .screenshot_icons import make_icon
+from .screenshot_toolbar import ACTIONS, PIN_ACTIONS, TOOLS, _Toolbar  # noqa: F401
 from .scroll_capture import ScrollCapture
 
 
@@ -35,21 +43,7 @@ HANDLE_CURSORS = {
     'tl': Qt.SizeFDiagCursor, 'br': Qt.SizeFDiagCursor, 'tr': Qt.SizeBDiagCursor, 'bl': Qt.SizeBDiagCursor,
     't': Qt.SizeVerCursor, 'b': Qt.SizeVerCursor, 'l': Qt.SizeHorCursor, 'r': Qt.SizeHorCursor,
 }
-ACCENT = QColor('#2f8cff')
-PALETTE = ('#FF3B30', '#FF9500', '#FFCC00', '#34C759', '#0A84FF', '#FFFFFF', '#000000')
-WIDTHS = (2, 4, 6)
-TOOLS = (
-    ('rect', '▭', '矩形'), ('ellipse', '◯', '椭圆'), ('arrow', '↗', '箭头'), ('pen', '✎', '画笔'),
-    ('mosaic', '▦', '马赛克'), ('text', 'A', '文字'), ('number', '①', '序号'),
-)
-ACTIONS = (
-    ('undo', '↶', '撤销 (Ctrl+Z)'), ('pin', '📌', '贴图 (F3)'), ('save', '💾', '保存 (Ctrl+S)'),
-    ('save_default', '📥', '默认保存并复制文件路径'),
-    ('scroll', '↕', '长截图'),
-    ('ocr', 'OCR', '离线文字识别 (Ctrl+T)'),
-    ('history', '▤', '截图历史图库'), ('cancel', '✕', '取消 (Esc)'), ('copy', '✓', '复制到剪贴板 (Enter)'),
-)
-MOSAIC_BLOCK = 10
+SNAP_DISTANCE = 8
 MAGNIFIER_GRID = 15
 MAGNIFIER_ZOOM = 8
 FAST_SWEEP_SPEED = 2.0  # 逻辑像素/毫秒：超过即视为快速划过
@@ -140,227 +134,9 @@ class _ScreenMap:
         return (round(self.geometry.x() + point.x() * self.dpr), round(self.geometry.y() + point.y() * self.dpr))
 
 
-# ---------------------------------------------------------------- 标注
-
-class _Item:
-    def __init__(self, kind, color, width, point):
-        self.kind = kind
-        self.color = QColor(color)
-        self.width = width
-        self.p1 = QPointF(point)
-        self.p2 = QPointF(point)
-        self.points = [QPointF(point)]
-        self.text = ''
-        self.number = 0
-
-
-def _rect_between(a, b):
-    """两点之间的矩形，宽高等于坐标差（QRect(QPoint, QPoint) 会多算 1 像素）。"""
-    return QRect(min(a.x(), b.x()), min(a.y(), b.y()), abs(a.x() - b.x()), abs(a.y() - b.y()))
-
-
-def _contrast(color):
-    return QColor('#000000') if color.lightness() > 170 else QColor('#FFFFFF')
-
-
-def _text_pixels(width):
-    return 10 + width * 3
-
-
-def _text_font(width):
-    font = QFont('Microsoft YaHei UI')
-    font.setPixelSize(_text_pixels(width))
-    return font
-
-
-def _polyline(points):
-    path = QPainterPath(points[0])
-    for point in points[1:]:
-        path.lineTo(point)
-    if len(points) == 1:
-        path.lineTo(QPointF(points[0].x() + 0.01, points[0].y()))
-    return path
-
-
-def _paint_arrow(painter, item):
-    a, b = item.p1, item.p2
-    dx, dy = b.x() - a.x(), b.y() - a.y()
-    length = math.hypot(dx, dy)
-    if length < 1:
-        return
-    ux, uy = dx / length, dy / length
-    head = min(length, max(12.0, item.width * 4.5))
-    half = head * 0.45
-    base = QPointF(b.x() - ux * head, b.y() - uy * head)
-    painter.setPen(QPen(item.color, item.width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    painter.drawLine(a, base)
-    painter.setBrush(item.color)
-    painter.drawPolygon(QPolygonF([b, QPointF(base.x() - uy * half, base.y() + ux * half),
-                                   QPointF(base.x() + uy * half, base.y() - ux * half)]))
-
-
-def _paint_item(painter, item, mosaic):
-    """painter 使用叠加层逻辑坐标；最终输出时由调用方设置平移/缩放。"""
-    painter.save()
-    painter.setRenderHint(QPainter.Antialiasing, True)
-    kind = item.kind
-    if kind in ('rect', 'ellipse'):
-        painter.setPen(QPen(item.color, item.width, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
-        painter.setBrush(Qt.NoBrush)
-        rect = QRectF(item.p1, item.p2).normalized()
-        painter.drawRect(rect) if kind == 'rect' else painter.drawEllipse(rect)
-    elif kind == 'arrow':
-        _paint_arrow(painter, item)
-    elif kind == 'pen':
-        painter.setPen(QPen(item.color, item.width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawPath(_polyline(item.points))
-    elif kind == 'mosaic':
-        if mosaic is not None:
-            stroker = QPainterPathStroker()
-            stroker.setWidth(item.width * 5 + 6)
-            stroker.setCapStyle(Qt.RoundCap)
-            stroker.setJoinStyle(Qt.RoundJoin)
-            painter.setClipPath(stroker.createStroke(_polyline(item.points)), Qt.IntersectClip)
-            painter.drawPixmap(0, 0, mosaic)
-    elif kind == 'text':
-        font = _text_font(item.width)
-        painter.setFont(font)
-        painter.setPen(item.color)
-        painter.drawText(QPointF(item.p1.x(), item.p1.y() + QFontMetricsF(font).ascent()), item.text)
-    elif kind == 'number':
-        radius = 9 + item.width * 2
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(item.color)
-        painter.drawEllipse(item.p1, radius, radius)
-        font = QFont('Segoe UI')
-        font.setPixelSize(int(radius * 1.15))
-        font.setBold(True)
-        painter.setFont(font)
-        painter.setPen(_contrast(item.color))
-        painter.drawText(QRectF(item.p1.x() - radius, item.p1.y() - radius, radius * 2, radius * 2),
-                         Qt.AlignCenter, str(item.number))
-    painter.restore()
-
-
-# ---------------------------------------------------------------- 工具栏
-
-class _Toolbar(QFrame):
-    toolChanged = pyqtSignal(str)
-    colorChanged = pyqtSignal(QColor)
-    widthChanged = pyqtSignal(int)
-    actionTriggered = pyqtSignal(str)
-
-    def __init__(self, parent, color, width):
-        super().__init__(parent)
-        self.setObjectName('screenshotToolbar')
-        self.setAttribute(Qt.WA_NoMousePropagation, True)
-        self.setCursor(Qt.ArrowCursor)
-        self.setStyleSheet(
-            "#screenshotToolbar { background: #ffffff; border: 1px solid #c8c8c8; border-radius: 4px; }"
-            "QToolButton { border: 1px solid transparent; border-radius: 3px; color: #202020; font-size: 15px; "
-            "font-family: 'Segoe UI Symbol', 'Segoe UI Emoji', 'Microsoft YaHei UI'; }"
-            "QToolButton:hover { background: #e8f0fe; }"
-            "QToolButton:checked { background: #cfe3ff; border-color: #2f8cff; }"
-            "QToolButton:disabled { color: #b0b0b0; }")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(4)
-        self._options = QWidget(self)
-        options_layout = QHBoxLayout(self._options)
-        options_layout.setContentsMargins(0, 0, 0, 0)
-        options_layout.setSpacing(3)
-        self._color_buttons, self._width_buttons, self._tool_buttons = [], [], {}
-        for value in PALETTE:
-            button = self._button('', '', checkable=True)
-            button.setFixedSize(22, 22)
-            button.setStyleSheet(f"QToolButton {{ background: {value}; border: 1px solid #909090; border-radius: 3px; }}"
-                                 "QToolButton:checked { border: 2px solid #2f8cff; }")
-            button.setChecked(value.lower() == color.name().lower())
-            button.clicked.connect(lambda _checked, v=value: self._pick_color(v))
-            self._color_buttons.append(button)
-            options_layout.addWidget(button)
-        options_layout.addSpacing(8)
-        for size, value in zip((8, 12, 16), WIDTHS):
-            button = self._button('●', '', checkable=True)
-            button.setStyleSheet(f"QToolButton {{ font-size: {size}px; }}")
-            button.setChecked(value == width)
-            button.clicked.connect(lambda _checked, v=value: self._pick_width(v))
-            self._width_buttons.append(button)
-            options_layout.addWidget(button)
-        options_layout.addStretch(1)
-        layout.addWidget(self._options)
-        row = QHBoxLayout()
-        row.setSpacing(2)
-        for name, glyph, label in TOOLS:
-            button = self._button(glyph, label, checkable=True)
-            button.clicked.connect(lambda checked, n=name: self._pick_tool(n, checked))
-            self._tool_buttons[name] = button
-            row.addWidget(button)
-        row.addSpacing(8)
-        self._action_buttons = {}
-        for name, glyph, label in ACTIONS:
-            button = self._button(glyph, label)
-            if name == 'ocr':
-                button.setFixedWidth(42)
-            button.clicked.connect(lambda _checked, n=name: self.actionTriggered.emit(n))
-            self._action_buttons[name] = button
-            row.addWidget(button)
-        self._action_buttons['undo'].setEnabled(False)
-        layout.addLayout(row)
-        self._options.setVisible(False)
-        self.adjustSize()
-
-    def _button(self, text, tooltip, checkable=False):
-        button = QToolButton(self)
-        button.setText(text)
-        button.setToolTip(tr(tooltip) if tooltip else '')
-        button.setCheckable(checkable)
-        button.setFixedSize(30, 30)
-        button.setFocusPolicy(Qt.NoFocus)
-        return button
-
-    def _pick_tool(self, name, checked):
-        for other, button in self._tool_buttons.items():
-            button.setChecked(checked and other == name)
-        self._options.setVisible(checked)
-        self.adjustSize()
-        self.toolChanged.emit(name if checked else '')
-
-    def _pick_color(self, value):
-        for button, candidate in zip(self._color_buttons, PALETTE):
-            button.setChecked(candidate == value)
-        self.colorChanged.emit(QColor(value))
-
-    def _pick_width(self, value):
-        for button, candidate in zip(self._width_buttons, WIDTHS):
-            button.setChecked(candidate == value)
-        self.widthChanged.emit(value)
-
-    def set_can_undo(self, enabled):
-        self._action_buttons['undo'].setEnabled(enabled)
-
-
-class _TextInput(QLineEdit):
-    committed = pyqtSignal()
-    cancelled = pyqtSignal()
-
-    def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self.committed.emit()
-        elif event.key() == Qt.Key_Escape:
-            self.cancelled.emit()
-        else:
-            super().keyPressEvent(event)
-
-    def focusOutEvent(self, event):
-        super().focusOutEvent(event)
-        self.committed.emit()
-
-
 # ---------------------------------------------------------------- 叠加层
 
-class ScreenshotOverlay(QWidget):
+class ScreenshotOverlay(AnnotationMixin, QWidget):
     closed = pyqtSignal()
 
     def __init__(self, controller, screen, shot, windows):
@@ -371,7 +147,6 @@ class ScreenshotOverlay(QWidget):
         self._shot = shot
         self._image = shot.toImage()
         self._windows = windows
-        self._mosaic = None
         self._sel = None
         self._drag_rect = None
         self._chain, self._chain_index, self._chain_kinds = [], 0, []
@@ -380,13 +155,13 @@ class ScreenshotOverlay(QWidget):
         self._press_pos = QPoint()
         self._orig = QRect()
         self._cursor_pos = QPoint(-1, -1)
-        self._items = []
-        self._draft = None
-        self._tool = ''
-        self._color = QColor(PALETTE[0])
-        self._width = WIDTHS[1]
+        self._init_annotations()
         self._toolbar = None
-        self._text_edit = None
+        self._ratio = 0.0
+        self._mods = Qt.NoModifier
+        self._snap_lines = None
+        self._snap_guides = []
+        self._beautify = self._load_beautify()
         self._scroll_capture = None
         self._hex_format = True
         self._flash = ''
@@ -429,6 +204,178 @@ class ScreenshotOverlay(QWidget):
         if self._chain:
             return self._chain[self._chain_index]
         return None
+
+    # -- 标注宿主钩子
+    def _effect_source(self):
+        return self._image, self._map.dpr
+
+    def _on_history_changed(self):
+        if self._toolbar is not None:
+            self._toolbar.set_history(self.can_undo(), self.can_redo())
+
+    def _on_item_selected(self, item):
+        if self._toolbar is None:
+            return
+        if item is None:
+            self._toolbar.set_selected_kind('')
+        else:
+            self._toolbar.set_selected_kind(item.kind, item.color, item.width)
+        self._place_toolbar()
+
+    def _load_beautify(self):
+        getter = getattr(self._controller, 'beautify_options', None)
+        try:
+            return normalize_beautify(getter() if callable(getter) else None)
+        except Exception as error:
+            debug_print(f"[Screenshot] beautify options unavailable: {error}")
+            return normalize_beautify(None)
+
+    # -- 边缘吸附
+    def _snap_targets(self):
+        if self._snap_lines is None:
+            xs, ys = {0, self.width()}, {0, self.height()}
+            for _hwnd, rect in self._windows:
+                widget_rect = self._map.rect_to_widget(rect)
+                xs.update((widget_rect.left(), widget_rect.right() + 1))
+                ys.update((widget_rect.top(), widget_rect.bottom() + 1))
+            self._snap_lines = (sorted(xs), sorted(ys))
+        return self._snap_lines
+
+    def _snap_axis(self, value, lines):
+        best, distance = None, SNAP_DISTANCE + 1
+        for line in lines:
+            gap = abs(line - value)
+            if gap < distance:
+                best, distance = line, gap
+        return best if best is not None and distance <= SNAP_DISTANCE else None
+
+    def _snap_enabled(self):
+        return not (self._mods & Qt.AltModifier)
+
+    def _snap_point(self, pos):
+        self._snap_guides = []
+        if not self._snap_enabled():
+            return pos
+        xs, ys = self._snap_targets()
+        x, y = pos.x(), pos.y()
+        snapped_x, snapped_y = self._snap_axis(x, xs), self._snap_axis(y, ys)
+        if snapped_x is not None:
+            x = snapped_x
+            self._snap_guides.append(('v', x))
+        if snapped_y is not None:
+            y = snapped_y
+            self._snap_guides.append(('h', y))
+        return QPoint(x, y)
+
+    def _snap_move(self, rect):
+        self._snap_guides = []
+        if not self._snap_enabled():
+            return rect
+        xs, ys = self._snap_targets()
+        dx = dy = None
+        for edge in (rect.left(), rect.right() + 1):
+            line = self._snap_axis(edge, xs)
+            if line is not None and (dx is None or abs(line - edge) < abs(dx)):
+                dx = line - edge
+        for edge in (rect.top(), rect.bottom() + 1):
+            line = self._snap_axis(edge, ys)
+            if line is not None and (dy is None or abs(line - edge) < abs(dy)):
+                dy = line - edge
+        moved = rect.translated(dx or 0, dy or 0)
+        if dx is not None:
+            edge = moved.left() if abs(moved.left() - rect.left() - dx) == 0 and self._snap_axis(rect.left(), xs) is not None \
+                else moved.right() + 1
+            self._snap_guides.append(('v', edge))
+        if dy is not None:
+            edge = moved.top() if self._snap_axis(rect.top(), ys) is not None else moved.bottom() + 1
+            self._snap_guides.append(('h', edge))
+        return moved
+
+    # -- 比例与精确尺寸
+    def _active_ratio(self, fallback=0.0):
+        if self._ratio:
+            return self._ratio
+        if self._mods & Qt.ShiftModifier:
+            return fallback or 1.0
+        return 0.0
+
+    @staticmethod
+    def _fit_ratio(width, height, ratio, bounds_w, bounds_h):
+        """在给定宽高内按比例缩小到不超过边界。"""
+        width, height = max(1.0, width), max(1.0, width / ratio)
+        scale = min(1.0, bounds_w / width, bounds_h / height)
+        return max(1, round(width * scale)), max(1, round(height * scale))
+
+    def _sync_geometry(self):
+        if self._toolbar is None or self._sel is None:
+            return
+        source = self._source_rect()
+        self._toolbar.set_geometry(source.x(), source.y(), source.width(), source.height(),
+                                   self._shot.width(), self._shot.height())
+
+    def _on_geometry_edited(self, x, y, width, height):
+        if self._sel is None:
+            return
+        dpr = self._map.dpr
+        current = self._source_rect()
+        if self._ratio:
+            if width != current.width():
+                height = max(1, round(width / self._ratio))
+            elif height != current.height():
+                width = max(1, round(height * self._ratio))
+        width, height = max(1, width), max(1, height)
+        rect = QRect(round(x / dpr), round(y / dpr), max(1, round(width / dpr)), max(1, round(height / dpr)))
+        bounds = self.rect()
+        rect.setWidth(min(rect.width(), bounds.width()))
+        rect.setHeight(min(rect.height(), bounds.height()))
+        rect.moveLeft(max(0, min(rect.left(), bounds.width() - rect.width())))
+        rect.moveTop(max(0, min(rect.top(), bounds.height() - rect.height())))
+        self._sel = rect
+        self._place_toolbar()
+        self._sync_geometry()
+        self.update()
+
+    def _on_ratio(self, ratio):
+        self._ratio = float(ratio or 0.0)
+        if not self._ratio or self._sel is None:
+            return
+        bounds = self.rect()
+        width, height = self._fit_ratio(self._sel.width(), self._sel.height(), self._ratio,
+                                        bounds.width(), bounds.height())
+        rect = QRect(self._sel.left(), self._sel.top(), width, height)
+        rect.moveLeft(max(0, min(rect.left(), bounds.width() - width)))
+        rect.moveTop(max(0, min(rect.top(), bounds.height() - height)))
+        self._sel = rect
+        self._place_toolbar()
+        self._sync_geometry()
+        self.update()
+
+    def _on_beautify(self, options):
+        self._beautify = normalize_beautify(options)
+        setter = getattr(self._controller, 'set_beautify_options', None)
+        if callable(setter):
+            try:
+                setter(dict(self._beautify))
+            except Exception as error:
+                debug_print(f"[Screenshot] beautify options not saved: {error}")
+
+    def _constrain_drag(self, anchor, pos):
+        """拖拽框选时按固定比例（或按住 Shift 的正方形）约束。"""
+        ratio = self._active_ratio()
+        if not ratio:
+            return pos
+        dx, dy = pos.x() - anchor.x(), pos.y() - anchor.y()
+        width, height = abs(dx), abs(dy)
+        if width / ratio >= height:
+            height = width / ratio
+        else:
+            width = height * ratio
+        bounds = self.rect()
+        sign_x, sign_y = (1 if dx >= 0 else -1), (1 if dy >= 0 else -1)
+        room_x = (bounds.width() - anchor.x()) if sign_x > 0 else anchor.x()
+        room_y = (bounds.height() - anchor.y()) if sign_y > 0 else anchor.y()
+        scale = min(1.0, room_x / max(width, 1), room_y / max(height, 1))
+        return QPoint(round(anchor.x() + sign_x * width * scale), round(anchor.y() + sign_y * height * scale))
 
     def _update_hover(self):
         """层级链：整屏 → 顶层窗口 → 逐级子控件。默认自动高亮光标下最内层的控件；
@@ -494,6 +441,7 @@ class ScreenshotOverlay(QWidget):
         moved.moveTop(max(0, min(moved.top(), bounds.height() - moved.height())))
         self._sel = moved
         self._place_toolbar()
+        self._sync_geometry()
         self.update()
 
     def _handle_points(self):
@@ -517,27 +465,14 @@ class ScreenshotOverlay(QWidget):
         if hit in HANDLE_CURSORS:
             self.setCursor(HANDLE_CURSORS[hit])
         elif hit == 'move':
-            self.setCursor(Qt.CrossCursor if self._tool else Qt.SizeAllCursor)
+            if self._tool:
+                self.setCursor(Qt.CrossCursor)
+            elif self._item_at(pos) is not None:
+                self.setCursor(Qt.PointingHandCursor)
+            else:
+                self.setCursor(Qt.SizeAllCursor)
         else:
             self.setCursor(Qt.ArrowCursor if self._sel is not None else Qt.CrossCursor)
-
-    # -- 绘制
-    def _mosaic_pixmap(self):
-        if self._mosaic is None:
-            width, height = self._image.width(), self._image.height()
-            small = self._image.scaled(max(1, width // MOSAIC_BLOCK), max(1, height // MOSAIC_BLOCK),
-                                       Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            pixmap = QPixmap.fromImage(small.scaled(width, height, Qt.IgnoreAspectRatio, Qt.FastTransformation))
-            pixmap.setDevicePixelRatio(self._map.dpr)
-            self._mosaic = pixmap
-        return self._mosaic
-
-    def _paint_items(self, painter):
-        mosaic = self._mosaic_pixmap() if any(i.kind == 'mosaic' for i in self._items + ([self._draft] if self._draft else [])) else None
-        for item in self._items:
-            _paint_item(painter, item, mosaic)
-        if self._draft is not None:
-            _paint_item(painter, self._draft, mosaic)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -558,6 +493,15 @@ class ScreenshotOverlay(QWidget):
             painter.setPen(QPen(ACCENT, 2))
             painter.setBrush(Qt.NoBrush)
             painter.drawRect(QRectF(rect).adjusted(-1, -1, 1, 1))
+            if self._snap_guides:
+                guide = QPen(QColor(255, 80, 120, 220), 1, Qt.DashLine)
+                painter.setPen(guide)
+                for orientation, value in self._snap_guides:
+                    if orientation == 'v':
+                        painter.drawLine(value, 0, value, self.height())
+                    else:
+                        painter.drawLine(0, value, self.width(), value)
+                painter.setPen(QPen(ACCENT, 2))
             hovering = self._sel is None and self._drag_rect is None and bool(self._chain)
             self._paint_size_label(painter, rect, self._chain_kinds[self._chain_index] if hovering and self._chain_kinds else '')
             if self._sel is not None:
@@ -651,6 +595,7 @@ class ScreenshotOverlay(QWidget):
     # -- 鼠标
     def mousePressEvent(self, event):
         pos = event.pos()
+        self._mods = event.modifiers()
         self.setFocus()
         if event.button() == Qt.RightButton:
             self._reset_or_close()
@@ -658,42 +603,51 @@ class ScreenshotOverlay(QWidget):
         if event.button() != Qt.LeftButton:
             return
         if self._sel is None:
-            self._press_pos, self._mode, self._drag_rect = pos, 'select', None
+            self._press_pos, self._mode, self._drag_rect = self._snap_point(pos), 'select', None
+            self._snap_guides = []
             return
         hit = self._hit_test(pos)
         if hit in HANDLE_CURSORS:
+            self._finish_text(True)
             self._mode, self._handle, self._orig = 'resize', hit, QRect(self._sel)
         elif hit == 'move':
-            if self._tool:
-                self._start_draw(pos)
-            else:
-                self._mode, self._press_pos, self._orig = 'move', pos, QRect(self._sel)
+            if self._ann_press(pos):
+                return
+            self._mode, self._press_pos, self._orig = 'move', pos, QRect(self._sel)
 
     def mouseDoubleClickEvent(self, event):
-        if (event.button() == Qt.LeftButton and self._sel is not None and not self._tool
-                and self._sel.contains(event.pos())):
-            self._perform('copy')
+        if event.button() == Qt.LeftButton and self._sel is not None and not self._tool \
+                and self._sel.contains(event.pos()):
+            item = self._item_at(event.pos())
+            if item is not None and item.kind == 'text':
+                self._edit_text_item(item)
+            elif item is None:
+                self._perform('copy')
         else:
             self.mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
         pos = event.pos()
+        self._mods = event.modifiers()
         self._cursor_pos = pos
         bounds = self.rect()
         if self._mode == 'select':
             if self._drag_rect is not None or (pos - self._press_pos).manhattanLength() > 4:
-                self._drag_rect = _rect_between(self._press_pos, pos).intersected(bounds)
+                end = self._constrain_drag(self._press_pos, self._snap_point(pos))
+                self._drag_rect = _rect_between(self._press_pos, end).intersected(bounds)
         elif self._mode == 'move':
             moved = self._orig.translated(pos - self._press_pos)
             moved.moveLeft(max(0, min(moved.left(), bounds.width() - moved.width())))
             moved.moveTop(max(0, min(moved.top(), bounds.height() - moved.height())))
-            self._sel = moved
+            self._sel = self._snap_move(moved)
             self._place_toolbar()
+            self._sync_geometry()
         elif self._mode == 'resize':
             self._resize(pos)
             self._place_toolbar()
-        elif self._mode == 'draw':
-            self._extend_draft(pos)
+            self._sync_geometry()
+        elif self._mode in ('draw', 'item-move', 'erase'):
+            self._ann_move(pos)
         elif self._sel is None:
             self._track_speed(pos)
             self._update_hover()
@@ -705,6 +659,7 @@ class ScreenshotOverlay(QWidget):
         if event.button() != Qt.LeftButton:
             return
         mode, self._mode = self._mode, None
+        self._snap_guides = []
         if mode == 'select':
             candidate = self._drag_rect
             if candidate is None and self._chain:
@@ -713,10 +668,11 @@ class ScreenshotOverlay(QWidget):
             if candidate is not None and candidate.width() >= MIN_SELECTION and candidate.height() >= MIN_SELECTION:
                 self._sel = QRect(candidate)
                 self._show_toolbar()
-        elif mode == 'draw':
-            self._commit_draft()
+        elif mode in ('draw', 'item-move', 'erase'):
+            self._ann_release(mode)
         elif mode in ('move', 'resize'):
             self._place_toolbar()
+            self._sync_geometry()
         self.update()
 
     def wheelEvent(self, event):
@@ -724,22 +680,72 @@ class ScreenshotOverlay(QWidget):
 
     def _resize(self, pos):
         bounds = self.rect()
+        pos = self._snap_point(pos)
         x = max(0, min(pos.x(), bounds.width()))
         y = max(0, min(pos.y(), bounds.height()))
+        handle = self._handle
+        ratio = self._active_ratio(self._orig.width() / max(1, self._orig.height()))
+        if ratio:
+            self._sel = self._resize_with_ratio(x, y, ratio)
+            return
         rect = QRect(self._orig)
-        if 'l' in self._handle:
+        if 'l' in handle:
             rect.setLeft(x)
-        if 'r' in self._handle:
+        if 'r' in handle:
             rect.setRight(x - 1)
-        if 't' in self._handle:
+        if 't' in handle:
             rect.setTop(y)
-        if 'b' in self._handle:
+        if 'b' in handle:
             rect.setBottom(y - 1)
         self._sel = rect.normalized()
 
+    def _resize_with_ratio(self, x, y, ratio):
+        bounds, orig, handle = self.rect(), self._orig, self._handle
+        left, top, right, bottom = orig.left(), orig.top(), orig.right() + 1, orig.bottom() + 1
+        if len(handle) == 2:
+            anchor_x = right if 'l' in handle else left
+            anchor_y = bottom if 't' in handle else top
+            width, height = abs(x - anchor_x), abs(y - anchor_y)
+            if width / ratio >= height:
+                height = width / ratio
+            else:
+                width = height * ratio
+            sign_x = -1 if 'l' in handle else 1
+            sign_y = -1 if 't' in handle else 1
+            room_x = anchor_x if sign_x < 0 else bounds.width() - anchor_x
+            room_y = anchor_y if sign_y < 0 else bounds.height() - anchor_y
+            scale = min(1.0, room_x / max(width, 1), room_y / max(height, 1))
+            width, height = max(1, round(width * scale)), max(1, round(height * scale))
+            new_x = anchor_x + sign_x * width
+            new_y = anchor_y + sign_y * height
+            return QRect(min(anchor_x, new_x), min(anchor_y, new_y), width, height)
+        centre_x, centre_y = (left + right) / 2, (top + bottom) / 2
+        if handle in ('l', 'r'):
+            width = abs(x - (right if handle == 'l' else left))
+            height = width / ratio
+            width = min(width, bounds.width() - (0 if handle == 'l' else left) if handle == 'r' else right)
+            half = min(centre_y, bounds.height() - centre_y)
+            height = min(height, half * 2)
+            width = max(1, round(height * ratio))
+            height = max(1, round(height))
+            new_left = right - width if handle == 'l' else left
+            return QRect(new_left, round(centre_y - height / 2), width, height)
+        height = abs(y - (bottom if handle == 't' else top))
+        half = min(centre_x, bounds.width() - centre_x)
+        width = min(height * ratio, half * 2)
+        height = max(1, round(width / ratio))
+        width = max(1, round(width))
+        new_top = bottom - height if handle == 't' else top
+        return QRect(round(centre_x - width / 2), new_top, width, height)
+
     # -- 键盘
+    def keyReleaseEvent(self, event):
+        self._mods = event.modifiers()
+        super().keyReleaseEvent(event)
+
     def keyPressEvent(self, event):
         key, mods = event.key(), event.modifiers()
+        self._mods = mods
         ctrl = bool(mods & Qt.ControlModifier)
         if key == Qt.Key_Escape:
             self.close()
@@ -747,6 +753,8 @@ class ScreenshotOverlay(QWidget):
             self._select_full()
         elif self._sel is None and key in (Qt.Key_Up, Qt.Key_Down):
             self._step_level(-1 if key == Qt.Key_Up else 1)
+        elif self._sel is not None and self._mode is None and self._text_edit is None and self._ann_key(event):
+            pass
         elif (self._sel is not None and self._mode is None and self._text_edit is None
               and key in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)):
             step = 10 if mods & Qt.ShiftModifier else 1
@@ -784,94 +792,21 @@ class ScreenshotOverlay(QWidget):
         self._flash = ''
         self.update()
 
-    # -- 标注
-    def _start_draw(self, pos):
-        if self._tool == 'text':
-            self._begin_text(pos)
-            return
-        item = _Item(self._tool, self._color, self._width, pos)
-        if self._tool == 'number':
-            item.number = 1 + sum(1 for other in self._items if other.kind == 'number')
-            self._items.append(item)
-            self._sync_undo()
-            self.update()
-            return
-        self._draft, self._mode = item, 'draw'
-
-    def _extend_draft(self, pos):
-        draft = self._draft
-        if draft is None:
-            return
-        draft.p2 = QPointF(pos)
-        if draft.kind in ('pen', 'mosaic'):
-            draft.points.append(QPointF(pos))
-
-    def _commit_draft(self):
-        draft, self._draft = self._draft, None
-        if draft is None:
-            return
-        if draft.kind in ('rect', 'ellipse', 'arrow') and math.hypot(draft.p2.x() - draft.p1.x(),
-                                                                       draft.p2.y() - draft.p1.y()) < 3:
-            return
-        self._items.append(draft)
-        self._sync_undo()
-
-    def _undo(self):
-        if self._text_edit is not None:
-            return
-        if self._items:
-            self._items.pop()
-            self._sync_undo()
-            self.update()
-
-    def _sync_undo(self):
-        if self._toolbar is not None:
-            self._toolbar.set_can_undo(bool(self._items))
-
-    def _begin_text(self, pos):
-        self._finish_text(True)
-        font = _text_font(self._width)
-        edit = _TextInput(self)
-        edit.setFont(font)
-        edit.setFixedHeight(QFontMetrics(font).height() + 2)
-        edit.setStyleSheet(f"QLineEdit {{ background: rgba(255,255,255,70); color: {self._color.name()}; "
-                           f"border: 1px dashed {self._color.name()}; padding: 0px; margin: 0px; }}")
-        edit.setFixedWidth(80)
-        edit.move(pos)
-        edit.textChanged.connect(lambda text, e=edit: e.setFixedWidth(
-            min(max(80, QFontMetrics(e.font()).horizontalAdvance(text) + 14), max(80, self.width() - e.x()))))
-        edit.committed.connect(lambda: self._finish_text(True))
-        edit.cancelled.connect(lambda: self._finish_text(False))
-        self._text_edit = edit
-        edit.show()
-        edit.setFocus()
-
-    def _finish_text(self, commit):
-        edit, self._text_edit = self._text_edit, None
-        if edit is None:
-            return
-        text = edit.text().strip()
-        if commit and text:
-            item = _Item('text', self._color, self._width, edit.pos() + QPoint(2, 1))
-            item.text = text
-            item.color = QColor(self._color)
-            self._items.append(item)
-            self._sync_undo()
-        edit.hide()
-        edit.deleteLater()
-        self.setFocus()
-        self.update()
-
     # -- 工具栏
     def _show_toolbar(self):
         if self._toolbar is None:
-            self._toolbar = _Toolbar(self, self._color, self._width)
+            self._toolbar = _Toolbar(self, self._color, self._width, beautify=self._beautify)
             self._toolbar.toolChanged.connect(self._on_tool)
             self._toolbar.colorChanged.connect(self._on_color)
             self._toolbar.widthChanged.connect(self._on_width)
             self._toolbar.actionTriggered.connect(self._perform)
+            self._toolbar.geometryEdited.connect(self._on_geometry_edited)
+            self._toolbar.ratioChanged.connect(self._on_ratio)
+            self._toolbar.beautifyChanged.connect(self._on_beautify)
+            self._toolbar.set_history(self.can_undo(), self.can_redo())
         self._toolbar.show()
         self._place_toolbar()
+        self._sync_geometry()
         self.setCursor(Qt.ArrowCursor)
 
     def _place_toolbar(self):
@@ -896,9 +831,11 @@ class ScreenshotOverlay(QWidget):
 
     def _on_color(self, color):
         self._color = color
+        self._recolor_selected(color)
 
     def _on_width(self, width):
         self._width = width
+        self._rewidth_selected(width)
 
     def _reset_or_close(self):
         if self._sel is None and self._drag_rect is None:
@@ -906,8 +843,11 @@ class ScreenshotOverlay(QWidget):
             return
         self._finish_text(False)
         self._sel, self._drag_rect, self._mode, self._draft = None, None, None, None
+        self._selected = None
         self._items.clear()
+        self._reset_history()
         self._tool = ''
+        self._ratio = 0.0
         if self._toolbar is not None:
             self._toolbar.hide()
             self._toolbar.deleteLater()
@@ -968,15 +908,20 @@ class ScreenshotOverlay(QWidget):
             painter.translate(-source.x(), -source.y())
             painter.scale(dpr, dpr)
             painter.setClipRect(QRectF(source.x() / dpr, source.y() / dpr, source.width() / dpr, source.height() / dpr))
-            mosaic = self._mosaic_pixmap() if any(i.kind == 'mosaic' for i in self._items) else None
-            for item in self._items:
-                _paint_item(painter, item, mosaic)
+            self._paint_items_for_output(painter)
             painter.end()
         return result
 
     def _perform(self, action):
+        if action in ('geometry', 'beautify'):
+            if action == 'geometry':
+                self._sync_geometry()
+            return
         if action == 'undo':
             self._undo()
+            return
+        if action == 'redo':
+            self._redo()
             return
         if action == 'history':
             self._controller.show_history(self)
@@ -993,6 +938,7 @@ class ScreenshotOverlay(QWidget):
 
     def _export(self, action, pixmap):
         panel = self._scroll_capture
+        pixmap, margin = beautify_pixmap(pixmap, self._beautify)
         if action == 'copy':
             self._remember(pixmap)
             QApplication.clipboard().setPixmap(pixmap)
@@ -1028,9 +974,11 @@ class ScreenshotOverlay(QWidget):
                 panel.resume()
         elif action == 'pin':
             self._remember(pixmap)
-            pixmap.setDevicePixelRatio(self._map.dpr)
+            dpr = self._map.dpr
+            pixmap.setDevicePixelRatio(dpr)
             origin = self._map.geometry.topLeft()
-            self._controller.pin(pixmap, origin + self._sel.topLeft())
+            offset = QPoint(round(margin / dpr), round(margin / dpr))
+            self._controller.pin(pixmap, origin + self._sel.topLeft() - offset)
             self.close()
         elif action == 'ocr':
             self._remember(pixmap)
@@ -1136,6 +1084,12 @@ class ScreenshotHistoryStore:
 class ScreenshotHistoryDialog(QDialog):
     """截图历史浏览器：浏览、复制和手动删除截图。"""
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, '_faded', False):
+            self._faded = True
+            self._fade = fade_in(self)
+
     def __init__(self, store, parent=None):
         super().__init__(parent)
         self.store = store
@@ -1152,6 +1106,7 @@ class ScreenshotHistoryDialog(QDialog):
         body = QHBoxLayout()
         body.setSpacing(12)
         self.list = QListWidget(self)
+        self.list.setAccessibleName(tr("截图历史列表"))
         self.list.setMinimumWidth(270)
         self.list.setMaximumWidth(310)
         self.list.currentItemChanged.connect(self._selection_changed)
@@ -1159,6 +1114,7 @@ class ScreenshotHistoryDialog(QDialog):
         body.addWidget(self.list)
 
         self.preview = QLabel(self)
+        self.preview.setAccessibleName(tr("截图预览"))
         self.preview.setObjectName('tabexCard')
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumSize(400, 320)
@@ -1311,47 +1267,202 @@ class ScreenshotHistoryDialog(QDialog):
 
 # ---------------------------------------------------------------- 贴图
 
-class PinWindow(QWidget):
-    """悬浮在桌面上的截图：左键拖动，滚轮缩放，Ctrl+滚轮调透明度，双击/Esc 关闭，右键菜单。"""
+class PinWindow(AnnotationMixin, QWidget):
+    """悬浮在桌面上的截图：左键拖动，滚轮缩放，Ctrl+滚轮调透明度，双击/Esc 关闭；右键菜单可进入标注模式。"""
 
     def __init__(self, pixmap, position):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self._base = pixmap
         self._drag_offset = None
+        self._mode = None
+        self._editing = False
+        self._toolbar = None
+        self._init_annotations()
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName(tr("贴图"))
         dpr = pixmap.devicePixelRatio() or 1.0
         self._logical = (pixmap.width() / dpr, pixmap.height() / dpr)
         self.resize(max(1, round(self._logical[0])), max(1, round(self._logical[1])))
         self.move(position)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, '_faded', False):
+            self._faded = True
+            self._fade = fade_in(self, 110)
+
+    # -- 标注宿主钩子
+    def _effect_source(self):
+        return self._base.toImage(), self._base.devicePixelRatio() or 1.0
+
+    def _on_history_changed(self):
+        if self._toolbar is not None:
+            self._toolbar.set_history(self.can_undo(), self.can_redo())
+
+    def _on_item_selected(self, item):
+        if self._toolbar is None:
+            return
+        if item is None:
+            self._toolbar.set_selected_kind('')
+        else:
+            self._toolbar.set_selected_kind(item.kind, item.color, item.width)
+        self._place_toolbar()
+
+    # -- 编辑模式
+    @property
+    def editing(self):
+        return self._editing
+
+    def begin_edit(self):
+        if self._editing:
+            return
+        centre = self.geometry().center()
+        self.resize(max(1, round(self._logical[0])), max(1, round(self._logical[1])))
+        self.move(centre - QPoint(self.width() // 2, self.height() // 2))
+        self._editing = True
+        self._init_annotations()
+        self._toolbar = _Toolbar(None, self._color, self._width, tools=TOOLS, actions=PIN_ACTIONS)
+        self._toolbar.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self._toolbar.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self._toolbar.toolChanged.connect(self._on_tool)
+        self._toolbar.colorChanged.connect(self._on_color)
+        self._toolbar.widthChanged.connect(self._on_width)
+        self._toolbar.actionTriggered.connect(self._perform)
+        self._toolbar.show()
+        self._place_toolbar()
+        self.setCursor(Qt.ArrowCursor)
+        self.setFocus()
+        self.update()
+
+    def end_edit(self, keep=True):
+        if not self._editing:
+            return
+        self._finish_text(keep)
+        if keep and self._items:
+            self._base = self._render_edited()
+        self._editing = False
+        self._items.clear()
+        self._draft = None
+        self._selected = None
+        self._tool = ''
+        self._mode = None
+        if self._toolbar is not None:
+            self._toolbar.hide()
+            self._toolbar.deleteLater()
+            self._toolbar = None
+        self.unsetCursor()
+        self.update()
+
+    def _render_edited(self):
+        dpr = self._base.devicePixelRatio() or 1.0
+        result = QPixmap(self._base)
+        painter = QPainter(result)
+        painter.scale(dpr, dpr)
+        self._paint_items_for_output(painter)
+        painter.end()
+        result.setDevicePixelRatio(dpr)
+        return result
+
+    def _place_toolbar(self):
+        bar = self._toolbar
+        if bar is None:
+            return
+        bar.adjustSize()
+        frame = self.frameGeometry()
+        screen = QGuiApplication.screenAt(frame.center()) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = max(area.left(), min(frame.right() + 1 - bar.width(), area.right() + 1 - bar.width()))
+        y = frame.bottom() + 8
+        if y + bar.height() > area.bottom() + 1:
+            y = frame.top() - bar.height() - 8
+            if y < area.top():
+                y = max(area.top(), frame.bottom() - bar.height() - 8)
+        bar.move(x, y)
+        bar.raise_()
+
+    def _on_tool(self, name):
+        self._finish_text(True)
+        self._tool = name
+        self._place_toolbar()
+
+    def _on_color(self, color):
+        self._color = color
+        self._recolor_selected(color)
+
+    def _on_width(self, width):
+        self._width = width
+        self._rewidth_selected(width)
+
+    def _perform(self, action):
+        if action == 'undo':
+            self._undo()
+        elif action == 'redo':
+            self._redo()
+        elif action == 'done':
+            self.end_edit(True)
+        elif action == 'copy':
+            self._finish_text(True)
+            self._copy()
+        elif action == 'save':
+            self._finish_text(True)
+            save_pixmap_dialog(self._render_edited() if self._items else self._base)
+
+    # -- 绘制与交互
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
         painter.drawPixmap(self.rect(), self._base)
+        if self._editing:
+            self._paint_items(painter)
         painter.setPen(QPen(ACCENT, 1))
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        if event.button() != Qt.LeftButton:
+            return
+        if self._editing:
+            self.setFocus()
+            if self._ann_press(event.pos()):
+                return
+        self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
+        if self._editing and self._mode in ('draw', 'item-move', 'erase'):
+            self._ann_move(event.pos())
+            self.update()
+            return
         if self._drag_offset is not None and event.buttons() & Qt.LeftButton:
             self.move(event.globalPos() - self._drag_offset)
+            if self._editing:
+                self._place_toolbar()
+        elif self._editing and not self._tool:
+            self.setCursor(Qt.PointingHandCursor if self._item_at(event.pos()) is not None else Qt.ArrowCursor)
 
     def mouseReleaseEvent(self, _event):
+        mode, self._mode = self._mode, None
         self._drag_offset = None
+        if self._editing and mode in ('draw', 'item-move', 'erase'):
+            self._ann_release(mode)
+            self.update()
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.LeftButton:
-            self.close()
+        if event.button() != Qt.LeftButton:
+            return
+        if self._editing:
+            item = self._item_at(event.pos())
+            if item is not None and item.kind == 'text':
+                self._edit_text_item(item)
+            return
+        self.close()
 
     def wheelEvent(self, event):
         steps = event.angleDelta().y() / 120.0
         if event.modifiers() & Qt.ControlModifier:
             self.setWindowOpacity(max(0.1, min(1.0, self.windowOpacity() + 0.1 * steps)))
+            return
+        if self._editing:
             return
         zoom = max(0.1, min(8.0, (self.width() / self._logical[0]) * (1.1 ** steps)))
         centre = self.geometry().center()
@@ -1359,15 +1470,33 @@ class PinWindow(QWidget):
         self.move(centre - QPoint(self.width() // 2, self.height() // 2))
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:
+        key, mods = event.key(), event.modifiers()
+        if self._editing and self._text_edit is None:
+            if key == Qt.Key_Escape:
+                self.end_edit(True)
+                return
+            if self._ann_key(event):
+                return
+            if mods & Qt.ControlModifier and key == Qt.Key_S:
+                self._perform('save')
+                return
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                self._perform('copy')
+                return
+        if key == Qt.Key_Escape:
             self.close()
-        elif event.key() == Qt.Key_C and event.modifiers() & Qt.ControlModifier:
+        elif key == Qt.Key_C and mods & Qt.ControlModifier:
             self._copy()
         else:
             super().keyPressEvent(event)
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
+        if self._editing:
+            menu.addAction(tr("完成标注"), lambda: self.end_edit(True))
+            menu.addAction(tr("放弃标注"), lambda: self.end_edit(False))
+        else:
+            menu.addAction(tr("标注"), self.begin_edit)
         menu.addAction(tr("复制"), self._copy)
         menu.addAction(tr("保存..."), lambda: save_pixmap_dialog(self._base))
         menu.addSeparator()
@@ -1375,11 +1504,15 @@ class PinWindow(QWidget):
         exec_menu(menu, event.globalPos())
 
     def _copy(self):
-        clean = QPixmap(self._base)
+        clean = QPixmap(self._render_edited() if self._editing and self._items else self._base)
         clean.setDevicePixelRatio(1.0)
         QApplication.clipboard().setPixmap(clean)
 
     def closeEvent(self, event):
+        if self._toolbar is not None:
+            self._toolbar.hide()
+            self._toolbar.deleteLater()
+            self._toolbar = None
         if self in _pins:
             _pins.remove(self)
         super().closeEvent(event)
@@ -1391,6 +1524,12 @@ def close_all_pins():
 
 
 class OcrDialog(QDialog):
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, '_faded', False):
+            self._faded = True
+            self._fade = fade_in(self)
+
     def __init__(self, image, parent=None):
         super().__init__(parent, Qt.Window | Qt.WindowStaysOnTopHint)
         self.setWindowTitle(tr("离线文字识别"))
@@ -1424,6 +1563,7 @@ class OcrDialog(QDialog):
         self.status.setTextFormat(Qt.PlainText)
         layout.addWidget(self.status)
         self.text = QPlainTextEdit(self)
+        self.text.setAccessibleName(tr("识别到的文字"))
         layout.addWidget(self.text, 1)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
@@ -1597,6 +1737,24 @@ class ScreenshotController(QObject):
 
     def _on_closed(self):
         self._overlay = None
+
+    def beautify_options(self):
+        config = getattr(self.parent(), 'config', None)
+        stored = config.get('screenshot_beautify') if isinstance(config, dict) else None
+        return normalize_beautify(stored)
+
+    def set_beautify_options(self, options):
+        owner = self.parent()
+        config = getattr(owner, 'config', None)
+        if not isinstance(config, dict):
+            return
+        normalized = normalize_beautify(options)
+        if config.get('screenshot_beautify') == normalized:
+            return
+        config['screenshot_beautify'] = normalized
+        save = getattr(owner, 'save_config', None)
+        if callable(save):
+            save()
 
     def remember(self, pixmap):
         path = self._history_store.add(pixmap)
