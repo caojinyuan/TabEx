@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.53-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.54-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.53**: `Alt+Delete` is now a force delete — no confirmation, no Recycle Bin; read-only / hidden / system attributes are cleared automatically, items that are denied or locked trigger a single admin prompt and are deleted after taking ownership, still-locked items are scheduled for deletion at restart, and failures list the processes holding them; directory links are removed as links only, and drive roots and system folders are refused. In the search window, Match case / Whole word / Regex / Everything now sit on one always-visible row with the search types, while file types, scope, size and modified time live under "More filters".
+> **What's new in v4.54**: **In-app download & install of updates** — every release is verified by an Ed25519-signed manifest plus SHA-256 before it is installed on restart, with automatic rollback on failure (publishing process: [RELEASING.md](docs/RELEASING.md)). **Redesigned file tasks** — a conflict dialog compares size and modified time per item and offers Replace / Skip / Keep Both / Replace if Newer (replaced files go to the Recycle Bin); background tasks can be paused, resumed and speed-limited and show time remaining; **unified undo** (`Alt+U`) covers copy, move, rename, recycle, new file/folder and name swaps, with an Undo History menu to undo any entry.
+>
+> **v4.53**: `Alt+Delete` is now a force delete — no confirmation, no Recycle Bin; read-only / hidden / system attributes are cleared automatically, items that are denied or locked trigger a single admin prompt and are deleted after taking ownership, still-locked items are scheduled for deletion at restart, and failures list the processes holding them; directory links are removed as links only, and drive roots and system folders are refused. In the search window, Match case / Whole word / Regex / Everything now sit on one always-visible row with the search types, while file types, scope, size and modified time live under "More filters".
 >
 > **v4.52**: spacebar preview now runs in a resident, pre-warmed process (still crash-isolated, with automatic fallback) instead of cold-starting Python/Qt every time; PDF preview scrolls continuously (only visible pages plus two on each side are rendered, `Ctrl+wheel` zooms, `PageUp/PageDown` jumps a page); copy / move handle directory links (junctions and symlinks are recreated as links, so loops never recurse); idle background tabs hibernate early when system memory use reaches 85%; the fallback directory scan drops to once a minute while the file watcher is active; About shows per-phase startup timing; 33 shadowed duplicate translations were removed and GitHub Actions CI was added.
 >
@@ -150,7 +152,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | **Tabs & Workspaces** | Multi-tab & optional multi-row wrapping, per-tab history, pinned tabs, bottom color-rail grouping (`F4`), mouse gestures, automatic session restore, named workspaces with undo, idle tab hibernation |
 | **Split View & Navigation** | Symmetric dual-pane split (`F3` / `F6`), one-click pane swap, sync navigation, directory compare; breadcrumb bar with `›` sibling dropdowns, middle-click open in new tab, `Ctrl+L` / `Alt+D` focus with autocomplete, inline Up & Copy buttons |
 | **Fast Search & Jump** | Built-in Everything CLI (millisecond filename search) and ripgrep (streaming content search, line preview, `.gitignore` project scope, presets, and live result filter); `Ctrl+P` Quick Open, `Ctrl+G` current-folder locate, `Ctrl+J` frequent folders |
-| **File Workflows** | Multithreaded background copy/delete with Task Panel, Batch Rename (regex/templates/preset chips), Quick New File & New Folder, swap two filenames (`Alt+A`), cross-pane copy/move & undo, background folder size, File Basket & SHA-256 verification |
+| **File Workflows** | Multithreaded background copy/delete with Task Panel (pause / speed limit / time remaining), conflict comparison & replace, unified undo with history, Batch Rename (regex/templates/preset chips), Quick New File & New Folder, swap two filenames (`Alt+A`), cross-pane copy/move & undo, background folder size, File Basket & SHA-256 verification |
 | **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal, Git status & TortoiseGit shortcuts; clickable top RAM/CPU chip showing Top 8 processes |
 
 > For detailed instructions, optional components, network disconnect banners, and crash diagnostic bundles, see the [Design & Detailed Guide](docs/DESIGN.md#usage).
@@ -200,6 +202,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | `Space` | Quick-preview selected item | `Ctrl+Alt+Z` | Global screenshot |
 | `Alt+C` / `Alt+V` | Background copy / paste | `Alt+A` / `Alt+Q` | Swap two names / cancel file task |
 | `Alt+Z` / `Alt+X` | Copy filename / full path | `Alt+Delete` | Force delete (no confirmation, skips Recycle Bin, one admin prompt only when needed) |
+| `Alt+U` | Undo last file operation (copy / move / rename / recycle / new) | | |
 
 ---
 
@@ -209,5 +212,5 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 
 - **Config directory**: `TabEx_config/` (`config.json`, `bookmarks.json`, `frequent_dirs.json`, screenshot history) next to the app; check exact paths via **Tools → About TabEx**.
 - **Logs & diagnostics**: `TabEx_logs/`. For issues or slowness, export a redacted bundle via **Tools → Export crash diagnostics…** and open an [Issue](https://github.com/caojinyuan/TabEx/issues).
-- **More docs**: [Demo & Maintenance Guide](docs/FEATURE_DEMOS.md) · [Detailed Usage & Architecture](docs/DESIGN.md) · [Changelog](docs/DESIGN.md#changes)
+- **More docs**: [Demo & Maintenance Guide](docs/FEATURE_DEMOS.md) · [Detailed Usage & Architecture](docs/DESIGN.md) · [Releasing & Signing](docs/RELEASING.md) · [Changelog](docs/DESIGN.md#changes)
 

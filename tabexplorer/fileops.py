@@ -14,7 +14,7 @@ import uuid
 
 from PyQt5.QtCore import pyqtSignal, Qt, QThread, QTimer
 from PyQt5.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QStyle, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout,
 )
 
@@ -24,6 +24,8 @@ from .debuglog import _diagnostic_event
 from .system import format_file_size
 from .widgets import show_toast
 from .search import _search_cache, _SearchCancelled, _SearchResultQueue
+from .undo_journal import UndoJournal
+
 
 
 class FileBatchOpWorker(QThread):
@@ -58,14 +60,126 @@ class FileBatchOpWorker(QThread):
         self._completed_sources = set()
         self.moved = []  # 成功重命名/移动的 (新路径, 原路径)，用于撤销
         self.reboot_paths = []  # 强制删除：被占用而登记为重启后删除的路径
+        self.created = []  # 复制产生的顶层目标，用于撤销
+        self.replaced = []  # 被替换而移入回收站的原目标 (路径, 删除时间)
+        self.recycled = []  # 移入回收站的来源
+        self.restore_targets = []  # 'restore'：从回收站还原的 (原路径, 删除时间)
+        self.restore_after = []  # 主操作全部成功后再从回收站还原的项目（撤销“替换”时使用）
+        self.started_wall = 0.0
+        self.max_bytes_per_s = 0  # 限速：0 = 不限；运行中可修改
+        self._throttle_lock = threading.Lock()
+        self._throttle_origin = None
+        self._resume_event = threading.Event()
+        self._resume_event.set()
+        self.paused = False
+        self.paused_seconds = 0.0
+        self._paused_at = None
 
     def request_cancel(self):
         self._cancel_requested = True
+        self._resume_event.set()
+
+    def pause(self):
+        if not self.paused and not self._cancel_requested:
+            self._paused_at = time.monotonic()
+            self.paused = True
+            self._resume_event.clear()
+
+    def resume(self):
+        if self.paused:
+            self.paused_seconds += time.monotonic() - (self._paused_at or time.monotonic())
+            self._paused_at = None
+            self.paused = False
+            with self._throttle_lock:
+                self._throttle_origin = None
+            self._resume_event.set()
+
+    def active_seconds(self):
+        """已运行时间，扣除暂停时长（用于计算速度）。"""
+        if not self.started_at:
+            return 0.0
+        paused = self.paused_seconds + (time.monotonic() - self._paused_at if self._paused_at else 0.0)
+        return max(0.0, time.monotonic() - self.started_at - paused)
 
     def _raise_if_cancelled(self):
+        while not self._resume_event.is_set() and not self._cancel_requested:
+            self._resume_event.wait(0.2)
         if self._cancel_requested:
             self.cancelled = True
             raise RuntimeError("FILE_OP_CANCELLED")
+
+    def _throttle(self, count):
+        """令牌式限速：所有并发线程共享同一配额；空闲后不累积突发配额。"""
+        rate = self.max_bytes_per_s
+        if rate <= 0:
+            return
+        with self._throttle_lock:
+            now = time.monotonic()
+            origin = self._throttle_origin
+            if origin is None or origin[2] != rate or origin[0] + origin[1] / rate < now - 1.0:
+                origin = self._throttle_origin = [now, 0, rate]
+            origin[1] += count
+            delay = origin[0] + origin[1] / rate - now
+        deadline = time.monotonic() + delay
+        while not self._cancel_requested:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.2))
+
+    def _block_size(self):
+        rate = self.max_bytes_per_s
+        return 1024 * 1024 if rate <= 0 else int(min(1024 * 1024, max(64 * 1024, rate // 4)))
+
+    @staticmethod
+    def _staging_path(target):
+        parent, name = os.path.split(target)
+        return os.path.join(parent, f'.tabex-replace-{uuid.uuid4().hex[:8]}-{name}')
+
+    @staticmethod
+    def _source_is_newer(source, target):
+        try:
+            return os.stat(source).st_mtime_ns > os.stat(target).st_mtime_ns + 2_000_000_000
+        except OSError:
+            return False
+
+    def _resolve_conflict(self, source, target):
+        """返回实际处理方式：'skip' | 'overwrite' | 'rename'。来源就是目标或位于目标内时不允许替换。"""
+        if not os.path.lexists(target):
+            return 'rename'
+        action = self.conflict_actions.get(source)
+        if action == 'newer':
+            action = 'overwrite' if self._source_is_newer(source, target) else 'skip'
+        if action == 'overwrite':
+            source_real = os.path.normcase(os.path.realpath(source))
+            target_real = os.path.normcase(os.path.realpath(target))
+            try:
+                inside = os.path.commonpath([source_real, target_real]) == target_real
+            except ValueError:
+                inside = False
+            if inside:
+                raise ValueError(tr("不能用目标自身或其子项替换目标"))
+        return action if action in ('skip', 'overwrite') else 'rename'
+
+    def _finish_replace(self, staging, target):
+        """新内容已完整写入 staging：把旧目标移入回收站（可撤销），再把 staging 改名为目标。"""
+        if os.path.lexists(target):
+            from send2trash import send2trash
+            since = time.time()
+            send2trash(os.path.abspath(target))
+            self.replaced.append((target, since))
+        os.rename(staging, target)
+        return target
+
+    @classmethod
+    def _discard_staging(cls, staging):
+        try:
+            if os.path.isdir(staging) and not os.path.islink(staging):
+                cls._rmtree_robust(staging)
+            elif os.path.lexists(staging):
+                cls._retry_remove_once_cleared(os.remove, staging)
+        except OSError:
+            pass
 
     def _emit_progress(self, current_name):
         now = time.monotonic()
@@ -257,13 +371,14 @@ class FileBatchOpWorker(QThread):
             with os.fdopen(descriptor, 'wb') as target, open(src_file, 'rb') as source:
                 while True:
                     self._raise_if_cancelled()
-                    block = source.read(1024 * 1024)
+                    block = source.read(self._block_size())
                     if not block:
                         break
                     target.write(block)
                     with self._progress_lock:
                         self.bytes_done += len(block)
                     self._emit_progress(os.path.basename(src_file))
+                    self._throttle(len(block))
             self._raise_if_cancelled()
             if identity(src_file) != source_identity:
                 raise OSError(tr("复制过程中来源已变化: ") + src_file)
@@ -466,6 +581,7 @@ class FileBatchOpWorker(QThread):
         import shutil
 
         self.started_at = time.monotonic()
+        self.started_wall = time.time()
         self.ok_count = 0
         self.fail_count = 0
         errors = []
@@ -490,7 +606,9 @@ class FileBatchOpWorker(QThread):
                         name = os.path.basename(src_norm) or os.path.basename(os.path.dirname(src_norm)) or 'item'
                         target = os.path.join(self.dst_dir, name)
                         previous_target = self.copy_state['targets'].get(src)
-                        if not previous_target and self.conflict_actions.get(src) == 'skip' and os.path.lexists(target):
+                        staging = None
+                        action = 'rename' if previous_target else self._resolve_conflict(src_norm, target)
+                        if action == 'skip':
                             self.skipped_count += 1
                             self._completed_sources.add(src)
                             self.done_units += 1
@@ -500,34 +618,41 @@ class FileBatchOpWorker(QThread):
                             dst_path, target_real = previous_target
                             if os.path.normcase(os.path.realpath(dst_path)) != target_real:
                                 raise ValueError(tr("续作目标路径已变化: ") + dst_path)
+                        elif action == 'overwrite':
+                            dst_path = staging = self._staging_path(target)
                         else:
                             dst_path = self._make_unique_path(target)
                             self.copy_state['targets'][src] = (dst_path, os.path.normcase(os.path.realpath(dst_path)))
-                        if os.path.isdir(src_norm):
-                            if self._is_reparse_path(src_norm):
-                                self._recreate_dir_link(src_norm, dst_path)
-                                self.done_units += 1
-                                self._emit_progress(name)
-                                self.ok_count += 1
-                                self._completed_sources.add(src)
-                                continue
-                            source_real = os.path.normcase(os.path.realpath(src_norm))
-                            target_real = os.path.normcase(os.path.realpath(dst_path))
-                            try:
-                                nested = os.path.commonpath([source_real, target_real]) == source_real
-                            except ValueError:
-                                nested = False
-                            if nested:
-                                raise ValueError(tr("不能将目录复制到自身或其子目录"))
-                            dir_errors = self._copy_dir_cancelable(src_norm, dst_path)
-                            self._raise_if_cancelled()
-                            if dir_errors:
-                                raise RuntimeError("; ".join(dir_errors[:5]))
-                        else:
-                            self.bytes_total += os.path.getsize(src_norm)
-                            self._copy_file_task(src_norm, dst_path)
+                        try:
+                            if os.path.isdir(src_norm):
+                                if self._is_reparse_path(src_norm):
+                                    self._recreate_dir_link(src_norm, dst_path)
+                                else:
+                                    source_real = os.path.normcase(os.path.realpath(src_norm))
+                                    target_real = os.path.normcase(os.path.realpath(dst_path))
+                                    try:
+                                        nested = os.path.commonpath([source_real, target_real]) == source_real
+                                    except ValueError:
+                                        nested = False
+                                    if nested:
+                                        raise ValueError(tr("不能将目录复制到自身或其子目录"))
+                                    dir_errors = self._copy_dir_cancelable(src_norm, dst_path)
+                                    self._raise_if_cancelled()
+                                    if dir_errors:
+                                        raise RuntimeError("; ".join(dir_errors[:5]))
+                            else:
+                                self.bytes_total += os.path.getsize(src_norm)
+                                self._copy_file_task(src_norm, dst_path)
+                            if staging:
+                                dst_path = self._finish_replace(staging, target)
+                                staging = None
+                        finally:
+                            if staging:
+                                self._discard_staging(staging)
+                        if not os.path.isdir(src_norm) or self._is_reparse_path(src_norm):
                             self.done_units += 1
                             self._emit_progress(name)
+                        self.created.append(dst_path)
                         self.ok_count += 1
                         self._completed_sources.add(src)
                     except RuntimeError as e:
@@ -555,13 +680,18 @@ class FileBatchOpWorker(QThread):
                         target = os.path.join(self.dst_dir, name)
                         if os.path.normcase(os.path.dirname(src_norm)) == os.path.normcase(os.path.normpath(self.dst_dir)):
                             raise ValueError(tr("来源已在目标目录中"))
-                        if self.conflict_actions.get(src) == 'skip' and os.path.lexists(target):
+                        action = self._resolve_conflict(src_norm, target)
+                        if action == 'skip':
                             self.skipped_count += 1
                             self._completed_sources.add(src)
                             self.done_units += 1
                             self._emit_progress(name)
                             continue
-                        dst_path = self._make_unique_path(target)
+                        staging = None
+                        if action == 'overwrite':
+                            dst_path = staging = self._staging_path(target)
+                        else:
+                            dst_path = self._make_unique_path(target)
                         if os.path.isdir(src_norm):
                             source_real = os.path.normcase(os.path.realpath(src_norm))
                             target_real = os.path.normcase(os.path.realpath(dst_path))
@@ -572,6 +702,16 @@ class FileBatchOpWorker(QThread):
                             if nested:
                                 raise ValueError(tr("不能将目录移动到自身或其子目录"))
                         self._move_path(src_norm, dst_path)
+                        if staging:
+                            try:
+                                dst_path = self._finish_replace(staging, target)
+                            except Exception:
+                                # 无法替换旧目标：把来源移回原处，保持移动前的状态
+                                try:
+                                    self._move_path(staging, src_norm)
+                                except Exception as rollback_error:
+                                    raise OSError(tr("替换失败，来源暂存在 {}：{}").format(staging, rollback_error))
+                                raise
                         self.moved.append((dst_path, src_norm))
                         self.done_units += 1
                         self._emit_progress(name)
@@ -596,11 +736,16 @@ class FileBatchOpWorker(QThread):
                         name = os.path.basename(src_norm.rstrip('\\/')) or src_norm
                         if self.op_type == 'delete':
                             from send2trash import send2trash
+                            since = time.time()
                             send2trash(os.path.abspath(src_norm))
+                            self.recycled.append((src_norm, since))
                             self.done_units += 1
                             self._emit_progress(name)
                         elif self.op_type == 'shell_delete':
+                            since = time.time()
                             self._recycle_with_shell_progress(src_norm)
+                            if not os.path.lexists(src_norm):
+                                self.recycled.append((src_norm, since))
                             self.done_units += 1
                             self._emit_progress(name)
                         elif os.path.isdir(src_norm):
@@ -628,6 +773,20 @@ class FileBatchOpWorker(QThread):
                         errors.append(f"{src}: {e}")
             elif self.op_type == 'force_delete':
                 errors.extend(self._run_force_delete())
+            elif self.op_type == 'restore':
+                from .undo_journal import restore_recycled
+                for original, since in self.restore_targets:
+                    self._raise_if_cancelled()
+                    restored, restore_errors = restore_recycled([(original, since)])
+                    if restored:
+                        self.ok_count += 1
+                        self._completed_sources.add(original)
+                    else:
+                        self.fail_count += 1
+                        self.failed_paths.append(original)
+                        errors.extend(restore_errors)
+                    self.done_units += 1
+                    self._emit_progress(os.path.basename(original))
             elif self.op_type == 'rename':
                 destinations = set()
                 for source in self.src_paths:
@@ -671,6 +830,11 @@ class FileBatchOpWorker(QThread):
                 self.failed_paths = list(self.src_paths) if not self.ok_count else self.failed_paths
                 errors.append(str(e))
 
+        if self.restore_after and not self.cancelled and not self.fail_count and not errors:
+            from .undo_journal import restore_recycled
+            _restored, restore_errors = restore_recycled(self.restore_after)
+            errors.extend(restore_errors)
+
         if self.cancelled and self.done_units < self.total_units:
             errors.append(tr("回收操作已取消或未完成，请检查系统提示") if self.op_type == 'shell_delete'
                           else tr("操作已取消"))
@@ -693,6 +857,8 @@ class FileTaskPanel(QDialog):
         self.records = []
         self.max_running_tasks = 2
         self.max_finished_records = 50
+        self.journal = UndoJournal()
+        self.speed_limit = 0  # 字节/秒，0 = 不限；应用到所有复制/移动任务
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
@@ -713,6 +879,7 @@ class FileTaskPanel(QDialog):
         controls = QHBoxLayout()
         controls.setSpacing(8)
         for name, label, icon, callback in (
+                ('pause_button', '暂停', QStyle.SP_MediaPause, self.toggle_pause_selected),
                 ('cancel_button', '取消任务', QStyle.SP_BrowserStop, self.cancel_selected),
                 ('retry_button', '重试失败项', QStyle.SP_BrowserReload, self.retry_selected),
                 ('errors_button', '查看错误', QStyle.SP_MessageBoxWarning, self.show_errors),
@@ -722,12 +889,24 @@ class FileTaskPanel(QDialog):
             button.setIcon(self.style().standardIcon(icon))
             button.setToolTip(tr(label))
             button.setMinimumHeight(30)
+            button.setAutoDefault(False)
             if name == 'cancel_button':
                 button.setObjectName('tabexDangerBtn')
             button.clicked.connect(callback)
             setattr(self, name, button)
             controls.addWidget(button)
         controls.addStretch(1)
+        from PyQt5.QtWidgets import QComboBox
+        speed_label = QLabel(tr("限速"), self)
+        speed_label.setObjectName('tabexMutedLabel')
+        controls.addWidget(speed_label)
+        self.speed_combo = QComboBox(self)
+        for text, value in ((tr("不限"), 0), ('1 MB/s', 1 << 20), ('5 MB/s', 5 << 20), ('10 MB/s', 10 << 20),
+                            ('20 MB/s', 20 << 20), ('50 MB/s', 50 << 20), ('100 MB/s', 100 << 20)):
+            self.speed_combo.addItem(text, value)
+        self.speed_combo.setToolTip(tr("限制所有复制/移动任务的总写入速度，立即生效"))
+        self.speed_combo.currentIndexChanged.connect(lambda _index: self.set_speed_limit(self.speed_combo.currentData()))
+        controls.addWidget(self.speed_combo)
         layout.addLayout(controls)
         self.timer = QTimer(self)
         self.timer.setInterval(250)
@@ -738,8 +917,13 @@ class FileTaskPanel(QDialog):
     def _update_controls(self, *args):
         record = self.selected_record()
         worker = record['worker'] if record else None
-        self.cancel_button.setEnabled(bool(worker and not record.get('completed')
-                                           and not worker._cancel_requested))
+        running = bool(worker and not record.get('completed') and not worker._cancel_requested)
+        self.cancel_button.setEnabled(running)
+        pausable = running and record['op'] in ('copy', 'move', 'permanent_delete', 'delete', 'rename', 'restore')
+        self.pause_button.setEnabled(pausable)
+        paused = bool(worker and worker.paused)
+        self.pause_button.setText(tr('继续') if paused else tr('暂停'))
+        self.pause_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPlay if paused else QStyle.SP_MediaPause))
         self.retry_button.setEnabled(bool(record and record['done'] and record.get('retry_paths', record['failed'])))
         self.retry_button.setText(tr('继续剩余项') if record and record.get('cancelled') else tr('重试失败项'))
         self.errors_button.setEnabled(bool(record and record['errors']))
@@ -761,14 +945,55 @@ class FileTaskPanel(QDialog):
                      for record in self.records)
         return running, failed
 
+    def set_speed_limit(self, bytes_per_s):
+        self.speed_limit = max(0, int(bytes_per_s or 0))
+        index = self.speed_combo.findData(self.speed_limit)
+        if index >= 0 and index != self.speed_combo.currentIndex():
+            self.speed_combo.blockSignals(True)
+            self.speed_combo.setCurrentIndex(index)
+            self.speed_combo.blockSignals(False)
+        for record in self.records:
+            if record['worker'] is not None:
+                record['worker'].max_bytes_per_s = self.speed_limit
+
+    def toggle_pause_selected(self):
+        record = self.selected_record()
+        worker = record['worker'] if record else None
+        if worker is None or record.get('completed'):
+            return
+        if worker.paused:
+            worker.resume()
+            record['row'].setText(2, tr("运行中") if record.get('started', True) else tr("排队中"))
+        else:
+            worker.pause()
+            record['row'].setText(2, tr("已暂停"))
+        self._update_controls()
+        self.tasks_changed.emit()
+
+    def pause_all(self, paused=True):
+        for record in self.records:
+            worker = record['worker']
+            if worker is None or record.get('completed'):
+                continue
+            (worker.pause if paused else worker.resume)()
+            record['row'].setText(2, tr("已暂停") if paused else tr("运行中"))
+        self._update_controls()
+        self.tasks_changed.emit()
+
     def start_task(self, op_type, paths, destination=None, max_workers=0, tab=None, rename_plan=None,
-                   conflict_actions=None, resume_state=None, undo=False):
+                   conflict_actions=None, resume_state=None, undo=False, restore_targets=None,
+                   restore_after=None, record_undo=True):
         worker = FileBatchOpWorker(op_type, paths, destination, self, max_workers=max_workers, resume_state=resume_state)
         worker.rename_plan = dict(rename_plan or {})
         worker.conflict_actions = dict(conflict_actions or {})
+        worker.restore_targets = list(restore_targets or ())
+        worker.restore_after = list(restore_after or ())
+        worker.max_bytes_per_s = self.speed_limit
         operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'shell_delete': '回收站', 'permanent_delete': '永久删除',
-                          'force_delete': '强制删除',
+                          'force_delete': '强制删除', 'restore': '撤销',
                           'rename': '撤销' if undo else '重命名'}
+        if undo:
+            operation_name.update({'move': '撤销', 'delete': '撤销'})
         location = destination or (paths[0] if paths else '')
         row = QTreeWidgetItem([tr(operation_name.get(op_type, op_type)), location, tr("运行中"), ''])
         row.setToolTip(1, '\n'.join(paths) + ('\n' + destination if destination else ''))
@@ -777,7 +1002,7 @@ class FileTaskPanel(QDialog):
               'failed': [], 'done': False, 'completed': False, 'cancelled': False,
               'rename_plan': worker.rename_plan, 'conflict_actions': worker.conflict_actions,
               'retry_paths': [], 'resume_state': worker.copy_state, 'started': False,
-              'moved': [], 'undo': bool(undo)}
+              'moved': [], 'undo': bool(undo), 'record_undo': bool(record_undo) and not undo}
         row.setData(0, Qt.UserRole, len(self.records))
         self.records.append(record)
         self.table.addTopLevelItem(row)
@@ -819,6 +1044,7 @@ class FileTaskPanel(QDialog):
         record['retry_paths'] = list(worker.retry_paths)
         record['moved'] = [] if record.get('undo') else list(getattr(worker, 'moved', ()))
         record['completed'] = True
+        self._journal_task(record, worker)
         record['cancelled'] = worker.cancelled
         if worker.cancelled:
             state, icon = tr('已取消'), QStyle.SP_BrowserStop
@@ -883,6 +1109,10 @@ class FileTaskPanel(QDialog):
             show_toast(owner, tr('文件任务'), record.get('summary', ''), level='warning',
                        action_text=tr('查看任务') if record['cancelled'] else tr('查看失败项 / 重试'),
                        action=show_record)
+        elif record.get('undo_entry') and hasattr(owner, 'undo_last_file_operation'):
+            entry_id = record['undo_entry']
+            show_toast(owner, tr('文件任务'), record.get('summary', ''), level='success',
+                       action_text=tr('撤销'), action=lambda: owner.undo_last_file_operation(entry_id))
         else:
             path = record['destination'] or (os.path.dirname(record['paths'][0]) if record['paths'] else '')
             action = (lambda: owner.add_new_tab(path)) if path and hasattr(owner, 'add_new_tab') else show_record
@@ -890,11 +1120,31 @@ class FileTaskPanel(QDialog):
                        action_text=tr('打开位置') if path and hasattr(owner, 'add_new_tab') else tr('查看任务'),
                        action=action)
 
+    def _journal_task(self, record, worker):
+        """把完成的任务登记到统一撤销记录。"""
+        op = record['op']
+        if op == 'permanent_delete' or op == 'force_delete':
+            self.journal.discard_paths(list(getattr(worker, '_completed_sources', ())))
+            return
+        if not record.get('record_undo'):
+            return
+        entry = None
+        replaced = list(getattr(worker, 'replaced', ()))
+        if op == 'copy':
+            entry = self.journal.record_copy(list(worker.created), replaced=replaced)
+        elif op in ('move', 'rename'):
+            entry = self.journal.record_moves(list(worker.moved), kind=op, replaced=replaced)
+        elif op in ('delete', 'shell_delete'):
+            if worker.recycled:
+                entry = self.journal.record('recycle', [{'path': path, 'since': since}
+                                                        for path, since in worker.recycled])
+        record['undo_entry'] = entry.id if entry is not None else None
+
     def has_running_tasks(self):
         return any(not entry['done'] for entry in self.records)
 
     def last_undoable_record(self):
-        """最近一次已完成且仍可撤销的重命名/移动任务；撤销任务本身不再被撤销。"""
+        """兼容旧接口：最近一次仍可撤销的重命名/移动任务。"""
         for record in reversed(self.records):
             if record.get('completed') and record.get('moved'):
                 return record
@@ -905,10 +1155,18 @@ class FileTaskPanel(QDialog):
             worker = record['worker']
             if worker is None or record['done'] or not record.get('started', True):
                 continue
-            if worker.op_type == 'copy':
-                elapsed = max(0.1, time.monotonic() - worker.started_at)
-                record['row'].setText(3, f"{format_file_size(worker.bytes_done)} / {format_file_size(worker.bytes_total)}  "
-                                       f"{format_file_size(worker.bytes_done / elapsed)}/s")
+            if worker.paused:
+                record['row'].setText(2, tr("已暂停"))
+            if worker.op_type in ('copy', 'move') and worker.bytes_total:
+                elapsed = max(0.1, worker.active_seconds())
+                speed = worker.bytes_done / elapsed
+                text = f"{format_file_size(worker.bytes_done)} / {format_file_size(worker.bytes_total)}"
+                if not worker.paused:
+                    text += f"  {format_file_size(speed)}/s"
+                    remaining = max(0, worker.bytes_total - worker.bytes_done)
+                    if speed > 0 and remaining and elapsed > 1.5:
+                        text += "  " + tr("剩余 {}").format(_format_duration(remaining / speed))
+                record['row'].setText(3, text)
             else:
                 record['row'].setText(3, f"{worker.done_units} / {worker.total_units}")
 
@@ -963,6 +1221,15 @@ class FileTaskPanel(QDialog):
         self.tasks_changed.emit()
 
 
+def _format_duration(seconds):
+    seconds = int(seconds + 0.5)
+    if seconds < 60:
+        return tr("{} 秒").format(seconds)
+    if seconds < 3600:
+        return tr("{} 分 {} 秒").format(seconds // 60, seconds % 60)
+    return tr("{} 小时 {} 分").format(seconds // 3600, seconds % 3600 // 60)
+
+
 def _find_copy_conflicts(paths, dst_dir):
     """返回目标目录已有同名项的来源路径；复制到来源所在目录时按系统习惯自动重命名，不算冲突。"""
     dst_key = os.path.normcase(os.path.normpath(dst_dir))
@@ -977,45 +1244,94 @@ def _find_copy_conflicts(paths, dst_dir):
     return conflicts
 
 
-class CopyConflictDialog(QDialog):
-    """后台粘贴前逐项选择同名冲突的处理方式。"""
+def _describe_entry(path):
+    """冲突对比用的简短描述：(大小文本, 修改时间文本, 修改时间 ns)。"""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return '—', '—', 0
+    stamp = time.strftime('%Y-%m-%d %H:%M', time.localtime(info.st_mtime))
+    if os.path.isdir(path):
+        return tr("文件夹"), stamp, info.st_mtime_ns
+    return format_file_size(info.st_size), stamp, info.st_mtime_ns
 
-    def __init__(self, conflicts, dst_dir, parent=None):
+
+CONFLICT_CHOICES = (
+    ('overwrite', '替换'),
+    ('skip', '跳过'),
+    ('rename', '保留两者'),
+    ('newer', '较新者替换'),
+)
+
+
+class CopyConflictDialog(QDialog):
+    """同名冲突处理：逐项对比来源与目标的大小和修改时间，选择替换 / 跳过 / 保留两者 / 仅较新者替换。
+
+    替换时旧目标先移入回收站，可以通过“撤销”恢复。"""
+
+    def __init__(self, conflicts, dst_dir, parent=None, operation='copy'):
         super().__init__(parent)
         from PyQt5.QtWidgets import QComboBox, QDialogButtonBox
-        self.setWindowTitle(tr("同名项目"))
-        self.resize(680, 400)
+        self.setWindowTitle(tr("替换或跳过文件"))
+        self.resize(820, 460)
         if '_theme' in globals():
             _theme.bind_style(self, _theme.DIALOG_CSS)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
-        label = QLabel(tr("目标目录中已存在 {} 个同名项目：{}").format(len(conflicts), dst_dir), self)
-        label.setObjectName('tabexHintBanner')
-        label.setWordWrap(True)
-        layout.addWidget(label)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+        verb = tr("移动") if operation == 'move' else tr("复制")
+        title = QLabel(tr("目标位置已有 {} 个同名项目").format(len(conflicts)), self)
+        font = title.font()
+        font.setPointSizeF(font.pointSizeF() * 1.2)
+        font.setBold(True)
+        title.setFont(font)
+        layout.addWidget(title)
+        hint = QLabel(tr("正在{}到 {}。被替换的项目会先移入回收站，可随时撤销。").format(verb, dst_dir), self)
+        hint.setObjectName('tabexMutedLabel')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.table = QTreeWidget(self)
-        self.table.setHeaderLabels([tr("名称"), tr("处理方式")])
+        self.table.setHeaderLabels([tr("名称"), tr("来源"), tr("目标"), tr("处理方式")])
         self.table.setRootIsDecorated(False)
         self.table.setAlternatingRowColors(True)
+        self.table.setUniformRowHeights(True)
+        self.table.setTextElideMode(Qt.ElideMiddle)
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        for column in (1, 2, 3):
+            self.table.header().setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        self.table.setStyleSheet(f'QTreeView::item {{ height: {max(32, self.fontMetrics().height() + 14)}px; }}')
         self._combos = {}
+
         for source in conflicts:
-            item = QTreeWidgetItem([os.path.basename(os.path.normpath(source)), ''])
+            name = os.path.basename(os.path.normpath(source))
+            target = os.path.join(dst_dir, name)
+            source_size, source_time, source_ns = _describe_entry(source)
+            target_size, target_time, target_ns = _describe_entry(target)
+            item = QTreeWidgetItem([name, f'{source_size} · {source_time}', f'{target_size} · {target_time}', ''])
             item.setToolTip(0, source)
+            item.setToolTip(2, target)
+            if source_ns > target_ns + 2_000_000_000:
+                item.setText(1, item.text(1) + '  ' + tr("较新"))
+
+            elif target_ns > source_ns + 2_000_000_000:
+                item.setText(2, item.text(2) + '  ' + tr("较新"))
             self.table.addTopLevelItem(item)
             combo = QComboBox(self.table)
-            combo.addItem(tr("保留两者（自动重命名）"), 'rename')
-            combo.addItem(tr("跳过"), 'skip')
-            self.table.setItemWidget(item, 1, combo)
+            for value, text in CONFLICT_CHOICES:
+                combo.addItem(tr(text), value)
+            combo.setCurrentIndex(combo.findData('rename'))
+            self.table.setItemWidget(item, 3, combo)
             self._combos[source] = combo
         layout.addWidget(self.table, 1)
         row = QHBoxLayout()
         row.setSpacing(8)
-        for text, value in ((tr("全部保留两者"), 'rename'), (tr("全部跳过"), 'skip')):
-            button = QPushButton(text, self)
+        apply_label = QLabel(tr("全部："), self)
+        apply_label.setObjectName('tabexMutedLabel')
+        row.addWidget(apply_label)
+        for value, text in CONFLICT_CHOICES:
+            button = QPushButton(tr(text), self)
+            button.setToolTip(tr("将所有冲突项设为“{}”").format(tr(text)))
             button.clicked.connect(lambda _checked=False, choice=value: self.set_all(choice))
             row.addWidget(button)
         row.addStretch(1)

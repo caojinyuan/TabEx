@@ -376,13 +376,15 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         finished = self.module.MainWindow._on_update_check_finished
         host = self.update_host()
         newer = {'tag': 'v9', 'version': '99.0', 'url': self.module.UPDATE_RELEASES_PAGE}
-        with patch_all('show_toast') as toast:
+        with patch_all('show_toast') as toast, patch_all('show_update_dialog') as dialog:
             finished(host, dict(newer, manual=False))
             finished(host, dict(newer, manual=False))
             self.assertEqual(toast.call_count, 1)
             self.assertEqual(toast.call_args.kwargs['action_text'], '查看更新')
+            dialog.assert_not_called()
             finished(host, dict(newer, manual=True))
-            self.assertEqual(toast.call_count, 2)
+            self.assertEqual(toast.call_count, 1)
+            dialog.assert_called_once()
             finished(host, {'tag': 'v1', 'version': '1.0', 'url': '', 'manual': True})
             self.assertIn('最新版本', toast.call_args.args[2])
         self.assertIsNone(host._update_worker)

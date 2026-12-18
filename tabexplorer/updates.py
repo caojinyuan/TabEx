@@ -1,6 +1,6 @@
 """检查 GitHub 新版本。"""
 
-from PyQt5.QtCore import pyqtSignal, QThread, QUrl
+from PyQt5.QtCore import pyqtSignal, Qt, QThread, QUrl
 
 from .i18n import tr
 from .constants import APP_VERSION
@@ -36,6 +36,15 @@ def _fetch_latest_release(timeout=10):
     page = str(release.get('html_url') or '')
     if not page.startswith(UPDATE_RELEASES_PAGE + '/'):
         page = UPDATE_RELEASES_PAGE
+    from . import updater
+    try:
+        manifest = updater.fetch_signed_manifest(release, timeout=timeout)
+    except updater.UpdateError as error:
+        # 签名或清单无效：不提供应用内安装，只提示发布页（防止被篡改的发布被自动安装）
+        debug_print(f"[Update] signed manifest rejected for {tag}: {error}")
+        manifest = None
+    if manifest is not None:
+        return {'tag': tag, 'version': manifest['version'], 'url': page, 'manifest': manifest}
     version = ''
     try:
         source = urllib.request.Request(UPDATE_SOURCE_URL.format(tag=tag),
@@ -68,6 +77,150 @@ def _open_release_page(url):
     from PyQt5.QtGui import QDesktopServices
     target = url if str(url).startswith(UPDATE_RELEASES_PAGE + '/') else UPDATE_RELEASES_PAGE
     QDesktopServices.openUrl(QUrl(target))
+
+
+class UpdateDownloadWorker(QThread):
+    """下载、校验并解压签名发布包；完成后 result 含 staged 目录或 error。"""
+    progressed = pyqtSignal(object, object)  # done, total（字节，可能超过 int32）
+    completed = pyqtSignal(object)
+
+    def __init__(self, manifest):
+        super().__init__()
+        self.manifest = manifest
+        self._cancel = False
+
+    def cancel(self):
+        self._cancel = True
+
+    def run(self):
+        from . import updater
+        try:
+            staged = updater.prepare_update(self.manifest, progress=self.progressed.emit,
+                                            cancelled=lambda: self._cancel)
+            result = {'staged': staged, 'version': self.manifest['version']}
+        except updater.UpdateCancelled:
+            result = {'cancelled': True}
+        except Exception as error:
+            result = {'error': _update_error_text(error) if not isinstance(error, updater.UpdateError)
+                      else str(error)}
+        self.completed.emit(result)
+
+
+def show_update_dialog(owner, result):
+    """新版本提示窗口：显示更新说明；签名发布可一键下载安装，否则打开发布页。返回对话框。"""
+    from PyQt5.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton,
+                                 QVBoxLayout)
+    from . import theme as _theme
+    from . import updater
+    from .system import format_file_size
+
+    manifest = result.get('manifest')
+    url = result.get('url') or UPDATE_RELEASES_PAGE
+    dialog = QDialog(owner)
+    dialog.setWindowTitle(tr("发现新版本"))
+    dialog.resize(560, 420)
+    _theme.bind_style(dialog, _theme.DIALOG_CSS)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(18, 16, 18, 16)
+    layout.setSpacing(12)
+    title = QLabel(tr("TabEx v{} 已发布，当前为 v{}").format(result.get('version', ''), APP_VERSION), dialog)
+    font = title.font()
+    font.setPointSizeF(font.pointSizeF() * 1.25)
+    font.setBold(True)
+    title.setFont(font)
+    layout.addWidget(title)
+    if manifest:
+        size = format_file_size(manifest['package']['size'])
+        status_text = tr("已通过发布签名校验 · 安装包 {}").format(size)
+    else:
+        status_text = tr("该发布未附带签名清单，只能从发布页手动下载")
+    status = QLabel(status_text, dialog)
+    status.setObjectName('tabexMutedLabel')
+    status.setWordWrap(True)
+    layout.addWidget(status)
+    notes = QPlainTextEdit(dialog)
+    notes.setReadOnly(True)
+    notes.setFocusPolicy(Qt.NoFocus)
+    notes.setPlainText((manifest or {}).get('notes') or tr("（无更新说明，请查看发布页）"))
+    layout.addWidget(notes, 1)
+    progress = QProgressBar(dialog)
+    progress.setRange(0, 1000)
+    progress.setTextVisible(True)
+    progress.hide()
+    layout.addWidget(progress)
+    buttons = QHBoxLayout()
+    buttons.setSpacing(8)
+    page_button = QPushButton(tr("打开发布页"), dialog)
+    page_button.setAutoDefault(False)
+    page_button.clicked.connect(lambda: _open_release_page(url))
+    buttons.addWidget(page_button)
+    buttons.addStretch(1)
+    later_button = QPushButton(tr("稍后"), dialog)
+    later_button.setAutoDefault(False)
+    later_button.clicked.connect(dialog.reject)
+    buttons.addWidget(later_button)
+    install_button = QPushButton(tr("下载并安装"), dialog)
+    install_button.setObjectName('tabexPrimaryBtn')
+    install_button.setDefault(True)
+    buttons.addWidget(install_button)
+    layout.addLayout(buttons)
+    supported = bool(manifest) and updater.can_self_update()
+    install_button.setVisible(bool(manifest))
+    if manifest and not supported:
+        install_button.setEnabled(False)
+        install_button.setToolTip(tr("源码运行、单文件版或安装目录不可写时不支持应用内安装"))
+    state = {'worker': None}
+
+    def on_progress(done, total):
+        progress.setValue(int(1000 * done / max(1, total)))
+        progress.setFormat(f"{format_file_size(done)} / {format_file_size(total)}")
+
+    def on_done(outcome):
+        state['worker'] = None
+        if outcome.get('cancelled'):
+            progress.hide()
+            install_button.setEnabled(True)
+            install_button.setText(tr("下载并安装"))
+            return
+        if outcome.get('error'):
+            progress.hide()
+            install_button.setEnabled(True)
+            install_button.setText(tr("重试"))
+            status.setText(tr("更新失败：{}").format(outcome['error']))
+            return
+        status.setText(tr("新版本已下载并校验，重启 TabEx 即可完成安装"))
+        install_button.setEnabled(True)
+        install_button.setText(tr("立即重启并安装"))
+        state['staged'] = outcome['staged']
+
+    def start():
+        staged = state.get('staged')
+        if staged:
+            restart = getattr(owner, 'restart_for_update', None)
+            if restart is not None and restart(staged):
+                dialog.accept()
+            return
+        worker = UpdateDownloadWorker(manifest)
+        worker.progressed.connect(on_progress)
+        worker.completed.connect(on_done)
+        state['worker'] = worker
+        install_button.setEnabled(False)
+        install_button.setText(tr("正在下载..."))
+        progress.setValue(0)
+        progress.show()
+        worker.start()
+
+    def finished(_code):
+        worker = state.get('worker')
+        if worker is not None:
+            worker.cancel()
+            worker.wait(5000)
+
+    install_button.clicked.connect(start)
+    dialog.finished.connect(finished)
+    dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+    dialog.show()
+    return dialog
 
 
 class UpdateCheckWorker(QThread):

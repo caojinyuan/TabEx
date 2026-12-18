@@ -56,7 +56,7 @@ from .widgets import (
 )
 from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
-    UpdateCheckWorker, _version_tuple,
+    UpdateCheckWorker, _version_tuple, show_update_dialog,
 )
 from .workers import DiagnosticExportWorker, FolderSizeWorker, QuickFindWorker, OpenPathWorker
 from .search import apply_runtime_performance_config, QuickFindResultsDialog, _search_cache, SearchDialog
@@ -3101,7 +3101,11 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                     self._guard_shortcuts_after_modal()
                 if confirmed:
                     _swap_filenames(list(plan))
-                    show_toast(self, tr("互换文件名"), tr("文件名已互换"), level="info")
+                    self.get_file_task_panel().journal.record_swap(*list(plan))
+                    key = _hotkey_text(self.config, 'undo_file_op')
+                    show_toast(self, tr("互换文件名"), tr("文件名已互换"), level="info",
+                               action_text=tr("撤销") + (f' ({key})' if key else ''),
+                               action=lambda: self.undo_last_file_operation())
             except (OSError, ValueError) as error:
                 show_toast(self, tr("重命名失败"), str(error), level="error")
 
@@ -3158,7 +3162,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             if not target._is_slow_path(dst_dir):
                 conflicts = _find_copy_conflicts(paths, dst_dir)
                 if conflicts:
-                    dialog = CopyConflictDialog(conflicts, dst_dir, self)
+                    dialog = CopyConflictDialog(conflicts, dst_dir, self, operation=op_type)
                     accepted = dialog.exec_() == QDialog.Accepted
                     conflict_actions = dialog.actions()
                     dialog.deleteLater()
@@ -3172,27 +3176,77 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
 
         _request_live_tab_selection(self, source, selected)
 
-    def undo_last_file_operation(self):
-        """撤销最近一次重命名或移动：确认文件仍在新位置、原位置空闲后，预览并移回原位。"""
+    def undo_last_file_operation(self, entry_id=None):
+        """统一撤销：复制 / 移动 / 重命名 / 回收 / 新建 / 互换文件名。
+
+        撤销前校验文件仍是操作完成时的状态，任一项被改动则整条拒绝；被替换的旧文件从回收站还原。"""
+        from .undo_journal import KIND_LABELS, plan_undo
         panel = self.get_file_task_panel()
-        record = panel.last_undoable_record()
-        if record is None:
-            show_toast(self, tr("提示"), tr("没有可撤销的重命名或移动"), level="info")
+        journal = panel.journal
+        entry = journal.get(entry_id) if entry_id else journal.latest()
+        if entry is None or entry.undone:
+            show_toast(self, tr("提示"), tr("没有可撤销的文件操作"), level="info")
             return
-        plan = {new: old for new, old in record['moved']}
-        same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-        changed = [new for new in plan if not os.path.lexists(new)]
-        changed += [old for new, old in plan.items() if os.path.lexists(old) and not same(new, old)]
-        if changed:
-            show_toast(self, tr("无法撤销"), tr("文件已被改动：{}").format('\n'.join(changed[:5])), level="warning")
+        action, payload, problems = plan_undo(entry)
+        if problems:
+            show_toast(self, tr("无法撤销"), tr("文件已被改动：{}").format('\n'.join(problems[:5])), level="warning")
             return
-        before = '\n'.join(plan) + '\n'
-        after = '\n'.join(plan.values()) + '\n'
-        if not _confirm_file_preview(self, tr("撤销文件操作"), tr("确认将以下项目恢复到原位置"), before, after):
+        title = tr("撤销{}").format(tr(KIND_LABELS.get(entry.kind, entry.kind)))
+        if action == 'rename':
+            before, after = '\n'.join(payload) + '\n', '\n'.join(payload.values()) + '\n'
+            description = tr("确认将以下项目恢复到原位置")
+        elif action == 'recycle':
+            before, after = '\n'.join(payload) + '\n', ''
+            description = tr("确认将以下新建或复制的项目移入回收站")
+        elif action == 'restore':
+            before, after = '', '\n'.join(path for path, _since in payload) + '\n'
+            description = tr("确认从回收站还原以下项目")
+        else:
+            before, after = '\n'.join(payload) + '\n', '\n'.join(reversed(payload)) + '\n'
+            description = tr("确认把以下两个文件的名称换回来")
+        if entry.replaced:
+            after += ''.join(path + '\n' for path, _since in entry.replaced)
+            description += tr("；被替换的 {} 个项目将从回收站还原").format(len(entry.replaced))
+        if not _confirm_file_preview(self, title, description, before, after):
             return
-        record['moved'] = []
-        panel.start_task('rename', list(plan), rename_plan=plan, undo=True)
+        journal.mark_undone(entry)
+        if action == 'swap':
+            try:
+                _swap_filenames(payload)
+                show_toast(self, tr("撤销"), tr("文件名已换回"), level="success")
+            except (OSError, ValueError) as error:
+                show_toast(self, tr("撤销失败"), str(error), level="error")
+            return
+        if action == 'rename':
+            panel.start_task('rename', list(payload), rename_plan=payload, undo=True,
+                             restore_after=entry.replaced)
+        elif action == 'recycle':
+            if payload:
+                panel.start_task('delete', payload, undo=True, restore_after=entry.replaced)
+            else:
+                panel.start_task('restore', [path for path, _since in entry.replaced], undo=True,
+                                 restore_targets=entry.replaced)
+        else:
+            panel.start_task('restore', [path for path, _since in payload], undo=True, restore_targets=payload)
         self.show_file_tasks()
+
+    def _journal_create(self, path):
+        getter = getattr(self, 'get_file_task_panel', None)
+        panel = getattr(self, '_file_task_panel', None) or (getter() if getter else None)
+        if panel is not None:
+            panel.journal.record_create(path)
+
+    def _populate_undo_history_menu(self, menu):
+        clear_menu(menu)
+        entries = list(reversed(self.get_file_task_panel().journal.entries()))
+        if not entries:
+            action = menu.addAction(tr("没有可撤销的文件操作"))
+            action.setEnabled(False)
+            return
+        for entry in entries[:20]:
+            stamp = time.strftime('%H:%M', time.localtime(entry.created_at))
+            menu.addAction(f'{stamp}  {entry.label()}',
+                           lambda entry_id=entry.id: self.undo_last_file_operation(entry_id))
 
     def calculate_selected_folder_size(self):
         """后台统计选中项（未选中时为当前目录）的大小；统计中再次执行则取消。"""
@@ -4026,8 +4080,11 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             self.move_selection_to_other_pane)
         _set_action_icon(self.move_to_other_pane_action, 'menu-move-pane', QStyle.SP_ArrowRight)
         self.undo_file_op_action = menu.addAction(
-            _hotkey_hint(self.config, tr('撤销上次重命名/移动'), 'undo_file_op'), self.undo_last_file_operation)
+            _hotkey_hint(self.config, tr('撤销上次文件操作'), 'undo_file_op'), lambda: self.undo_last_file_operation())
         _set_action_icon(self.undo_file_op_action, 'edit-undo', QStyle.SP_BrowserReload)
+        self.undo_history_menu = menu.addMenu(tr('撤销历史'))
+        _set_action_icon(self.undo_history_menu.menuAction(), 'edit-undo', QStyle.SP_BrowserReload)
+        self.undo_history_menu.aboutToShow.connect(lambda: self._populate_undo_history_menu(self.undo_history_menu))
         self.folder_size_action = menu.addAction(
             _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
         _set_action_icon(self.folder_size_action, 'menu-folder-size', QStyle.SP_DriveHDIcon)
@@ -4540,6 +4597,36 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         if manual:
             show_toast(self, tr("检查更新"), tr("正在查询 GitHub 最新版本…"), level="info", duration=2500)
 
+    def restart_for_update(self, staged_dir):
+        """启动暂存的新版本完成替换并退出；仍有任务时拒绝。返回是否已开始退出。"""
+        from . import updater
+        if self._close_blocked():
+            return False
+        try:
+            updater.launch_applier(staged_dir)
+        except (OSError, updater.UpdateError) as error:
+            show_toast(self, tr("更新失败"), str(error), level="error")
+            return False
+        self._update_restart_pending = True
+        QTimer.singleShot(0, self.close)
+        return True
+
+    def _report_previous_update(self):
+        """启动后提示上次应用内更新的结果，并清理暂存目录。"""
+        from . import updater
+        if not getattr(sys, 'frozen', False):
+            return
+        result = updater.read_last_result()
+        threading.Thread(target=updater.cleanup_staging, name='update-cleanup', daemon=True).start()
+        if not result:
+            return
+        if result.get('ok'):
+            show_toast(self, tr("更新完成"), tr("已更新到 TabEx v{}").format(result.get('version', APP_VERSION)),
+                       level="success")
+        else:
+            show_toast(self, tr("更新失败"), tr("已保留原版本：{}").format(result.get('error', '')),
+                       level="warning")
+
     def _maybe_auto_check_updates(self):
         if not self.config.get("auto_update_check", False):
             return
@@ -4567,9 +4654,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             # 自动检查对同一版本只提醒一次
             if manual or self.config.get("update_notified_version") != version:
                 self.config["update_notified_version"] = version
-                show_toast(self, tr("发现新版本"), tr("TabEx v{} 已发布，当前为 v{}").format(version, APP_VERSION),
-                           level="info", duration=15000, action_text=tr("查看更新"),
-                           action=lambda: _open_release_page(url))
+                if manual:
+                    show_update_dialog(self, result)
+                else:
+                    show_toast(self, tr("发现新版本"), tr("TabEx v{} 已发布，当前为 v{}").format(version, APP_VERSION),
+                               level="info", duration=15000, action_text=tr("查看更新"),
+                               action=lambda: show_update_dialog(self, result))
         elif manual and remote:
             show_toast(self, tr("检查更新"), tr("当前已是最新版本 v{}").format(APP_VERSION), level="success")
         elif manual:
@@ -4791,6 +4881,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         except OSError as error:
             show_toast(self, tr("新建文件夹失败"), str(error), level="error")
             return False
+        MainWindow._journal_create(self, target)
         if hasattr(pane, 'refresh_view'):
             try:
                 pane.refresh_view()
@@ -4938,11 +5029,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             show_toast(self, tr("文件已存在"), tr("已存在同名项目: {}").format(filename), level="warning")
             return False
         try:
-            with open(target, 'w', encoding='utf-8'):
+            with open(target, 'x', encoding='utf-8'):
                 pass
         except OSError as error:
             show_toast(self, tr("新建文件失败"), str(error), level="error")
             return False
+        MainWindow._journal_create(self, target)
         if hasattr(pane, 'refresh_view'):
             try:
                 pane.refresh_view()
@@ -5329,6 +5421,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self._update_check_timer.timeout.connect(self._maybe_auto_check_updates)
         self._update_check_timer.start(60 * 60 * 1000)
         QTimer.singleShot(UPDATE_CHECK_DELAY_MS, self._maybe_auto_check_updates)
+        QTimer.singleShot(3000, self._report_previous_update)
         self._shell_warmup = ShellWarmup(self)
         self._shell_warmup.apply()
 

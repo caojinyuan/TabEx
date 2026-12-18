@@ -21,11 +21,14 @@ import threading
 import time
 import types
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 from PyQt5.QtCore import QThread, pyqtSignal, Qt, QTimer
-from PyQt5.QtWidgets import QApplication, QDialog, QVBoxLayout, QHBoxLayout, QTreeWidget, QTreeWidgetItem, QPushButton
+from PyQt5.QtWidgets import (QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QStyle, QTreeWidget,
+                             QTreeWidgetItem, QPushButton)
 
 from regression_support import app, patch_all, load_definitions
+from tabexplorer.undo_journal import UndoJournal
 
 
 class ShellRecycleTests(unittest.TestCase):
@@ -494,11 +497,11 @@ class TaskPanelTests(unittest.TestCase):
         预期：面板没有运行中任务，worker 引用已清空，目标文件存在。
         """
         namespace = load_definitions(
-            {'FileBatchOpWorker', 'FileTaskPanel'}, QThread=QThread, pyqtSignal=pyqtSignal,
-            os=os, threading=threading, time=time, shutil=shutil, tr=lambda value: value,
-            QDialog=QDialog, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout,
+            {'FileBatchOpWorker', 'FileTaskPanel', '_format_duration'}, QThread=QThread, pyqtSignal=pyqtSignal,
+            os=os, threading=threading, time=time, shutil=shutil, tr=lambda value: value, uuid=uuid,
+            QDialog=QDialog, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout, QLabel=QLabel, QStyle=QStyle,
             QTreeWidget=QTreeWidget, QTreeWidgetItem=QTreeWidgetItem, QPushButton=QPushButton,
-            QTimer=QTimer, Qt=Qt, format_file_size=lambda value: str(value))
+            QTimer=QTimer, Qt=Qt, format_file_size=lambda value: str(value), UndoJournal=UndoJournal)
         namespace['_search_cache'] = types.SimpleNamespace(clear=lambda: None)
         namespace['_diagnostic_event'] = lambda *args: None
         panel = namespace['FileTaskPanel'](None)

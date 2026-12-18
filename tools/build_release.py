@@ -283,13 +283,33 @@ def main():
         report(False, [f'{type(error).__name__}: {error}',
                        'Check the output and any rollback errors before using the release.'])
         return 1
+    signed = _sign_if_possible(output) if not options.onefile else None
     if options.onefile:
         report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}'])
     else:
         report(True, ['Tests, packaging and runtime validation all passed.',
                       f'Program : {output / "TabEx.exe"}  (with the TabEx_internal folder next to it)',
-                      f'Package : {output / "TabEx.zip"}  (share this file)'])
+                      f'Package : {output / "TabEx.zip"}  (share this file)',
+                      f'Signed release: {signed}' if signed else
+                      'Signed release: skipped (no signing key; see docs/RELEASING.md)'])
     return 0
+
+
+def _sign_if_possible(output):
+    """Sign TabEx.zip into artifacts/release when the publisher's key is available."""
+    if __package__:
+        from . import release
+    else:
+        import release
+    if not os.environ.get('TABEX_SIGNING_KEY') and not release.DEFAULT_KEY.is_file():
+        return None
+    try:
+        version = release.read_version(ROOT)
+        return release.sign_release(Path(output) / 'TabEx.zip', ROOT / 'artifacts' / 'release',
+                                    release.load_seed(), version, f'v{version}')
+    except (SystemExit, Exception) as error:
+        print(f'WARNING: release signing failed: {error}', flush=True)
+        return None
 
 
 if __name__ == '__main__':

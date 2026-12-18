@@ -331,7 +331,7 @@ class MoveAndUndoTests(TempDirTestCase):
         from unittest.mock import Mock
         from tabexplorer.mainwindow import MainWindow
         host = types.SimpleNamespace(get_file_task_panel=lambda: panel, show_file_tasks=Mock())
-        return lambda: MainWindow.undo_last_file_operation(host)
+        return lambda entry_id=None: MainWindow.undo_last_file_operation(host, entry_id)
 
     def test_undo_restores_last_move_once_and_refuses_when_files_changed(self):
         """撤销：把最近一次移动的文件移回原处，只能撤销一次；文件被改动后拒绝撤销并提示。"""
@@ -356,7 +356,7 @@ class MoveAndUndoTests(TempDirTestCase):
             self.assertEqual((source / 'a.txt').read_text(encoding='utf-8'), 'a')
             self.assertFalse((target / 'a.txt').exists())
             undo()
-            self.assertEqual(toast.call_args.args[2], mainwindow.tr("没有可撤销的重命名或移动"))
+            self.assertEqual(toast.call_args.args[2], mainwindow.tr("没有可撤销的文件操作"))
 
 
 class TransferToOtherPaneTests(TempDirTestCase):

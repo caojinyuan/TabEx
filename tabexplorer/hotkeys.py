@@ -43,7 +43,7 @@ HOTKEY_COMMANDS = (
     ('swap_filenames', None, 'Alt+A', '互换两个文件的名称（保留扩展名）'),
     ('copy_to_other_pane', None, '', '复制选中项到另一侧'),
     ('move_to_other_pane', None, '', '移动选中项到另一侧'),
-    ('undo_file_op', None, '', '撤销上次重命名/移动'),
+    ('undo_file_op', None, 'Alt+U', '撤销上次文件操作'),
     ('folder_size', None, '', '计算选中文件夹大小'),
     ('cancel_file_op', 'cancel_file_op', 'Alt+Q', '取消后台复制/删除'),
     ('copy_filename', 'copy_filename', 'Alt+Z', '复制选中文件名（含后缀）'),

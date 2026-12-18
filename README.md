@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.53-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.54-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.53 更新亮点**：`Alt+Delete` 改为强制删除——不确认、不进回收站，自动清除只读 / 隐藏 / 系统属性，拒绝访问或被占用的项目只弹一次管理员授权并接管所有权后删除，仍被占用的登记为重启后删除，失败项列出占用程序；目录链接只删链接本身，驱动器根目录与系统目录拒绝删除。搜索窗口的区分大小写 / 全词匹配 / 正则 / Everything 与搜索类型常显在同一行，文件类型、范围、大小与修改时间收进“更多筛选”。
+> **v4.54 更新亮点**：**应用内下载和安装更新**。发布包经 Ed25519 签名清单和 SHA-256 双重校验；确认重启后自动替换，失败自动回滚，发布流程见 [RELEASING.md](docs/RELEASING.md)。**重新设计文件任务**：同名冲突对话框逐项对比大小和修改时间，可选「替换 / 跳过 / 保留两者 / 较新者替换」（被替换的文件进回收站）；后台任务支持暂停 / 继续、全局限速和剩余时间；**统一撤销**（`Alt+U`）覆盖复制、移动、重命名、移到回收站、新建和互换文件名，并可在「撤销历史」中任选一条撤销。
+>
+> **v4.53**：`Alt+Delete` 改为强制删除——不确认、不进回收站，自动清除只读 / 隐藏 / 系统属性，拒绝访问或被占用的项目只弹一次管理员授权并接管所有权后删除，仍被占用的登记为重启后删除，失败项列出占用程序；目录链接只删链接本身，驱动器根目录与系统目录拒绝删除。搜索窗口的区分大小写 / 全词匹配 / 正则 / Everything 与搜索类型常显在同一行，文件类型、范围、大小与修改时间收进“更多筛选”。
 >
 > **v4.52**：空格预览改为常驻预热进程（崩溃隔离保留，异常时自动回退），不再每次冷启动 Python/Qt；PDF 预览改为连续滚动（只渲染可见页及前后各 2 页，`Ctrl+滚轮` 缩放，`PageUp/PageDown` 整页翻）；复制 / 移动支持目录链接（Junction / 符号链接按链接本身重建，成环也不会无限递归）；系统内存占用 ≥ 85% 时提前休眠闲置后台标签；目录 watcher 生效时兜底扫描降到 60 秒一次；“关于”中显示启动各阶段耗时；清理 33 条被覆盖的重复译文并新增 GitHub Actions 持续集成。
 >
@@ -150,7 +152,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | **标签与工作区** | 多标签 / 多行换行、独立历史、固定标签、底部彩色细轨分组（`F4`）、鼠标手势、会话自动恢复、命名工作区切换与撤销、后台标签自动休眠 |
 | **分屏与导航** | 对称双工作台分屏（`F3` / `F6`）、一键交换左右分屏、同步浏览、目录差异比较；面包屑支持 `›` 同级下拉、中键新标签打开、`Ctrl+L` / `Alt+D` 聚焦补全、一键返回上级与复制路径 |
 | **极速搜索与定位** | 内置 Everything CLI（毫秒级文件名搜索）与 ripgrep（流式内容搜索、行预览、工程忽略规则、常用搜索预设与结果即时过滤）；`Ctrl+P` 快速打开、`Ctrl+G` 当前目录定位、`Ctrl+J` 常用目录 |
-| **文件与开发效率** | 多线程后台复制/删除与任务面板、批量重命名（正则/模板/一键预设）、快速新建文件/文件夹、两文件互换名称（`Alt+A`）、跨侧复制/移动与撤销、文件夹大小统计、文件收集篮与 SHA-256 校验 |
+| **文件与开发效率** | 多线程后台复制/删除与任务面板（暂停 / 限速 / 剩余时间）、同名冲突对比与替换、统一撤销与撤销历史、批量重命名（正则/模板/一键预设）、快速新建文件/文件夹、两文件互换名称（`Alt+A`）、跨侧复制/移动与撤销、文件夹大小统计、文件收集篮与 SHA-256 校验 |
 | **预览、截图与工具** | 空格键快速预览（代码高亮、Markdown、图片、压缩包、BIN/S19/HEX 固件，按需安装 PDF/Office）；全局截图（标注/长截图/贴图/历史图库/按需离线 OCR）；内置终端/Git 摘要/TortoiseGit/外部工具；点击顶部内存/CPU 查看 Top 8 进程 |
 
 > 详细用法与高级选项（如按需组件、可选工具、网络断线提示、崩溃诊断包等）请查阅 [设计文档与详细手册](docs/DESIGN.md#usage)。
@@ -200,6 +202,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | `Space` | 空格预览选中文件 | `Ctrl+Alt+Z` | 全局屏幕截图 |
 | `Alt+C` / `Alt+V` | 后台复制 / 后台粘贴 | `Alt+A` / `Alt+Q` | 互换两文件名 / 取消文件任务 |
 | `Alt+Z` / `Alt+X` | 复制选中文件名 / 完整路径 | `Alt+Delete` | 强制删除（不确认、跳过回收站，需要时只弹一次管理员授权） |
+| `Alt+U` | 撤销上次文件操作（复制 / 移动 / 重命名 / 回收 / 新建） | | |
 
 ---
 
@@ -209,5 +212,5 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 
 - **配置目录**：`TabEx_config/`（`config.json`、`bookmarks.json`、`frequent_dirs.json`、截图历史），默认位于程序同级目录；通过「工具 → 关于 TabEx」查看实际路径。
 - **日志与诊断**：`TabEx_logs/`，遇到异常可通过「工具 → 导出崩溃诊断包...」导出脱敏包后前往 [Issues](https://github.com/caojinyuan/TabEx/issues) 反馈。
-- **更多文档**：[功能演示维护指南](docs/FEATURE_DEMOS.md) · [详细用法与架构设计](docs/DESIGN.md) · [更新记录](docs/DESIGN.md#changes)
+- **更多文档**：[功能演示维护指南](docs/FEATURE_DEMOS.md) · [详细用法与架构设计](docs/DESIGN.md) · [发布流程与签名](docs/RELEASING.md) · [更新记录](docs/DESIGN.md#changes)
 
