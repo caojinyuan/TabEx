@@ -812,35 +812,6 @@ class CommandCenter(QAbstractButton):
 
 
 def _build_te_icon():
-    """生成多分辨率 TE 图标。仅依赖 QApplication 已创建，可在主窗口构建前调用。"""
-    from PyQt5.QtGui import QPixmap, QPainter, QColor, QFont, QIcon
-    te_icon = QIcon()
-    # 按 256px 基准等比例生成各尺寸图标
-    for size in [256, 128, 96, 64, 48, 32, 24, 18, 16]:
-        pix = QPixmap(size, size)
-        pix.fill(Qt.transparent)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        blue = QColor("#2196F3")
-        white = QColor("white")
-        # 外层蓝色圆角背景
-        outer_radius = max(2, size * 40 // 256)
-        p.setBrush(blue)
-        p.setPen(Qt.NoPen)
-        p.drawRoundedRect(0, 0, size, size, outer_radius, outer_radius)
-        # 内层白色圆角容器（形成蓝色边框效果）
-        margin = max(2, size * 28 // 256)
-        inner_radius = max(2, size * 24 // 256)
-        p.setBrush(white)
-        p.drawRoundedRect(margin, margin, size - 2*margin, size - 2*margin, inner_radius, inner_radius)
-        # 中央蓝色 TE 文字
-        p.setPen(blue)
-        f = QFont()
-        f.setBold(True)
-        f.setPointSize(max(5, size * 130 // 256))
-        f.setStretch(70)  # 压窄字体，使其看起来更高
-        p.setFont(f)
-        p.drawText(pix.rect(), Qt.AlignCenter, "TE")
-        p.end()
-        te_icon.addPixmap(pix, QIcon.Normal)
-    return te_icon
+    """生成多分辨率应用图标（绘制逻辑见 app_icon.py）。仅依赖 QApplication 已创建，可在主窗口构建前调用。"""
+    from .app_icon import build_app_icon
+    return build_app_icon()

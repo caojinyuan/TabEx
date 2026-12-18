@@ -66,6 +66,17 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 🆕 最近更新
 
+### v4.49 (2026-12-18)
+- **新应用图标**：蓝色渐变圆角底板加双层文件夹与「››」前进符号，由 `tabexplorer/app_icon.py` 统一绘制（4 倍超采样），窗口图标与 `icons/TabEx.ico` 同源，16–24 px 自动简化为单个粗体「›」；`icons/generate_icon.py` 不再依赖 Pillow，并新增测试检查 ICO 与绘制代码是否同步。
+- **主窗口精简**：实验性功能的面板与服务逻辑从 `mainwindow.py` 拆出为独立的 `ai_mixin.py`，按需导入；功能关闭时不创建界面、不导入相关模块、不监听端口，命令行入口也不可用。修复分屏代码在只有一个分割区时对 `QSplitter.setCollapsible` 的越界调用。
+- **验证**：全量 723 项单元测试通过。
+
+### v4.48 (2026-12-18)
+- **Chrome 式两层材质 UI 与全量弹窗重塑**：单屏采用「标题栏 → 标签栏 ↔ 无缝胶囊地址栏（Omnibox）→ 极简书签栏 → 文件列表」秩序（活动标签带独占顶部焦点光带与底部微弧倒角直连地址栏、文字左对齐仅展示末级目录名、非活动标签隐藏关闭按钮、分组独立为底部贯通彩色细轨）；分屏采用「全局书签栏 + 左右对称独立工作台」并支持一键无损交换两侧。统一全部弹窗（设置、搜索、书签管理、批量重命名、目录比较、文件收集篮、文件任务、常用目录、工作区、外部工具、截图图库/OCR、文件预览、断线横幅与关于窗口）为 Fluent 设计系统，修复中文 Windows 宋体退化问题，去除标准对话框问号按钮并汉化标准按钮，新增 **`Alabaster`** 与 **`Obsidian Slate`** 两套主题。
+- **交互与功能升级**：新增标题栏左右常驻拖动手柄与顶部空白区原生拖拽、点击顶部内存/CPU 芯片弹出详细内存与 Top 8 进程详情、全局 Toast 统一锚定主界面右下角、面包屑中键新标签打开、`Alt+D`/`Ctrl+L` 聚焦地址栏、标签右键菜单矢量图标化与「在此处打开终端 / 复制文件夹名」、快速新建文件与新建文件夹、书签管理与当前目录快捷定位即时过滤、批量重命名快捷预设、目录比较左右交换。
+- **稳定性与缺陷修复**：修复 `git.exe` 孤儿进程树堆积、上层窗口或表头/滚动条双击误触发退回上一级、本地导航进度条常驻、OCR 隔离子进程意外导入 PyQt5 导致的 ONNX DLL 冲突，以及标签右键菜单 `NameError` 与「关于 TabEx」缺少 `QFont` 导入。
+- **验证**：全量单元测试通过，并完成连续 3 小时原生生命周期浸泡测试（10,801 秒 / 1,284 轮 / 34,668 次原生操作，零违规、零资源泄漏）；同步重录全部 11 张功能演示动图并发布 `v4.48`（`TabEx.zip`）。
+
 ### v4.46 (2026-12-11)
 - **性能与诊断**：空闲且资源充足时预热所有合格的本地 Explorer 标签，并修正隐藏 IExplorerBrowser 视图的预热尺寸；首次显示预热视图时刷新 Shell 项目状态，确保 TortoiseGit 覆盖图标更新。调试日志、诊断事件和周期快照改由高级设置统一控制，默认关闭。
 - **验证**：诊断、设置、性能与优化回归共 218 项通过（408 个子测试）；新版 EXE 尚未打包。
@@ -755,7 +766,7 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
   - `hotkeys.py`（快捷键与键盘钩子）、`screenshot.py`（屏幕截图）、`title_shortcuts.py`（标题栏快捷方式）、`widgets.py`（提示、图标等通用控件）、`menus.py`（临时菜单的弹出与释放）
   - `commands.py`（复用现有操作的功能搜索）、`runtime_validation.py`（原生验收与资源/延迟门槛）、`runtime_scenarios.py`（隔离生命周期循环）
   - `updates.py`（检查更新）、`workers.py`（后台线程）、`search.py`（搜索）、`fileops.py`（文件任务、移动/撤销与目录比较）、`batch_rename.py`（批量重命名规则与预览窗口）
-  - `pathbar.py`（面包屑地址栏）、`bookmarks.py`（书签）、`shellview.py`（嵌入资源管理器视图）、`explorer_tab.py`（文件浏览标签页）
+  - `pathbar.py`（面包屑地址栏）、`bookmarks.py`（书签）、`shellview.py`（嵌入资源管理器视图）、`explorer_tab.py`（文件浏览标签页）、`app_icon.py`（应用图标）
   - `tabbar.py`（标签栏）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）、`mainwindow.py`（主窗口）、`app.py`（启动流程）
 - `tabexplorer/persistence.py` - 配置存储和会话收集/恢复
 - `tabexplorer/instance.py` - 进程锁和本地实例消息
@@ -767,7 +778,8 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 - `0_install_requirements.bat` - 安装项目本地 Python 及运行依赖（无需系统 Python）
 - `1_run_TabEx.bat` - 源码运行脚本
 - `2_build_exe.bat` - PyInstaller 打包脚本（仅使用项目本地 Python）
-- [icons/generate_icon.py](../icons/generate_icon.py) - 应用图标生成脚本（需要 Pillow：`pip install pillow`）；在项目根目录运行 `python icons/generate_icon.py`
-- [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标，生成脚本输出到此位置，打包时直接使用
+- [tabexplorer/app_icon.py](../tabexplorer/app_icon.py) - 应用图标的唯一矢量绘制来源（Qt 绘制，4 倍超采样），运行时窗口图标与 `.ico` 同源；16–24 px 自动简化为单个粗体「›」
+- [icons/generate_icon.py](../icons/generate_icon.py) - 调用 `app_icon.write_ico` 重新生成 `icons/TabEx.ico`（不依赖 Pillow）；在项目根目录运行 `python icons/generate_icon.py`
+- [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标（PNG 压缩，含 256/128/64/48/32/24/20/16 px），打包时直接使用
 
-> `TabEx_config/` 中的四个 JSON 配置文件、根目录的 `chat_history.json` 及损坏时保留的 `*.broken-*` 备份均为运行时自动生成的本地数据文件，已在 `.gitignore` 中忽略，不随仓库分发。
+> `TabEx_config/` 中的四个 JSON 配置文件及损坏时保留的 `*.broken-*` 备份均为运行时自动生成的本地数据文件，已在 `.gitignore` 中忽略，不随仓库分发。

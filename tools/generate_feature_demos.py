@@ -132,6 +132,10 @@ def capture(name, output):
         raise RuntimeError('Recording requires an unlocked desktop of at least 1120 x 700 logical pixels')
     window.setGeometry(available.x() + 40, available.y() + 40, WIDTH, HEIGHT)
     window.show()
+    # NativeTitlebar extends the client area into the former system titlebar on first show;
+    # re-apply exact target size so the captured frame stays WIDTH x HEIGHT.
+    QTest.qWait(50)
+    window.setGeometry(available.x() + 40, available.y() + 40, WIDTH, HEIGHT)
     window.raise_()
     window.activateWindow()
     data = Path(os.environ['TABEX_DATA_DIR'])
@@ -705,6 +709,14 @@ def capture(name, output):
         elif name == 'command-palette':
             hold('Ctrl+Shift+P 打开功能搜索；也可从“工具”进入')
             modal_timers = []
+            def find_palette():
+                modal = QApplication.activeModalWidget()
+                if modal is not None and hasattr(modal, 'query') and hasattr(modal, 'results'):
+                    return modal
+                for widget in QApplication.topLevelWidgets():
+                    if widget.isVisible() and hasattr(widget, 'query') and hasattr(widget, 'results'):
+                        return widget
+                return None
             def later(delay, callback):
                 single = QTimer()
                 single.setSingleShot(True)
@@ -713,24 +725,26 @@ def capture(name, output):
                         callback()
                     except Exception as error:
                         errors.append(error)
-                        modal = QApplication.activeModalWidget()
+                        modal = find_palette()
                         if modal is not None:
                             modal.reject()
                 single.timeout.connect(invoke)
                 single.start(delay)
                 modal_timers.append(single)
             def query():
-                modal = QApplication.activeModalWidget()
-                if modal is None or not hasattr(modal, 'query'):
+                modal = find_palette()
+                if modal is None:
                     raise RuntimeError('Command palette did not open')
                 caption[1] = '输入“分屏”：筛选匹配功能，并显示可用状态'
-                modal.query.setText('分屏')
+                prefix = '>' if modal.query.text().startswith('>') else ''
+                modal.query.setText(prefix + '分屏')
             def choose():
-                modal = QApplication.activeModalWidget()
-                if modal is None or not hasattr(modal, 'results'):
+                modal = find_palette()
+                if modal is None:
                     raise RuntimeError('Command palette closed unexpectedly')
                 row = next((modal.results.topLevelItem(i) for i in range(modal.results.topLevelItemCount())
-                            if '分屏对比' in modal.results.topLevelItem(i).text(0)), None)
+                            if '分屏对比' in (modal.results.topLevelItem(i).text(0)
+                                          or str(modal.results.topLevelItem(i).data(0, Qt.UserRole + 1) or ''))), None)
                 if row is None:
                     raise AssertionError('Split command missing from palette')
                 modal.results.setCurrentItem(row)

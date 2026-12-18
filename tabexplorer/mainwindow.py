@@ -75,7 +75,7 @@ from .explorer_tab import FileExplorerTab
 from .tabbar import (
     CustomMenuBar, CustomTabBar, DragDropTabWidget, _tab_display_labels, tab_group_runs, tab_is_available,
 )
-from .chat import ChatPanel
+from .ai_mixin import AssistantMixin
 from .settings import SettingsDialog
 from .persistence import ConfigStore, SessionController
 from .screenshot import ScreenshotController
@@ -137,7 +137,7 @@ def _request_live_tab_selection(window, tab, on_success):
         selected(tab._get_selected_paths())
 
 
-class MainWindow(QMainWindow, TitlebarMixin):
+class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
     def _is_control_panel_path_for_monitor(self, path):
         """判断路径是否为控制面板或其子目录（供Explorer Monitor用）"""
         if not path:
@@ -1653,6 +1653,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 ('git_bash_button', '打开 Git Bash'), ('git_log_button', '打开 TortoiseGit 日志'),
                 ('git_commit_button', '打开 TortoiseGit 提交'), ('calculator_button', '计算器'),
                 ('settings_button', '设置'), ('ai_chat_btn', 'AI 助手面板')):
+            if name == 'ai_chat_btn' and not ENABLE_AI_MCP:
+                continue
             button = getattr(self, name)
             text = _toolbar_hotkey_tooltip(self, name) if name in _TOOLBAR_HOTKEY_TOOLTIPS else tr(label)
             action = QAction(button.icon(), text, owner)
@@ -2047,68 +2049,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
         except Exception as e:
             show_toast(self, tr("错误"), tr("无法启动快捷方式: {}").format(e), level="error")
 
-    def _ensure_chat_panel_created(self):
-        """确保聊天面板已创建（延迟创建）"""
-        if self.chat_panel is None:
-            # 首次创建聊天面板
-            self.chat_panel = ChatPanel(self)
-            ai_panel_width = int(self.config.get("ai_chat", {}).get("panel_width", 360) * self.dpi_scale)
-            self.chat_panel.setMinimumWidth(260)
-            self.chat_panel.setFixedWidth(ai_panel_width)
-            self.chat_panel.setVisible(False)
-            # 根据当前是否分屏，决定插入位置
-            if getattr(self, '_split_active', False):
-                # 如果已经分屏，chat_panel 应该在索引 2
-                self.splitter.insertWidget(2, self.chat_panel)
-                self.splitter.setCollapsible(2, True)
-            else:
-                # 没有分屏，chat_panel 在索引 1
-                self.splitter.addWidget(self.chat_panel)
-                self.splitter.setCollapsible(1, True)
-
-    def toggle_chat_panel(self):
-        """切换 AI 聊天面板的显示/隐藏。"""
-        if not ENABLE_AI_MCP:
-            debug_print("[AI] Assistant is disabled by ENABLE_AI_MCP")
-            return
-        self._ensure_chat_panel_created()  # 确保面板已创建
-        visible = not self.chat_panel.isVisible()
-        self.chat_panel.setVisible(visible)
-        if hasattr(self, 'ai_chat_btn'):
-            self.ai_chat_btn.setChecked(visible)
-        # 保存AI面板的显示状态到配置
-        if "ai_chat" not in self.config:
-            self.config["ai_chat"] = {}
-        self.config["ai_chat"]["panel_visible"] = visible
-        self.save_config()
-        if visible:
-            # 保存面板宽度到 splitter
-            ai_panel_width = int(
-                self.config.get("ai_chat", {}).get("panel_width", 360) * self.dpi_scale
-            )
-            sizes = self.splitter.sizes()
-            total = sum(sizes)
-            self.splitter.setSizes([total - ai_panel_width, ai_panel_width])
-            # 更新当前目录提示
-            self.update_chat_context()
-            self.chat_panel.input_box.setFocus()
-
-    def send_prompt_to_ai(self, prompt: str) -> bool:
-        """确保 AI 面板可见并发送一条预置提示词。"""
-        cfg = self.config.get("ai_chat", {})
-        if not ENABLE_AI_MCP or not cfg.get("enabled", False):
-            show_toast(self, tr("提示"), tr("AI 助手未启用，请先在设置中开启"), level="warning")
-            return False
-        self._ensure_chat_panel_created()
-        if not self.chat_panel.isVisible():
-            self.toggle_chat_panel()
-        self.update_chat_context()
-        try:
-            return bool(self.chat_panel.submit_external_prompt(prompt))
-        except Exception as e:
-            show_toast(self, tr("错误"), tr("❌ 请求失败: {}").format(e), level="error")
-            return False
-
     def toggle_split_view(self):
         """切换左右分屏：把当前标签移动到右侧标签组；再次触发则把右侧标签移回左侧并关闭分屏。
 
@@ -2382,7 +2322,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._update_active_pane_indicator()
         try:
             self.splitter.setCollapsible(0, False)
-            self.splitter.setCollapsible(1, True)
+            if self.splitter.count() > 1:
+                self.splitter.setCollapsible(1, True)
         except Exception:
             pass
         try:
@@ -2393,17 +2334,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
             pass
         if hasattr(self, 'split_view_btn'):
             self.split_view_btn.setChecked(False)
-
-    def update_chat_context(self):
-        """将当前标签页路径同步到 AI 聊天面板的上下文提示。"""
-        if self.chat_panel is None or not self.chat_panel.isVisible():
-            return
-        try:
-            tab = self.get_current_tab_widget()
-            if tab and hasattr(tab, 'current_path'):
-                self.chat_panel.update_context(tab.current_path or "")
-        except Exception:
-            pass
 
     def _update_window_title(self, current_path: str = None):
         """根据当前状态更新窗口标题。
@@ -3889,6 +3819,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
                 tab = stack.currentWidget()
                 if tab is not None:
                     tab.load_if_visible()
+            self._sync_single_pane_pathbar()
             self.populate_bookmark_bar_menu()
             self.update_navigation_buttons()
 
@@ -4042,7 +3973,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self.create_new_folder_action = menu.addAction(
             _hotkey_hint(self.config, tr('在当前目录新建文件夹...'), 'create_new_folder'),
             lambda: self.create_new_folder_in_current_dir())
-        _set_action_icon(self.create_new_folder_action, 'folder', QStyle.SP_FileDialogNewFolder)
+        _set_action_icon(self.create_new_folder_action, 'bm-folder', QStyle.SP_FileDialogNewFolder)
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
@@ -4131,7 +4062,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         return '\n'.join(f'{label}: {value}' for label, value in values)
 
     def show_about(self):
-        from PyQt5.QtWidgets import QDialog, QFrame, QPlainTextEdit
+        from PyQt5.QtGui import QFont
+        from PyQt5.QtWidgets import QDialog, QPlainTextEdit
         dialog = QDialog(self)
         dialog.setWindowTitle(tr("关于 TabEx"))
         dialog.resize(560, 380)
@@ -4445,7 +4377,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         dlg = self.settings_dialog
         result = dlg.exec_()
         if result:
-            self.apply_mcp_server_config()
+            if ENABLE_AI_MCP:
+                self.apply_mcp_server_config()
             self.apply_theme_config()
             # 获取新配置
             old_monitor = self.config.get("enable_explorer_monitor", True)
@@ -4676,10 +4609,11 @@ class MainWindow(QMainWindow, TitlebarMixin):
         tab_index = tw.tabBar().tabAt(pos)
         if tab_index < 0:
             return
+        from PyQt5.QtWidgets import QStyle
         tab = cs.widget(tab_index) if cs is not None else None
         is_pinned = hasattr(tab, 'is_pinned') and tab.is_pinned
         menu = QMenu(self)
-        apply_menu_style(menu)
+        _theme.apply_menu_style(menu)
         if is_pinned:
             pin_action = menu.addAction(tr("取消固定"), lambda: self.unpin_tab(tab_index, tw))
         else:
@@ -4687,7 +4621,7 @@ class MainWindow(QMainWindow, TitlebarMixin):
         _set_action_icon(pin_action, 'menu-workspace', QStyle.SP_TitleBarShadeButton)
 
         add_bm_action = menu.addAction(tr("添加书签"), lambda: self.add_tab_bookmark(tab))
-        _set_action_icon(add_bm_action, 'bookmark', QStyle.SP_FileDialogNewFolder)
+        _set_action_icon(add_bm_action, 'user-bookmarks', QStyle.SP_FileDialogNewFolder)
 
         if hasattr(tab, 'set_auto_refresh_frozen'):
             if tab.is_auto_refresh_frozen():
@@ -4696,17 +4630,17 @@ class MainWindow(QMainWindow, TitlebarMixin):
             else:
                 refresh_action = menu.addAction(
                     tr("冻结自动刷新"), lambda: self.toggle_tab_auto_refresh(tab_index, True, tw))
-            _set_action_icon(refresh_action, 'refresh', QStyle.SP_BrowserReload)
+            _set_action_icon(refresh_action, 'view-refresh', QStyle.SP_BrowserReload)
 
         menu.addSeparator()
         copy_path_act = menu.addAction(tr("复制路径"), lambda: self.copy_tab_path(tab))
         _set_action_icon(copy_path_act, 'menu-copy-pane', QStyle.SP_FileIcon)
         copy_name_act = menu.addAction(tr("复制文件夹名"), lambda: self.copy_tab_folder_name(tab))
-        _set_action_icon(copy_name_act, 'folder', QStyle.SP_DirIcon)
+        _set_action_icon(copy_name_act, 'bm-folder', QStyle.SP_DirIcon)
         tab_path = str(getattr(tab, 'current_path', '') or '')
         if tab_path and not tab_path.startswith(('shell:', '::')) and os.path.isdir(tab_path):
             term_act = menu.addAction(tr("在此处打开终端"), lambda p=tab_path: self.open_terminal_at_path(p))
-            _set_action_icon(term_act, 'menu-external-tools', QStyle.SP_ComputerIcon)
+            _set_action_icon(term_act, 'app-cmd', QStyle.SP_ComputerIcon)
         dup_act = menu.addAction(tr("复制标签"), lambda: self.duplicate_tab(tab, tw))
         _set_action_icon(dup_act, 'menu-new-file', QStyle.SP_FileDialogContentsView)
         move_act = menu.addAction(
@@ -5297,12 +5231,8 @@ class MainWindow(QMainWindow, TitlebarMixin):
         
         # 性能优化：延迟初始化UI（先显示基本界面）
         self.init_ui()
-        from .mcp_server import McpUiBridge
-        self._mcp_ui_bridge = McpUiBridge(self)
-        self._mcp_http_service = None
-        self._mcp_server_signature = None
-        from PyQt5.QtCore import QTimer as _McpTimer
-        _McpTimer.singleShot(0, self.apply_mcp_server_config)
+        if ENABLE_AI_MCP:
+            QTimer.singleShot(0, self.apply_mcp_server_config)
         
         # 根据配置显示/隐藏 TortoiseGit 按钮
         self.apply_tortoisegit_buttons_config()
@@ -6817,43 +6747,6 @@ class MainWindow(QMainWindow, TitlebarMixin):
         self._stop_window_timers()
         self._cleanup_tabs_on_close()
         super().closeEvent(event)
-
-    def apply_mcp_server_config(self):
-        config = self.config.get("mcp", {})
-        enabled = ENABLE_AI_MCP and bool(config.get("enabled", False))
-        signature = (
-            config.get("host", "127.0.0.1"),
-            config.get("port", 8765),
-            config.get("token", ""),
-        )
-        if not enabled:
-            self._stop_mcp_server()
-            return
-        if self._mcp_http_service is not None and signature == self._mcp_server_signature:
-            return
-        self._stop_mcp_server()
-        try:
-            from .mcp_server import McpHttpService, McpToolService
-            service = McpHttpService(
-                signature[0], signature[1], signature[2],
-                McpToolService(self._mcp_ui_bridge.get_context),
-            )
-            service.start()
-        except (OSError, ValueError) as error:
-            debug_print(f"[MCP] Server start failed: {error}")
-            show_toast(self, tr("MCP 服务启动失败"), str(error), level="error")
-            return
-        self._mcp_http_service = service
-        self._mcp_server_signature = signature
-        debug_print(f"[MCP] Server listening at http://{signature[0]}:{service.address[1]}/mcp")
-
-    def _stop_mcp_server(self):
-        service = getattr(self, "_mcp_http_service", None)
-        self._mcp_http_service = None
-        self._mcp_server_signature = None
-        if service is not None:
-            service.stop()
-            debug_print("[MCP] Server stopped")
 
     def _close_blocked(self):
         """检查是否有必须先结束的任务；需要阻止关闭时提示用户并返回 True。"""

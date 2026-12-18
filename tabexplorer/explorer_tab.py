@@ -956,6 +956,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         self.path_bar.pathChanged.connect(self.on_path_bar_changed)
         self.path_bar.activated.connect(self._activate_path_bar)
         layout.addWidget(self.path_bar)
+        if mw is not None and hasattr(mw, '_sync_single_pane_pathbar'):
+            mw._sync_single_pane_pathbar()
 
         # 位置不可用提示条（平时隐藏）：导航失败或超时时说明原因，提供重试与重新连接
         self.net_banner = NetworkErrorBanner(self)

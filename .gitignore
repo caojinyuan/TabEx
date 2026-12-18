@@ -175,6 +175,7 @@ celerybeat.pid
 .envrc
 .venv
 .venv-legacy-*/
+.venv-*/
 env/
 venv/
 ENV/

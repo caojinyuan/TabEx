@@ -576,9 +576,9 @@ class HotkeyAndUpdateTests(unittest.TestCase):
             _mcp_http_service=None, _mcp_server_signature=None, _stop_mcp_server=Mock(),
             _ensure_chat_panel_created=Mock(),
         )
-        with patch('tabexplorer.mainwindow.ENABLE_AI_MCP', False), \
+        with patch('tabexplorer.ai_mixin.ENABLE_AI_MCP', False), \
                 patch('tabexplorer.mcp_server.McpHttpService') as service, \
-                patch('tabexplorer.mainwindow.show_toast') as toast:
+                patch('tabexplorer.ai_mixin.show_toast') as toast:
             MainWindow.apply_mcp_server_config(host)
             MainWindow.toggle_chat_panel(host)
             self.assertFalse(MainWindow.send_prompt_to_ai(host, 'test'))
@@ -587,7 +587,7 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         host._ensure_chat_panel_created.assert_not_called()
         toast.assert_called_once()
         host._mcp_ui_bridge = types.SimpleNamespace(get_context=Mock())
-        with patch('tabexplorer.mainwindow.ENABLE_AI_MCP', True), \
+        with patch('tabexplorer.ai_mixin.ENABLE_AI_MCP', True), \
                 patch('tabexplorer.mcp_server.McpHttpService') as service:
             service.return_value.address = ('127.0.0.1', 8765)
             MainWindow.apply_mcp_server_config(host)

@@ -2,9 +2,10 @@
 
 ## Application Icon
 
-[generate_icon.py](generate_icon.py) generates the TabEx TE application icon as
-[TabEx.ico](TabEx.ico) beside the script. To regenerate it from the
-repository root (requires Pillow):
+The TabEx application icon (a folder stack with forward-navigation chevrons) is
+drawn in one place, `tabexplorer/app_icon.py`, and used both at runtime and for
+[TabEx.ico](TabEx.ico). [generate_icon.py](generate_icon.py) regenerates the ICO
+from the repository root (uses PyQt5, no Pillow needed):
 
 ```powershell
 python icons/generate_icon.py

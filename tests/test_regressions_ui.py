@@ -1783,6 +1783,45 @@ class InterfaceTests(unittest.TestCase):
             host.add_new_tab.assert_called_once_with(seg['payload'], is_shell=False)
             bar.close()
 
+    def test_tab_context_menu_and_show_about_construct_cleanly(self):
+        """标签右键菜单与关于对话框无未定义符号，且菜单项完整渲染。"""
+        from PyQt5.QtWidgets import QDialog, QStackedWidget, QTabWidget, QWidget
+        with tempfile.TemporaryDirectory() as tmp:
+            host = QWidget()
+            self.addCleanup(host.deleteLater)
+            tw = QTabWidget(host)
+            cs = QStackedWidget(host)
+            pane = QWidget(host)
+            pane.current_path = tmp
+            pane.is_pinned = False
+            pane.tab_group_collapsed = False
+            pane.set_auto_refresh_frozen = Mock()
+            pane.is_auto_refresh_frozen = lambda: False
+            cs.addWidget(pane)
+            tw.addTab(QWidget(), 'work')
+            tw.resize(300, 34)
+            host.show()
+            self.app.processEvents()
+
+            host._resolve_group = lambda _target=None: (tw, cs, False)
+            host._tab_group_range = lambda _tw, _idx: (0, 0)
+            host._closable_tabs = lambda _tw, _tab, right_only=False: []
+            host.runtime_information = lambda: 'TabEx test runtime info'
+
+            captured = []
+            with patch('tabexplorer.mainwindow.exec_menu',
+                       side_effect=lambda menu, _pos: captured.append([a.text() for a in menu.actions() if not a.isSeparator()])):
+                pos = tw.tabBar().tabRect(0).center()
+                self.module.MainWindow.tab_context_menu(host, pos, tw)
+            self.assertEqual(len(captured), 1)
+            texts = captured[0]
+            for expected in ('固定标签', '添加书签', '冻结自动刷新', '复制路径', '复制文件夹名', '在此处打开终端', '关闭该分组'):
+                self.assertIn(expected, texts)
+
+            with patch.object(QDialog, 'exec_', return_value=QDialog.Accepted):
+                self.module.MainWindow.show_about(host)
+            host.close()
+
 
 if __name__ == '__main__':
     unittest.main()
