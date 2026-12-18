@@ -1257,7 +1257,8 @@ class OptimizationTests(unittest.TestCase):
         host = Mock()
         host.config = {'tab_hibernate_minutes': 30}
         host._all_groups.return_value = [(None, stack)]
-        with patch.object(self.module.time, 'monotonic', return_value=10000):
+        with patch.object(self.module.time, 'monotonic', return_value=10000), \
+                patch_all('get_system_memory_status', return_value=(1000, 16000, 40)):
             self.assertEqual(self.module.MainWindow._hibernate_idle_tabs(host), 1)
             host.config['tab_hibernate_minutes'] = 0
             self.assertEqual(self.module.MainWindow._hibernate_idle_tabs(host), 0)
@@ -1265,6 +1266,25 @@ class OptimizationTests(unittest.TestCase):
         recent.hibernate_shell_view.assert_not_called()
         current.hibernate_shell_view.assert_not_called()
         host._schedule_tab_labels.assert_called_once_with()
+
+    def test_memory_pressure_hibernates_tabs_idle_for_a_few_minutes(self):
+        """系统内存紧张时，闲置超过 3 分钟的后台标签提前休眠；闲置更短的仍保留。"""
+        def tab(idle_minutes):
+            return types.SimpleNamespace(_last_active_at=10000 - idle_minutes * 60,
+                                         hibernate_shell_view=Mock(return_value=True))
+        idle, fresh, current = tab(5), tab(1), tab(60)
+        stack = Mock()
+        stack.currentWidget.return_value = current
+        stack.count.return_value = 3
+        stack.widget.side_effect = [idle, fresh, current].__getitem__
+        host = Mock()
+        host.config = {'tab_hibernate_minutes': 30}
+        host._all_groups.return_value = [(None, stack)]
+        with patch.object(self.module.time, 'monotonic', return_value=10000), \
+                patch_all('get_system_memory_status', return_value=(15000, 16000, 93)):
+            self.assertEqual(self.module.MainWindow._hibernate_idle_tabs(host), 1)
+        idle.hibernate_shell_view.assert_called_once_with()
+        fresh.hibernate_shell_view.assert_not_called()
 
     def test_tab_tooltip_branch_matches_current_path(self):
         """标签提示只显示当前路径对应的 Git 分支，导航后旧分支不会残留。"""

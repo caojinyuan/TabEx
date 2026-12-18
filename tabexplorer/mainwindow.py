@@ -26,7 +26,7 @@ from .paths import get_app_config_path
 from .i18n import _set_app_language, tr
 from .constants import (
     APP_VERSION, ENABLE_AI_MCP, FREQUENT_DIR_SAVE_DELAY_MS, FREQUENT_DIR_SETTLE_MS, HOUSEKEEPING_GC_EVERY_N,
-    HOUSEKEEPING_INTERVAL_MS, MAX_ACTIVE_TOASTS,
+    HOUSEKEEPING_INTERVAL_MS, MAX_ACTIVE_TOASTS, MEMORY_PRESSURE_IDLE_MINUTES, MEMORY_PRESSURE_PERCENT,
     MAX_CLOSED_TABS_HISTORY, MAX_SEARCH_HISTORY, RESOURCE_CRIT_PERCENT, RESOURCE_SAMPLE_INTERVAL_S,
     RESOURCE_WARN_PERCENT, SESSION_SNAPSHOT_DEBOUNCE_MS, SESSION_SNAPSHOT_INTERVAL_MS,
     SESSION_SNAPSHOT_MIN_INTERVAL_MS, SYNC_BROWSE_SETTLE_MS,
@@ -1437,6 +1437,10 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         if minutes <= 0:
             return 0
         cutoff = time.monotonic() - minutes * 60
+        memory = get_system_memory_status()
+        if memory is not None and memory[2] >= MEMORY_PRESSURE_PERCENT:
+            # 系统内存紧张：提前释放闲置超过数分钟的后台标签，而不必等到设定时长。
+            cutoff = max(cutoff, time.monotonic() - MEMORY_PRESSURE_IDLE_MINUTES * 60)
         released = 0
         for _tabs, stack in self._all_groups():
             current = stack.currentWidget()
@@ -3418,12 +3422,20 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             path = next((item for item in (paths or []) if item), None)
             if not path:
                 return
-            command = [sys.executable]
-            if not getattr(sys, 'frozen', False):
-                command.append(os.path.join(os.path.dirname(os.path.dirname(__file__)), 'TabEx.py'))
             optional_components = self.config.get('optional_components', {})
             documents_enabled = (isinstance(optional_components, dict)
                                  and optional_components.get('documents', False))
+            ensure_host = getattr(self, '_ensure_preview_host', None)
+            host = ensure_host() if ensure_host is not None else None
+            if host is not None and host.open(path, self.config.get('language', 'zh'),
+                                              self.config.get('theme', 'system'), documents_enabled):
+                return
+            if host is not None:
+                debug_print("[Preview] resident preview unavailable, falling back to one-shot process")
+                host.stop()
+                QTimer.singleShot(2000, ensure_host)
+            from .preview_host import preview_base_command
+            command = preview_base_command()
             command.extend([
                 '--preview', path, self.config.get('language', 'zh'), self.config.get('theme', 'system'),
                 '1' if documents_enabled else '0',
@@ -3435,6 +3447,21 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                 show_toast(self, tr("错误"), tr("无法启动预览：{}").format(error), level="error")
 
         _request_live_tab_selection(self, tab, selected)
+
+    def _ensure_preview_host(self):
+        """启动（或复用）常驻预览进程；设置中关闭 preview_resident 时返回 None。"""
+        if not self.config.get('preview_resident', True):
+            return None
+        host = getattr(self, '_preview_host', None)
+        if host is None:
+            from .preview_host import PreviewHost
+            host = self._preview_host = PreviewHost()
+        return host if host.start() else None
+
+    def _stop_preview_host(self):
+        host = getattr(self, '_preview_host', None)
+        if host is not None:
+            host.stop()
 
     def _check_shortcuts(self):
         """轮询兜底：仅在键盘钩子安装失败时运行。"""
@@ -4059,7 +4086,25 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             (tr("配置目录"), get_app_config_path()),
             (tr("日志目录"), os.path.dirname(_debuglog._DEBUG_LOG_PATH)),
         )
+        phases = MainWindow.startup_phase_summary(self)
+        if phases:
+            values += ((tr("启动耗时"), phases),)
         return '\n'.join(f'{label}: {value}' for label, value in values)
+
+    def _mark_startup_phase(self, name):
+        """记录启动阶段距进程启动的毫秒数（同名阶段只记第一次），写入日志与“关于”信息。"""
+        phases = self.__dict__.setdefault('_startup_phases', {})
+        if name in phases:
+            return
+        started = getattr(self, '_app_started_at', None) or time.time()
+        phases[name] = max(0, int((time.time() - started) * 1000))
+        debug_print(f"[Startup] {name} at {phases[name]} ms")
+
+    def startup_phase_summary(self):
+        phases = getattr(self, '_startup_phases', None)
+        if not isinstance(phases, dict):
+            return ''
+        return ' · '.join(f'{name} {value} ms' for name, value in phases.items())
 
     def show_about(self):
         from PyQt5.QtGui import QFont
@@ -6414,6 +6459,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self._warn_recovered_data_files()
         from PyQt5.QtCore import QTimer as _StartupTimer
         _StartupTimer.singleShot(5000, self._repair_startup_shortcut)
+        if hasattr(self, '_ensure_preview_host'):
+            _StartupTimer.singleShot(3000, self._ensure_preview_host)
+        MainWindow._mark_startup_phase(self, 'session_restored')
         debug_print("[Performance] Delayed initialization completed")
     
     def start_instance_server(self):
@@ -6743,6 +6791,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self._interrupt_transient_workers()
         self._persist_state_on_close()
         self._stop_mcp_server()
+        self._stop_preview_host()
         self._stop_background_services()
         self._stop_window_timers()
         self._cleanup_tabs_on_close()

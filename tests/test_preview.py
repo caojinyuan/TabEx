@@ -330,8 +330,9 @@ class PreviewTests(unittest.TestCase):
         pdf = self.root / 'example.pdf'
         with pdf.open('wb') as stream:
             writer.write(stream)
-        kind, (image, count, scale), _ = preview.load_preview(str(pdf))
+        kind, (image, count, scale, sizes), _ = preview.load_preview(str(pdf))
         self.assertEqual((kind, count), ('pdf', 2))
+        self.assertEqual(sizes, [(100.0, 100.0), (100.0, 100.0)])
         self.assertAlmostEqual(scale, 1.5)
         self.assertGreater(image.pixelColor(30, 90).red(), 200)
         self.assertLess(image.pixelColor(30, 90).green(), 50)
@@ -346,8 +347,9 @@ class PreviewTests(unittest.TestCase):
     def test_space_guard_and_launch_use_isolated_preview_process(self):
         path = str(self.root / 'test.txt')
         pane = types.SimpleNamespace(_get_selected_paths=lambda: [path])
+        resident = types.SimpleNamespace(open=lambda *args: False, stop=lambda: None)
         host = types.SimpleNamespace(config={'language': 'en', 'theme': 'monokai_black'}, get_active_pane=lambda: pane,
-                                     _last_typing_key_at=time.monotonic())
+                                     _last_typing_key_at=time.monotonic(), _ensure_preview_host=lambda: resident)
         with patch('tabexplorer.mainwindow.file_view_has_focus', return_value=True), \
                 patch('tabexplorer.mainwindow.subprocess.Popen') as launch:
             MainWindow._preview_selection(host)
@@ -356,6 +358,12 @@ class PreviewTests(unittest.TestCase):
             MainWindow._preview_selection(host)
             command = launch.call_args.args[0]
             self.assertEqual(command[-5:], ['--preview', path, 'en', 'monokai_black', '0'])
+            launch.reset_mock()
+            opened = []
+            resident.open = lambda *args: opened.append(args) or True
+            MainWindow._preview_selection(host)
+            launch.assert_not_called()
+            self.assertEqual(opened, [(path, 'en', 'monokai_black', False)])
         with patch('tabexplorer.mainwindow.file_view_has_focus', return_value=False), \
                 patch('tabexplorer.mainwindow.subprocess.Popen') as launch:
             MainWindow._preview_selection(host)
@@ -607,8 +615,8 @@ class PreviewTests(unittest.TestCase):
     def test_pdf_dialog_navigation_and_excel_dialog_search(self):
         from pypdf import PdfWriter
         writer = PdfWriter()
-        writer.add_blank_page(width=100, height=100)
-        writer.add_blank_page(width=100, height=100)
+        writer.add_blank_page(width=100, height=800)
+        writer.add_blank_page(width=100, height=800)
         pdf = self.root / 'pages.pdf'
         with pdf.open('wb') as stream:
             writer.write(stream)
@@ -622,14 +630,24 @@ class PreviewTests(unittest.TestCase):
             QTest.qWait(10)
         self.assertEqual(dialog._kind, 'pdf')
         self.assertEqual(dialog._pdf_count, 2)
+        self.assertTrue(dialog.pdf_view.isVisible())
+        self.assertGreater(dialog.pdf_canvas.page_top(1), dialog.pdf_canvas.page_top(0))
         dialog.pdf_next.click()
         for _ in range(200):
             self.app.processEvents()
-            if not dialog._pdf_rendering:
+            if dialog.pdf_canvas.has_pixmap(1):
                 break
             QTest.qWait(10)
         self.assertIn('2 / 2', dialog.pdf_page.text())
-        self.assertIsNotNone(dialog.image.pixmap())
+        self.assertTrue(dialog.pdf_canvas.has_pixmap(1))
+        dialog.pdf_previous.click()
+        self.app.processEvents()
+        self.assertIn('1 / 2', dialog.pdf_page.text())
+        dialog.pdf_view.verticalScrollBar().setValue(dialog.pdf_view.verticalScrollBar().maximum())
+        self.app.processEvents()
+        self.assertIn('2 / 2', dialog.pdf_page.text())
+        dialog._change_pdf_zoom(1.25)
+        self.assertIn('188%', dialog.pdf_page.text())
         dialog.close()
 
         from openpyxl import Workbook

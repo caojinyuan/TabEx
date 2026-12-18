@@ -90,6 +90,23 @@ class FileBatchOpWorker(QThread):
         return os.path.islink(path) or bool(getattr(os.lstat(path), 'st_file_attributes', 0) & 0x400)
 
     @staticmethod
+    def _recreate_dir_link(source, target):
+        """复制目录链接本身（而不跟随链接复制其内容）：Junction 重建为 Junction，符号链接重建为同目标的符号链接。
+        这样既不会因链接成环无限递归，也不会把指向大目录的链接意外展开复制。"""
+        if os.path.lexists(target):
+            raise FileExistsError(target)
+        link_target = os.readlink(source)
+        if link_target.startswith('\\\\?\\'):
+            link_target = link_target[4:]
+        if os.path.islink(source):
+            os.symlink(link_target, target, target_is_directory=True)
+            return
+        import _winapi
+        absolute = link_target if os.path.isabs(link_target) else os.path.join(os.path.dirname(source), link_target)
+        _winapi.CreateJunction(os.path.normpath(absolute), target)
+
+
+    @staticmethod
     def _make_unique_path(target_path):
         """避免覆盖：若目标已存在，自动追加 " - copy" 后缀。"""
         if not os.path.exists(target_path):
@@ -178,7 +195,9 @@ class FileBatchOpWorker(QThread):
                 raise
         if os.path.isdir(source):
             if self._is_reparse_path(source):
-                raise ValueError(tr("暂不支持移动目录链接: ") + source)
+                self._recreate_dir_link(source, target)
+                os.rmdir(source)
+                return
             errors = self._copy_dir_cancelable(source, target)
             self._raise_if_cancelled()
             if errors:
@@ -359,13 +378,14 @@ class FileBatchOpWorker(QThread):
         def tasks():
             for root, dirs, files in os.walk(src_dir, followlinks=False, onerror=fail_walk):
                 self._raise_if_cancelled()
-                for dirname in dirs:
-                    candidate = os.path.join(root, dirname)
-                    if self._is_reparse_path(candidate):
-                        raise ValueError(tr("暂不支持复制目录链接: ") + candidate)
                 relative = os.path.relpath(root, src_dir)
                 destination = dst_dir if relative == '.' else os.path.join(dst_dir, relative)
                 os.makedirs(destination, exist_ok=True)
+                for dirname in list(dirs):
+                    candidate = os.path.join(root, dirname)
+                    if self._is_reparse_path(candidate):
+                        dirs.remove(dirname)
+                        self._recreate_dir_link(candidate, os.path.join(destination, dirname))
                 self.total_units += len(files) + len(dirs)
                 self.done_units += 1
                 for filename in files:
@@ -444,7 +464,12 @@ class FileBatchOpWorker(QThread):
                             self.copy_state['targets'][src] = (dst_path, os.path.normcase(os.path.realpath(dst_path)))
                         if os.path.isdir(src_norm):
                             if self._is_reparse_path(src_norm):
-                                raise ValueError(tr("暂不支持复制目录链接: ") + src_norm)
+                                self._recreate_dir_link(src_norm, dst_path)
+                                self.done_units += 1
+                                self._emit_progress(name)
+                                self.ok_count += 1
+                                self._completed_sources.add(src)
+                                continue
                             source_real = os.path.normcase(os.path.realpath(src_norm))
                             target_real = os.path.normcase(os.path.realpath(dst_path))
                             try:

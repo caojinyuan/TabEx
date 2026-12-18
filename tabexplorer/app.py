@@ -98,6 +98,9 @@ def main():
     # 创建窗口（图标在 MainWindow.__init__ 内部生成）
     window = MainWindow()
     window._app_started_at = started_at
+    window._mark_startup_phase('window_created')
+
+
     window._instance_coordinator = coordinator
     coordinator.set_receiver(window.open_path_signal.emit)
     window._diagnostic_timer = QTimer(window)
@@ -119,6 +122,9 @@ def main():
     
     # 启动时最大化显示
     window.showMaximized()
+    window._mark_startup_phase('window_shown')
+
+
     if validation:
         from .runtime_validation import RuntimeValidation
         window._runtime_validation = RuntimeValidation(window, started_at)

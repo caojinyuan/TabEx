@@ -16,7 +16,7 @@ from .paths import get_app_base_dir, is_zip_shell_path
 from .i18n import tr
 from .constants import (
     APP_INTERNAL_CHANGE_FILENAMES, COM_POLL_HARD_DEADLINE_MS,
-    COM_POLL_MIN_GAP_MS, COM_POLL_SLOW_MS, COM_POLL_STRESS_BACKOFF_MS,
+    COM_POLL_MIN_GAP_MS, COM_POLL_SLOW_MS, COM_POLL_STRESS_BACKOFF_MS, DIR_POLL_UNWATCHED_MS, DIR_POLL_WATCHED_MS,
     MAX_NAVIGATION_HISTORY, STATUS_SELECTION_METADATA_LIMIT, STATUS_TRACKING_INTERVAL_MS,
     STATUS_TRACKING_WINDOW_MS, STATUS_UPDATE_DEFER_MS,
 )
@@ -2397,8 +2397,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         # 目录轮询刷新兜底：处理部分编辑器改文件但目录 watcher 不触发的情况
         self.dir_mtime = None
         self.dir_poll_timer = QTimer(self)
-        # 常规变更由 QFileSystemWatcher 及时通知；兜底扫描改为 20 秒一次，降低大目录的 CPU/I/O 开销。
-        self.dir_poll_timer.setInterval(20000)
+        # 常规变更由 QFileSystemWatcher 及时通知；watcher 生效时兜底扫描降到 60 秒一次。
+        self.dir_poll_timer.setInterval(DIR_POLL_UNWATCHED_MS)
         self.dir_poll_timer.timeout.connect(self._poll_directory_changes)
         
         if not defer_nav:
@@ -2857,7 +2857,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return
 
         path = self.current_path
+        FileExplorerTab._tune_dir_poll_interval(self, path)
+
         if not path or path.startswith(('shell:', '::')):
+
             return
         # OneDrive/网络路径的os.scandir()会阻塞UI线程，不做轮询
         if self._is_slow_path(path):
@@ -2916,6 +2919,20 @@ class FileExplorerTab(QWidget, NavigationMixin):
             self._last_dir_snapshot = current_snapshot
             self._request_refresh(reason="poll")
 
+    def _tune_dir_poll_interval(self, path):
+        """目录已被 watcher 监听时只需低频兜底；watcher 未生效时保持较高频率。"""
+        timer = getattr(self, 'dir_poll_timer', None)
+        if timer is None:
+            return
+        watcher = getattr(self, 'file_watcher', None)
+        try:
+            watched = bool(path) and watcher is not None and path in watcher.directories()
+            interval = DIR_POLL_WATCHED_MS if watched else DIR_POLL_UNWATCHED_MS
+            if timer.interval() != interval:
+                timer.setInterval(interval)
+        except (AttributeError, TypeError, RuntimeError):
+            pass
+
     def _update_dir_polling(self, path):
         """根据当前路径启动或停止兜底轮询"""
         if not hasattr(self, 'dir_poll_timer'):
@@ -2931,6 +2948,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
                 debug_print(f"[DirPoll] Stopped polling for slow path: {path}")
             return
         self._request_dir_snapshot(path)
+        FileExplorerTab._tune_dir_poll_interval(self, path)
+
         if getattr(self, '_refresh_active', False) and not self.dir_poll_timer.isActive():
             self.dir_poll_timer.start()
             debug_print(f"[DirPoll] Started polling {path}")

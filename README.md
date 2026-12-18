@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.51-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.52-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.51 更新亮点**：截图工具栏改用统一线宽的矢量图标（不再依赖 Emoji 和符号字体）；标注变为可编辑对象（点选、拖动、改色改粗细、方向键微调、`Delete` 删除、双击改文字），支持撤销 / 重做，新增直线、折线箭头、荧光笔、高斯模糊和橡皮；选区支持边缘吸附（`Alt` 临时关闭）、`Shift` 定比例、固定比例和 X/Y/W/H 精确输入；输出可一键美化（留白 / 圆角 / 阴影 / 描边）；贴图可右键再次标注。空格预览支持 `Alt+←/→` 在同目录文件间切换（图片等可直接用方向键），统一的错误 / 空状态页提供“用默认程序打开 / 在文件夹中显示”，视频音频显示系统缩略图，CSV 表格点击表头可排序，窗口淑入动效并补全辅助功能名称。
+> **v4.52 更新亮点**：空格预览改为常驻预热进程（崩溃隔离保留，异常时自动回退），不再每次冷启动 Python/Qt；PDF 预览改为连续滚动（只渲染可见页及前后各 2 页，`Ctrl+滚轮` 缩放，`PageUp/PageDown` 整页翻）；复制 / 移动支持目录链接（Junction / 符号链接按链接本身重建，成环也不会无限递归）；系统内存占用 ≥ 85% 时提前休眠闲置后台标签；目录 watcher 生效时兜底扫描降到 60 秒一次；“关于”中显示启动各阶段耗时；清理 33 条被覆盖的重复译文并新增 GitHub Actions 持续集成。
+>
+> **v4.51**：截图工具栏改用统一线宽的矢量图标（不再依赖 Emoji 和符号字体）；标注变为可编辑对象（点选、拖动、改色改粗细、方向键微调、`Delete` 删除、双击改文字），支持撤销 / 重做，新增直线、折线箭头、荧光笔、高斯模糊和橡皮；选区支持边缘吸附（`Alt` 临时关闭）、`Shift` 定比例、固定比例和 X/Y/W/H 精确输入；输出可一键美化（留白 / 圆角 / 阴影 / 描边）；贴图可右键再次标注。空格预览支持 `Alt+←/→` 在同目录文件间切换（图片等可直接用方向键），统一的错误 / 空状态页提供“用默认程序打开 / 在文件夹中显示”，视频音频显示系统缩略图，CSV 表格点击表头可排序，窗口淑入动效并补全辅助功能名称。
 >
 > **v4.50**：截图改为 PixPin 式自动框选（悬停自动高亮最内层控件，滚轮 / ↑↓ 逐级扩到窗口、整屏，鼠标快速划过直接选整屏，`Ctrl+A` 全屏，方向键微调选区）；空格预览大幅增强文本兼容（UTF-8 / GBK / Big5 / Shift-JIS / UTF-16/32 自动识别，不再因编码或零星乱码无法打开），新增 CSV / TSV 表格、大日志末尾、`.gz` 文本、ODT / ODS / ODP、RTF、SQLite 结构与更多压缩包和代码类型预览。
 >

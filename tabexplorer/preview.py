@@ -1,5 +1,6 @@
 """Read-only, process-isolated file preview."""
 
+import bisect
 import ctypes
 import ctypes.wintypes
 import codecs
@@ -20,9 +21,11 @@ from datetime import datetime
 from xml.etree import ElementTree
 
 from PyQt5.QtCore import (
-    QByteArray, QBuffer, QEvent, QFileInfo, QIODevice, QObject, QSize, Qt, QTimer, QUrl, pyqtSignal,
+    QByteArray, QBuffer, QEvent, QFileInfo, QIODevice, QObject, QRect, QSize, Qt, QTimer, QUrl, pyqtSignal,
 )
-from PyQt5.QtGui import QColor, QFontDatabase, QImage, QImageReader, QKeySequence, QPixmap, QTextCursor, QTextDocument
+from PyQt5.QtGui import (
+    QColor, QFontDatabase, QImage, QImageReader, QKeySequence, QPainter, QPixmap, QTextCursor, QTextDocument,
+)
 from PyQt5.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDialog, QFileIconProvider, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QHeaderView, QPlainTextEdit, QPushButton, QScrollArea, QShortcut, QSizePolicy, QTableWidget, QTableWidgetItem, QTextBrowser,
@@ -50,6 +53,9 @@ SHEET_LIMIT = 30
 ROW_LIMIT = 200
 COLUMN_LIMIT = 50
 PDF_PIXEL_LIMIT = 12_000_000
+PDF_PAGE_GAP = 12
+PDF_CACHE_RADIUS = 2
+
 TYPING_GUARD_SECONDS = 0.8
 _ADVANCED_DOCUMENT_PREVIEW_ENABLED = True
 IMAGE_EXTENSIONS = {
@@ -280,38 +286,67 @@ def _spreadsheet(path, ext):
     return sheets
 
 
-def _render_pdf_page(path, index, zoom):
+_PDFIUM_LOCK = threading.RLock()
+
+
+def _open_pdf(path):
     import pypdfium2
     try:
-        document = pypdfium2.PdfDocument(path)
+        return pypdfium2.PdfDocument(path)
     except pypdfium2.PdfiumError as error:
         if 'password' in str(error).lower():
             raise PreviewError(tr("加密 PDF 无法预览。")) from error
         raise PreviewError(tr("无法打开 PDF：{}").format(error)) from error
+
+
+def _render_pdfium_page(document, index, zoom):
+    page = document[index]
     try:
-        count = len(document)
-        if not count:
-            raise PreviewError(tr("PDF 没有可预览的页面。"))
-        if not 0 <= index < count:
-            raise PreviewError(tr("PDF 页码无效。"))
-        page = document[index]
+        width, height = page.get_size()
+        if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
+            raise PreviewError(tr("PDF 页面尺寸无效。"))
+        scale = min(zoom, math.sqrt(PDF_PIXEL_LIMIT / (width * height)))
+        bitmap = page.render(scale=scale, rev_byteorder=True, draw_annots=True)
         try:
-            width, height = page.get_size()
-            if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
-                raise PreviewError(tr("PDF 页面尺寸无效。"))
-            scale = min(zoom, math.sqrt(PDF_PIXEL_LIMIT / (width * height)))
-            bitmap = page.render(scale=scale, rev_byteorder=True, draw_annots=True)
-            try:
-                image = QImage(bytes(bitmap.buffer), bitmap.width, bitmap.height, bitmap.stride, QImage.Format_RGB888).copy()
-                if image.isNull():
-                    raise PreviewError(tr("无法渲染 PDF 页面。"))
-                return image, count, scale
-            finally:
-                bitmap.close()
+            image = QImage(bytes(bitmap.buffer), bitmap.width, bitmap.height, bitmap.stride, QImage.Format_RGB888).copy()
+            if image.isNull():
+                raise PreviewError(tr("无法渲染 PDF 页面。"))
+            return image, scale
         finally:
-            page.close()
+            bitmap.close()
     finally:
-        document.close()
+        page.close()
+
+
+def _pdf_document_sizes(document):
+    sizes = []
+    for index in range(len(document)):
+        width, height = document.get_page_size(index)
+        if not math.isfinite(width) or not math.isfinite(height) or width <= 0 or height <= 0:
+            width, height = 612.0, 792.0
+        sizes.append((float(width), float(height)))
+    return sizes
+
+
+def _load_pdf(path, index, zoom, with_sizes=False):
+    with _PDFIUM_LOCK:
+        document = _open_pdf(path)
+        try:
+            count = len(document)
+            if not count:
+                raise PreviewError(tr("PDF 没有可预览的页面。"))
+            if not 0 <= index < count:
+                raise PreviewError(tr("PDF 页码无效。"))
+            image, scale = _render_pdfium_page(document, index, zoom)
+            if with_sizes:
+                return image, count, scale, _pdf_document_sizes(document)
+            return image, count, scale
+        finally:
+            document.close()
+
+
+def _render_pdf_page(path, index, zoom):
+    return _load_pdf(path, index, zoom)
 
 
 def _pdf_text(path):
@@ -755,8 +790,7 @@ def load_preview(path):
     if ext == '.pdf':
         if os.path.getsize(path) > PDF_FILE_LIMIT:
             raise PreviewError(tr("文档内容过大，无法预览。"))
-        image, count, scale = _render_pdf_page(path, 0, 1.5)
-        return 'pdf', (image, count, scale), ''
+        return 'pdf', _load_pdf(path, 0, 1.5, with_sizes=True), ''
     if ext in ZIP_EXTENSIONS:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
@@ -1089,6 +1123,170 @@ class _PageLoader(QObject):
             self.completed.emit(request, result)
 
 
+class _PdfRenderer(QObject):
+    """常驻后台线程：文档只打开一次，按 GUI 给出的优先顺序逐页渲染；新请求整体替换旧队列。"""
+    rendered = pyqtSignal(int, int, float, object)
+    failed = pyqtSignal(int, int, str)
+
+    def __init__(self, path):
+        super().__init__()
+        self._path = path
+        self._condition = threading.Condition()
+        self._queue = []
+        self._token = 0
+        self._zoom = 1.0
+        self._closed = False
+        self._started = False
+
+    def request(self, token, zoom, indexes):
+        with self._condition:
+            if self._closed:
+                return
+            self._token, self._zoom, self._queue = token, zoom, list(indexes)
+            self._condition.notify()
+            start = not self._started and bool(self._queue)
+            self._started = self._started or start
+        if start:
+            _spawn(self, self._run)
+
+    def close(self):
+        with self._condition:
+            self._closed = True
+            self._queue = []
+            self._condition.notify()
+
+    def _run(self):
+        document = None
+        try:
+            while True:
+                with self._condition:
+                    while not self._queue and not self._closed:
+                        self._condition.wait()
+                    if self._closed:
+                        return
+                    index = self._queue.pop(0)
+                    token, zoom = self._token, self._zoom
+                try:
+                    with _PDFIUM_LOCK:
+                        if document is None:
+                            document = _open_pdf(self._path)
+                        image, _scale = _render_pdfium_page(document, index, zoom)
+                except Exception as error:
+                    debug_print(f"[Preview] PDF page {index} failed: {type(error).__name__}: {error}")
+                    self.failed.emit(token, index, _preview_error_text(error))
+                else:
+                    self.rendered.emit(token, index, zoom, image)
+        finally:
+            if document is not None:
+                with _PDFIUM_LOCK:
+                    document.close()
+
+
+class _PdfPageCanvas(QWidget):
+    """按页面尺寸竖向排列所有页；未渲染的页画占位，已渲染的页缩放绘制到页面矩形。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sizes = []
+        self._tops = []
+        self._zoom = 1.0
+        self._pixmaps = {}
+        self._failed = set()
+
+    def clear(self):
+        self._sizes, self._tops, self._pixmaps, self._failed = [], [], {}, set()
+        self.setFixedSize(0, 0)
+
+    def set_document(self, sizes, zoom):
+        self._sizes = list(sizes)
+        self._pixmaps, self._failed = {}, set()
+        self.set_zoom(zoom)
+
+    def set_zoom(self, zoom):
+        self._zoom = zoom
+        tops, y, width = [], PDF_PAGE_GAP, 0
+        for page_width, page_height in self._sizes:
+            tops.append(y)
+            y += max(1, round(page_height * zoom)) + PDF_PAGE_GAP
+            width = max(width, max(1, round(page_width * zoom)))
+        self._tops = tops
+        self.setFixedSize(width + 2 * PDF_PAGE_GAP, y)
+        self.update()
+
+    def page_count(self):
+        return len(self._sizes)
+
+    def page_top(self, index):
+        return self._tops[index]
+
+    def page_height(self, index):
+        return max(1, round(self._sizes[index][1] * self._zoom))
+
+    def page_rect(self, index):
+        page_width, page_height = self._sizes[index]
+        width, height = max(1, round(page_width * self._zoom)), max(1, round(page_height * self._zoom))
+        return QRect((self.width() - width) // 2, self._tops[index], width, height)
+
+    def page_at(self, y):
+        if not self._tops:
+            return 0
+        return max(0, bisect.bisect_right(self._tops, y) - 1)
+
+    def visible_pages(self, top, bottom):
+        if not self._tops:
+            return []
+        first = self.page_at(top)
+        if self._tops[first] + self.page_height(first) < top:
+            first = min(first + 1, len(self._tops) - 1)
+        last = self.page_at(bottom)
+        return list(range(first, max(first, last) + 1))
+
+    def set_pixmap(self, index, pixmap, zoom):
+        if 0 <= index < len(self._sizes):
+            self._pixmaps[index] = (pixmap, zoom)
+            self._failed.discard(index)
+            self.update(self.page_rect(index))
+
+    def mark_failed(self, index):
+        if 0 <= index < len(self._sizes):
+            self._failed.add(index)
+            self.update(self.page_rect(index))
+
+    def needs(self, index, zoom):
+        if index in self._failed:
+            return False
+        cached = self._pixmaps.get(index)
+        return cached is None or not math.isclose(cached[1], zoom, rel_tol=1e-3)
+
+    def keep_only(self, indexes):
+        keep = set(indexes)
+        for index in [index for index in self._pixmaps if index not in keep]:
+            del self._pixmaps[index]
+
+    def has_pixmap(self, index):
+        return index in self._pixmaps
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        area = event.rect()
+        border = QColor(theme.color('chrome-border') or '#c8c8c8')
+        muted = QColor(theme.color('fg-muted') or '#808080')
+        for index in self.visible_pages(area.top(), area.bottom()):
+            rect = self.page_rect(index)
+            cached = self._pixmaps.get(index)
+            if cached is not None:
+                painter.drawPixmap(rect, cached[0])
+            else:
+                painter.fillRect(rect, QColor('#ffffff'))
+                painter.setPen(muted)
+                label = tr("无法渲染 PDF 页面。") if index in self._failed else str(index + 1)
+                painter.drawText(rect, Qt.AlignCenter, label)
+            painter.setPen(border)
+            painter.drawRect(rect.adjusted(0, 0, -1, -1))
+        painter.end()
+
+
 class PreviewDialog(QDialog):
     def __init__(self, path):
         super().__init__()
@@ -1100,8 +1298,8 @@ class PreviewDialog(QDialog):
         self._path = path
         self._kind = ''
         self._pdf_index, self._pdf_zoom, self._pdf_count = 0, 1.5, 0
-        self._pdf_requested = None
-        self._pdf_rendering = False
+        self._pdf_renderer = None
+        self._pdf_token = 0
         self._pdf_text_loaded = False
         self._pdf_text_mode = False
         self._pdf_search_backward = False
@@ -1323,6 +1521,20 @@ class PreviewDialog(QDialog):
         self.image_scroll.setWidget(self.image)
         self.image_scroll.hide()
         layout.addWidget(self.image_scroll, 1)
+        self.pdf_canvas = _PdfPageCanvas()
+        self.pdf_view = QScrollArea(self)
+        self.pdf_view.setWidgetResizable(False)
+        self.pdf_view.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        self.pdf_view.setWidget(self.pdf_canvas)
+        self.pdf_view.setAccessibleName(tr("PDF 预览"))
+        self.pdf_view.verticalScrollBar().valueChanged.connect(self._pdf_scrolled)
+        self.pdf_view.hide()
+        layout.addWidget(self.pdf_view, 1)
+        self._pdf_timer = QTimer(self)
+        self._pdf_timer.setSingleShot(True)
+        self._pdf_timer.setInterval(30)
+        self._pdf_timer.timeout.connect(self._schedule_pdf_render)
+
         self.table = QTableWidget(self)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
@@ -1441,8 +1653,8 @@ class PreviewDialog(QDialog):
             self.status.setText(tr("预览失败：{}").format(error))
 
     def _reset_views(self):
-        for widget in (self.text, self.info_panel, self.image_scroll, self.table, self.markdown, self.word,
-                       self.state_panel, self.thumbnail):
+        for widget in (self.text, self.info_panel, self.image_scroll, self.pdf_view, self.table, self.markdown,
+                       self.word, self.state_panel, self.thumbnail):
             widget.hide()
         self.search_bar.hide()
         self.search_bar.setEnabled(False)
@@ -1469,7 +1681,8 @@ class PreviewDialog(QDialog):
         self._kind = ''
         self._sheets = []
         self._pdf_index, self._pdf_zoom, self._pdf_count = 0, 1.5, 0
-        self._pdf_requested = None
+        self._close_pdf_renderer()
+        self.pdf_canvas.clear()
         self._pdf_text_loaded = False
         self._pdf_text_mode = False
         self._pdf_text_notice = ''
@@ -1519,6 +1732,19 @@ class PreviewDialog(QDialog):
         return isinstance(widget, (QLineEdit, QAbstractSpinBox, QComboBox))
 
     def eventFilter(self, obj, event):
+        if self._kind == 'pdf' and obj is self.pdf_view.viewport():
+            if event.type() == QEvent.Wheel and event.modifiers() & Qt.ControlModifier:
+                delta = event.angleDelta().y()
+                if delta:
+                    self._change_pdf_zoom(1.25 if delta > 0 else 1 / 1.25)
+                return True
+            if event.type() == QEvent.Resize:
+                self._pdf_timer.start()
+        if (self._kind == 'pdf' and not self._pdf_text_mode and event.type() == QEvent.KeyPress
+                and obj in (self.pdf_view, self.pdf_view.viewport())
+                and event.modifiers() == Qt.NoModifier and event.key() in (Qt.Key_PageUp, Qt.Key_PageDown)):
+            self._change_pdf_page(-1 if event.key() == Qt.Key_PageUp else 1)
+            return True
         if self._kind == 'image' and obj in (self.image, self.image_scroll.viewport()):
             if event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
                 self._toggle_image_zoom()
@@ -1563,6 +1789,8 @@ class PreviewDialog(QDialog):
 
     def closeEvent(self, event):
         self._generation += 1
+        self._close_pdf_renderer()
+
         QApplication.instance().removeEventFilter(self)
         super().closeEvent(event)
 
@@ -1624,22 +1852,20 @@ class PreviewDialog(QDialog):
         for widget in (self.pdf_previous, self.pdf_page, self.pdf_next, self.pdf_smaller,
                        self.pdf_larger, self.pdf_text_button):
             widget.setVisible(kind == 'pdf')
-        if kind in ('image', 'pdf'):
+        if kind == 'pdf':
+            self.text.hide()
+            self._show_pdf(content)
+        elif kind == 'image':
             self.text.hide()
             image = content
-            if kind == 'pdf':
-                image, self._pdf_count, actual_zoom = content
-                self._update_pdf_page_label(actual_zoom)
             self.image.setPixmap(QPixmap.fromImage(image))
-            if kind == 'image':
-                self._image_fitted = True
-                self._image_full_size = max(image.width(), image.height()) < 3000
-                self.image_scroll.setWidgetResizable(False)
-                self.image_scroll.setAlignment(Qt.AlignCenter)
-                self.image.setScaledContents(True)
+            self._image_fitted = True
+            self._image_full_size = max(image.width(), image.height()) < 3000
+            self.image_scroll.setWidgetResizable(False)
+            self.image_scroll.setAlignment(Qt.AlignCenter)
+            self.image.setScaledContents(True)
             self.image_scroll.show()
-            if kind == 'image':
-                self._size_image()
+            self._size_image()
         elif kind == 'sheet':
             self.text.hide()
             self._sheets = content
@@ -1859,44 +2085,112 @@ class PreviewDialog(QDialog):
         self.pdf_previous.setEnabled(self._pdf_index > 0)
         self.pdf_next.setEnabled(self._pdf_index + 1 < self._pdf_count)
 
-    def _change_pdf_page(self, delta):
-        self._pdf_index = max(0, min(self._pdf_count - 1, self._pdf_index + delta))
+    def _close_pdf_renderer(self):
+        self._pdf_token += 1
+        if self._pdf_renderer is not None:
+            self._pdf_renderer.close()
+            self._pdf_renderer = None
+
+    def _show_pdf(self, content):
+        image, count, scale = content[:3]
+        if len(content) > 3 and len(content[3]) == count:
+            sizes = content[3]
+        else:
+            sizes = [(image.width() / scale, image.height() / scale)] * count
+        self._close_pdf_renderer()
+        self._pdf_count, self._pdf_index = count, 0
+        renderer = _PdfRenderer(self._path)
+        renderer.rendered.connect(self._pdf_page_rendered)
+        renderer.failed.connect(self._pdf_page_failed)
+        self._pdf_renderer = renderer
+        self.pdf_canvas.set_document(sizes, self._pdf_zoom)
+        self.pdf_canvas.set_pixmap(0, QPixmap.fromImage(image), scale)
+        self.pdf_view.show()
+        self.pdf_view.setFocus()
+        self.pdf_view.verticalScrollBar().setValue(0)
         self._update_pdf_page_label()
-        self._request_pdf_page()
+        self._pdf_timer.start()
+
+    def _pdf_render_zoom(self):
+        return self._pdf_zoom * max(1.0, self.pdf_view.devicePixelRatioF())
+
+    def _current_pdf_page(self):
+        bar = self.pdf_view.verticalScrollBar()
+        if bar.maximum() <= 0:
+            return min(self._pdf_index, max(0, self._pdf_count - 1))
+        if self._pdf_count and bar.value() >= bar.maximum():
+            return self._pdf_count - 1
+        probe = bar.value() + min(self.pdf_view.viewport().height() // 3, 200)
+        return min(self.pdf_canvas.page_at(probe), max(0, self._pdf_count - 1))
+
+    def _pdf_scrolled(self, _value=None):
+        if self._kind != 'pdf' or not self._pdf_count:
+            return
+        index = self._current_pdf_page()
+        if index != self._pdf_index:
+            self._pdf_index = index
+            self._update_pdf_page_label()
+        self._pdf_timer.start()
+
+    def _schedule_pdf_render(self):
+        if self._kind != 'pdf' or self._pdf_text_mode or self._pdf_renderer is None:
+            return
+        top = self.pdf_view.verticalScrollBar().value()
+        visible = self.pdf_canvas.visible_pages(top, top + self.pdf_view.viewport().height())
+        if not visible:
+            return
+        first, last = visible[0], visible[-1]
+        after = list(range(last + 1, min(self._pdf_count, last + 1 + PDF_CACHE_RADIUS)))
+        before = list(range(first - 1, max(-1, first - 1 - PDF_CACHE_RADIUS), -1))
+        ordered = visible + after + before
+        self.pdf_canvas.keep_only(ordered)
+        zoom = self._pdf_render_zoom()
+        self._pdf_renderer.request(self._pdf_token, zoom,
+                                   [index for index in ordered if self.pdf_canvas.needs(index, zoom)])
+
+    def _pdf_page_rendered(self, token, index, zoom, image):
+        if token != self._pdf_token or self._kind != 'pdf':
+            return
+        if math.isclose(zoom, self._pdf_render_zoom(), rel_tol=1e-3) or not self.pdf_canvas.has_pixmap(index):
+            self.pdf_canvas.set_pixmap(index, QPixmap.fromImage(image), zoom)
+
+    def _pdf_page_failed(self, token, index, error):
+        if token != self._pdf_token or self._kind != 'pdf':
+            return
+        self.pdf_canvas.mark_failed(index)
+        self.status.setText(tr("预览失败：{}").format(error))
+
+    def _scroll_to_pdf_page(self, index):
+        self.pdf_view.verticalScrollBar().setValue(max(0, self.pdf_canvas.page_top(index) - PDF_PAGE_GAP // 2))
+
+    def _change_pdf_page(self, delta):
+        if not self._pdf_count:
+            return
+        target = max(0, min(self._pdf_count - 1, self._pdf_index + delta))
+        self._scroll_to_pdf_page(target)
+        self._pdf_index = target
+        self._update_pdf_page_label()
+        self._pdf_timer.start()
 
     def _change_pdf_zoom(self, factor):
-        self._pdf_zoom = max(0.5, min(3.0, self._pdf_zoom * factor))
-        self._update_pdf_page_label()
-        self._request_pdf_page()
-
-    def _request_pdf_page(self):
-        self._pdf_requested = (self._pdf_index, self._pdf_zoom)
-        if self._pdf_rendering:
+        zoom = max(0.5, min(3.0, self._pdf_zoom * factor))
+        if math.isclose(zoom, self._pdf_zoom):
             return
-        self._pdf_rendering = True
-        self.status.setText(tr("正在加载预览…"))
-        self._pdf_loader = _PageLoader()
-        self._pdf_loader.completed.connect(self._pdf_page_loaded)
-        self._pdf_loader.failed.connect(self._pdf_page_failed)
-        self._pdf_thread = _spawn(self._pdf_loader, self._pdf_loader.run,
-                                  _render_pdf_page, self._path, self._pdf_requested)
-
-    def _pdf_page_loaded(self, request, result):
-        self._pdf_rendering = False
-        if request == self._pdf_requested:
-            image, self._pdf_count, actual_zoom = result
-            self.image.setPixmap(QPixmap.fromImage(image))
-            self._update_pdf_page_label(actual_zoom)
-            self.status.setText(self._pdf_text_notice if self._pdf_text_mode else self._notice)
-        else:
-            self._request_pdf_page()
-
-    def _pdf_page_failed(self, request, error):
-        self._pdf_rendering = False
-        if request == self._pdf_requested:
-            self.status.setText(tr("预览失败：{}").format(error))
-        else:
-            self._request_pdf_page()
+        vertical = self.pdf_view.verticalScrollBar()
+        horizontal = self.pdf_view.horizontalScrollBar()
+        anchor, ratio = 0, 0.0
+        if self._pdf_count:
+            anchor = self.pdf_canvas.page_at(vertical.value())
+            ratio = (vertical.value() - self.pdf_canvas.page_top(anchor)) / self.pdf_canvas.page_height(anchor)
+        center = (horizontal.value() + self.pdf_view.viewport().width() / 2) / max(1, self.pdf_canvas.width())
+        self._pdf_zoom = zoom
+        self.pdf_canvas.set_zoom(zoom)
+        if self._pdf_count:
+            vertical.setValue(round(self.pdf_canvas.page_top(anchor) + ratio * self.pdf_canvas.page_height(anchor)))
+        horizontal.setValue(round(center * self.pdf_canvas.width() - self.pdf_view.viewport().width() / 2))
+        self._pdf_index = self._current_pdf_page() if self._pdf_count else 0
+        self._update_pdf_page_label()
+        self._pdf_timer.start()
 
     def _focus_search(self):
         if self._kind == 'pdf' and not self._pdf_text_mode:
@@ -1908,9 +2202,10 @@ class PreviewDialog(QDialog):
         if self._pdf_text_mode:
             self._pdf_text_mode = False
             self.text.hide()
-            self.image_scroll.show()
+            self.pdf_view.show()
             self.pdf_text_button.setText(tr("查看 PDF 文本"))
             self.status.setText('')
+            self._pdf_timer.start()
         elif self._pdf_text_loaded:
             self._show_pdf_text()
         else:
@@ -1938,7 +2233,7 @@ class PreviewDialog(QDialog):
 
     def _show_pdf_text(self):
         self._pdf_text_mode = True
-        self.image_scroll.hide()
+        self.pdf_view.hide()
         self.text.show()
         self.pdf_text_button.setText(tr("查看 PDF 页面"))
         self.status.setText(self._pdf_text_notice)
@@ -1992,6 +2287,123 @@ class PreviewDialog(QDialog):
                 self.status.setText(' '.join(filter(None, (notice, tr("未找到匹配内容。")))))
                 return
         self.status.setText(self._pdf_text_notice if self._kind == 'pdf' else self._notice)
+
+
+def _parent_alive(pid):
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.wintypes.DWORD()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError):
+        return True
+
+
+class _PreviewServer(QObject):
+    """常驻预览进程：监听本地命名管道，每个请求打开一个预览窗口；主程序退出后自动结束。"""
+
+    def __init__(self, name, parent_pid):
+        super().__init__()
+        from PyQt5.QtNetwork import QLocalServer
+        self._dialogs = set()
+        self._buffers = {}
+        self._server = QLocalServer(self)
+        self._server.setSocketOptions(QLocalServer.UserAccessOption)
+        if not self._server.listen(name):
+            raise RuntimeError(f'Cannot listen on preview pipe: {self._server.errorString()}')
+        self._server.newConnection.connect(self._accept)
+        self._parent_pid = parent_pid
+        self._watchdog = QTimer(self)
+        self._watchdog.timeout.connect(self._check_parent)
+        self._watchdog.start(3000)
+
+    def _check_parent(self):
+        if not _parent_alive(self._parent_pid):
+            QApplication.quit()
+
+    def _accept(self):
+        while self._server.hasPendingConnections():
+            socket = self._server.nextPendingConnection()
+            self._buffers[socket] = bytearray()
+            socket.readyRead.connect(lambda socket=socket: self._read(socket))
+            socket.disconnected.connect(lambda socket=socket: self._drop(socket))
+
+    def _drop(self, socket):
+        self._buffers.pop(socket, None)
+        socket.deleteLater()
+
+    def _read(self, socket):
+        from .preview_host import MAX_REQUEST_BYTES, decode_request
+        buffer = self._buffers.get(socket)
+        if buffer is None:
+            return
+        buffer.extend(bytes(socket.readAll()))
+        if len(buffer) > MAX_REQUEST_BYTES:
+            socket.abort()
+            return
+        if not buffer.endswith(b'\n'):
+            return
+        try:
+            message = decode_request(buffer)
+            self.open(message)
+            socket.write(b'ok\n')
+        except Exception as error:
+            debug_print(f"[PreviewServer] request failed: {type(error).__name__}: {error}")
+            socket.write(b'error\n')
+        socket.flush()
+        socket.disconnectFromServer()
+
+    def open(self, message):
+        global _ADVANCED_DOCUMENT_PREVIEW_ENABLED
+        path = message.get('path')
+        if not isinstance(path, str) or not path or '\x00' in path or len(path) > 32768:
+            raise ValueError('Invalid preview path')
+        _ADVANCED_DOCUMENT_PREVIEW_ENABLED = bool(message.get('documents', True))
+        _set_app_language(str(message.get('language') or 'zh'))
+        theme.set_theme(str(message.get('theme') or 'system'))
+        # 同一时间只保留一个预览窗口（与一次性进程的行为一致）：已打开时直接切换文件。
+        dialog = next((item for item in self._dialogs if item.isVisible()), None)
+        if dialog is not None:
+            dialog.navigate_to(path)
+            if dialog.isMinimized():
+                dialog.showNormal()
+        else:
+            dialog = PreviewDialog(path)
+            dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+            self._dialogs.add(dialog)
+            dialog.destroyed.connect(lambda _obj=None, dialog=dialog: self._dialogs.discard(dialog))
+        dialog.show()
+        theme.apply_window_frame(dialog)
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+
+def _create_preview_app():
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    app = QApplication(sys.argv[:1])
+    from PyQt5.QtGui import QFont
+    app.setFont(QFont("Microsoft YaHei UI", 9))
+    return app
+
+
+def server_main(argv):
+    if len(argv) != 2 or not argv[1].isdigit():
+        raise ValueError('Expected --preview-server NAME PARENT_PID')
+    app = _create_preview_app()
+    app.setQuitOnLastWindowClosed(False)
+    server = _PreviewServer(argv[0], int(argv[1]))
+    # 预热：提前导入语法高亮等较重模块，让第一次空格预览也足够快。
+    QTimer.singleShot(0, lambda: highlight_spans('warmup.py', 'pass\n'))
+    exit_code = app.exec_()
+    del server
+    sys.exit(exit_code)
 
 
 def main():
