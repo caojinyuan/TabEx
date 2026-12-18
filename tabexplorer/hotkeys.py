@@ -39,7 +39,7 @@ HOTKEY_COMMANDS = (
     ('add_bookmark', 'add_bookmark', 'Ctrl+D', '添加当前路径到书签'),
     ('quick_copy', 'quick_copy', 'Alt+C', '快速复制选中项（后台）'),
     ('quick_paste', 'quick_paste', 'Alt+V', '快速粘贴到当前目录（后台）'),
-    ('quick_delete', 'quick_delete', 'Alt+Del', '永久删除选中项'),
+    ('quick_delete', 'quick_delete', 'Alt+Del', '强制删除选中项（不确认，需要时申请管理员权限）'),
     ('swap_filenames', None, 'Alt+A', '互换两个文件的名称（保留扩展名）'),
     ('copy_to_other_pane', None, '', '复制选中项到另一侧'),
     ('move_to_other_pane', None, '', '移动选中项到另一侧'),

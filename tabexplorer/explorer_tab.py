@@ -3283,7 +3283,7 @@ class FileExplorerTab(QWidget, NavigationMixin):
             show_toast(self, tr("提示"), message, level="info", duration=2600)
         elif op_type == 'move':
             show_toast(self, tr("提示"), tr("后台移动已开始，完成后可在“工具”菜单中撤销"), level="info", duration=2600)
-        elif op_type in ('delete', 'shell_delete', 'permanent_delete'):
+        elif op_type in ('delete', 'shell_delete', 'permanent_delete', 'force_delete'):
             show_toast(self, tr("提示"), tr("删除任务已开始，可在文件任务面板查看进度"), level="info", duration=2600)
 
     def cancel_current_file_batch_op(self):

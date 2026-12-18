@@ -111,11 +111,17 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertEqual(bindings['reopen_tab'], 'Ctrl+Shift+T')
         self.assertEqual(bindings['quick_delete'], 'Alt+Del')
 
-    def test_alt_delete_uses_confirmed_permanent_delete(self):
-        """Alt+Delete 使用永久删除确认流程，而不是移入回收站。"""
-        owner = types.SimpleNamespace(permanently_delete_selected=Mock())
-        self.module.MainWindow.quick_delete_selected_items(owner)
-        owner.permanently_delete_selected.assert_called_once_with()
+    def test_alt_delete_force_deletes_without_confirmation(self):
+        """Alt+Delete 不弹确认框，直接以强制删除任务处理选中项；虚拟位置被忽略。"""
+        tab = Mock(spec=['_get_selected_paths', '_run_file_batch_op'])
+        tab._get_selected_paths.return_value = [r'C:\work\a.txt', 'shell:::{X}', r'C:\work\dir']
+        owner = types.SimpleNamespace(get_active_pane=lambda: tab)
+        from PyQt5.QtWidgets import QMessageBox
+        with patch.object(QMessageBox, 'question') as question, patch.object(QMessageBox, 'exec_') as exec_:
+            self.module.MainWindow.quick_delete_selected_items(owner)
+        question.assert_not_called()
+        exec_.assert_not_called()
+        tab._run_file_batch_op.assert_called_once_with('force_delete', [r'C:\work\a.txt', r'C:\work\dir'])
 
     def test_swap_filenames_preserves_extensions_and_contents(self):
         for suffixes in (('.txt', '.txt'), ('.txt', '.jpg'), ('', '.txt')):

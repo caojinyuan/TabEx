@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.52-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.53-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.52**: spacebar preview now runs in a resident, pre-warmed process (still crash-isolated, with automatic fallback) instead of cold-starting Python/Qt every time; PDF preview scrolls continuously (only visible pages plus two on each side are rendered, `Ctrl+wheel` zooms, `PageUp/PageDown` jumps a page); copy / move handle directory links (junctions and symlinks are recreated as links, so loops never recurse); idle background tabs hibernate early when system memory use reaches 85%; the fallback directory scan drops to once a minute while the file watcher is active; About shows per-phase startup timing; 33 shadowed duplicate translations were removed and GitHub Actions CI was added.
+> **What's new in v4.53**: `Alt+Delete` is now a force delete — no confirmation, no Recycle Bin; read-only / hidden / system attributes are cleared automatically, items that are denied or locked trigger a single admin prompt and are deleted after taking ownership, still-locked items are scheduled for deletion at restart, and failures list the processes holding them; directory links are removed as links only, and drive roots and system folders are refused. In the search window, Match case / Whole word / Regex / Everything now sit on one always-visible row with the search types, while file types, scope, size and modified time live under "More filters".
+>
+> **v4.52**: spacebar preview now runs in a resident, pre-warmed process (still crash-isolated, with automatic fallback) instead of cold-starting Python/Qt every time; PDF preview scrolls continuously (only visible pages plus two on each side are rendered, `Ctrl+wheel` zooms, `PageUp/PageDown` jumps a page); copy / move handle directory links (junctions and symlinks are recreated as links, so loops never recurse); idle background tabs hibernate early when system memory use reaches 85%; the fallback directory scan drops to once a minute while the file watcher is active; About shows per-phase startup timing; 33 shadowed duplicate translations were removed and GitHub Actions CI was added.
 >
 > **v4.51**: the screenshot toolbar now uses uniform vector icons (no more emoji or symbol-font glyphs); annotations are editable objects (click to select, drag to move, recolour / re-width, nudge with arrow keys, `Delete` to remove, double-click text to edit) with undo / redo, plus new line, polyline-arrow, highlighter, Gaussian blur and eraser tools; the selection supports edge snapping (hold `Alt` to bypass), `Shift` / fixed aspect ratios and exact X/Y/W/H input; output can be beautified in one click (padding / rounded corners / shadow / border); pinned images can be annotated again from the right-click menu. Spacebar preview adds `Alt+←/→` to step through files in the same folder (plain arrow keys for images and similar), a unified error / empty state with "Open with default app / Show in folder", system thumbnails for video and audio, sortable CSV headers, a soft fade-in and fuller accessibility names.
 >
@@ -197,7 +199,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | `Ctrl+F` / `Ctrl+G` | Search files / locate in folder | `Ctrl+D` / `Ctrl+J` | Add bookmark / frequent folders |
 | `Space` | Quick-preview selected item | `Ctrl+Alt+Z` | Global screenshot |
 | `Alt+C` / `Alt+V` | Background copy / paste | `Alt+A` / `Alt+Q` | Swap two names / cancel file task |
-| `Alt+Z` / `Alt+X` | Copy filename / full path | `Alt+Delete` | Permanent delete (skip Recycle Bin) |
+| `Alt+Z` / `Alt+X` | Copy filename / full path | `Alt+Delete` | Force delete (no confirmation, skips Recycle Bin, one admin prompt only when needed) |
 
 ---
 

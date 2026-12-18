@@ -696,7 +696,13 @@ class InterfaceTests(unittest.TestCase):
                                 self.assertFalse(button.icon().isNull(), button.toolTip())
                                 self.assertTrue(button.accessibleName())
                                 previous_right = position.x() + button.width()
-                            self.assertEqual(search.width(), 680 if scale == 1 else 980)
+                            # 勾选项固定单行：窗口宽度不小于请求值，按需加宽以容纳整行。
+                            self.assertGreaterEqual(search.width(), 680 if scale == 1 else 980)
+                            self.assertEqual(search.width(), max(680 if scale == 1 else 980,
+                                                                 search.minimumSizeHint().width()))
+                            checks = (search.search_filename_cb, search.search_content_cb, search.match_case_cb,
+                                      search.match_whole_word_cb, search.use_regex_cb, search.use_everything_cb)
+                            self.assertEqual(len({check.geometry().top() for check in checks}), 1)
                             for control in (search.search_input, search.search_btn, search.stop_btn, search.path_input,
                                             search.ai_summary_btn):
                                 self.assertTrue(search.rect().contains(control.geometry()))
@@ -728,18 +734,19 @@ class InterfaceTests(unittest.TestCase):
             dialog.resize(640, 520)
             dialog.show()
             self.app.processEvents()
-            self.assertFalse(dialog.match_case_cb.isVisible())
-            dialog.more_filters.click()
             for checkbox in (dialog.search_filename_cb, dialog.search_content_cb, dialog.match_case_cb,
                              dialog.match_whole_word_cb, dialog.use_regex_cb, dialog.use_everything_cb):
                 self.assertTrue(checkbox.isVisible())
                 self.assertGreaterEqual(checkbox.width(), checkbox.sizeHint().width())
-            dialog.match_case_cb.setChecked(True)
-            dialog.match_whole_word_cb.setChecked(True)
-            self.assertTrue(dialog.match_case_cb.isChecked())
-            self.assertTrue(dialog.match_whole_word_cb.isChecked())
+            self.assertFalse(dialog.file_type_input.isVisible())
+            self.assertFalse(dialog.min_size_input.isVisible())
             dialog.more_filters.click()
-            self.assertIn(dialog.match_case_cb.text(), dialog.filter_summary.text())
+            self.app.processEvents()
+            self.assertTrue(dialog.file_type_input.isVisible())
+            self.assertTrue(dialog.modified_combo.isVisible())
+            dialog.min_size_input.setText('10KB')
+            dialog.more_filters.click()
+            self.assertIn('≥10KB', dialog.filter_summary.text())
             self.app.processEvents()
             self.assertLess(dialog.search_input.geometry().right(), dialog.search_btn.geometry().left())
             self.assertLess(dialog.search_btn.geometry().right(), dialog.stop_btn.geometry().left())

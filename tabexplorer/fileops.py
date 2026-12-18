@@ -57,6 +57,7 @@ class FileBatchOpWorker(QThread):
         self.retry_paths = []
         self._completed_sources = set()
         self.moved = []  # 成功重命名/移动的 (新路径, 原路径)，用于撤销
+        self.reboot_paths = []  # 强制删除：被占用而登记为重启后删除的路径
 
     def request_cancel(self):
         self._cancel_requested = True
@@ -421,6 +422,46 @@ class FileBatchOpWorker(QThread):
 
         return delete_errors
 
+    def _run_force_delete(self):
+        """强制删除：先在本进程处理，拒绝访问/被占用的项目统一提权一次，最后报告仍占用的程序。"""
+        from . import force_delete
+
+        def done(path):
+            self.done_units += 1
+            self._emit_progress(os.path.basename(path.rstrip('\\/')) or path)
+
+        result = force_delete.delete_paths(self.src_paths, cancel=lambda: self._cancel_requested,
+                                           on_item_done=done)
+        self._raise_if_cancelled()
+        pending = result.needs_elevation()
+        if pending and not force_delete.is_admin():
+            elevated = force_delete.run_elevated(pending, cancel=lambda: self._cancel_requested)
+            if elevated is not None:
+                result.merge_json(elevated)
+        errors, reboot = [], set(result.reboot)
+        for path in self.src_paths:
+            state = result.status.get(path)
+            if state in ('deleted', 'reboot'):
+                self.ok_count += 1
+                self._completed_sources.add(path)
+                continue
+            self.fail_count += 1
+            self.failed_paths.append(path)
+            if state == 'protected':
+                errors.append(f"{path}: " + tr("系统或驱动器根目录，已拒绝强制删除"))
+                continue
+            details = result.errors.get(path) or []
+            in_use = [sub for sub, code, _msg in details if code in force_delete.IN_USE_ERRORS]
+            first = details[0] if details else (path, 0, '')
+            message = f"{path}: {first[2] or first[1]}"
+            if in_use:
+                apps = force_delete.locking_processes(in_use)
+                if apps:
+                    message += ' — ' + tr("被以下程序占用：{}").format('、'.join(apps))
+            errors.append(message)
+        self.reboot_paths = sorted(reboot)
+        return errors
+
     def run(self):
         import shutil
 
@@ -585,6 +626,8 @@ class FileBatchOpWorker(QThread):
                         self.fail_count += 1
                         self.failed_paths.append(src)
                         errors.append(f"{src}: {e}")
+            elif self.op_type == 'force_delete':
+                errors.extend(self._run_force_delete())
             elif self.op_type == 'rename':
                 destinations = set()
                 for source in self.src_paths:
@@ -724,6 +767,7 @@ class FileTaskPanel(QDialog):
         worker.rename_plan = dict(rename_plan or {})
         worker.conflict_actions = dict(conflict_actions or {})
         operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'shell_delete': '回收站', 'permanent_delete': '永久删除',
+                          'force_delete': '强制删除',
                           'rename': '撤销' if undo else '重命名'}
         location = destination or (paths[0] if paths else '')
         row = QTreeWidgetItem([tr(operation_name.get(op_type, op_type)), location, tr("运行中"), ''])
@@ -786,6 +830,8 @@ class FileTaskPanel(QDialog):
         summary = tr("{}：成功 {} 项，失败 {} 项").format(state, ok_count, fail_count)
         if getattr(worker, 'skipped_count', 0):
             summary += tr("，跳过 {} 项").format(worker.skipped_count)
+        if getattr(worker, 'reboot_paths', None):
+            summary += tr("，{} 个被占用的项目将在重启后删除").format(len(worker.reboot_paths))
         record['summary'] = summary
         record['row'].setText(2, summary)
         record['row'].setIcon(2, self.style().standardIcon(icon))

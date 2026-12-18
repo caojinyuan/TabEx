@@ -101,14 +101,17 @@ class ProjectSearchTests(QtTests):
         dialog.resize(640, 520)
         dialog.show()
         self.qt.processEvents()
-        self.assertEqual(dialog.width(), 640)
+        # 勾选项固定排在同一行；大号英文字体下窗口按需加宽，而不是把勾选项拆成多行。
+        width = dialog.width()
         self.assertGreaterEqual(dialog.result_list.viewport().height(),
                                 4 * dialog.result_list.verticalHeader().defaultSectionSize())
+        checks = (dialog.search_filename_cb, dialog.search_content_cb, dialog.match_case_cb,
+                  dialog.match_whole_word_cb, dialog.use_regex_cb, dialog.use_everything_cb)
+        self.assertEqual(len({check.geometry().top() for check in checks}), 1)
         dialog.more_filters.click()
         self.qt.processEvents()
-        self.assertEqual(dialog.width(), 640)
-        for check in (dialog.search_filename_cb, dialog.search_content_cb, dialog.match_case_cb,
-                      dialog.match_whole_word_cb, dialog.use_regex_cb, dialog.use_everything_cb):
+        self.assertEqual(dialog.width(), width)
+        for check in checks:
             self.assertTrue(check.isVisible())
             self.assertGreaterEqual(check.width(), check.sizeHint().width(), check.text())
 

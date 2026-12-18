@@ -888,7 +888,7 @@ def is_text_file(file_path, sample_size=1024):
 
 
 # 搜索对话框
-class SearchDialog(QDialog):    
+class SearchDialog(QDialog):        
     def __init__(self, search_path, parent=None, search_history=None):
         super().__init__(parent)
         self.setWindowTitle(tr("搜索 - {}").format(search_path))
@@ -1011,10 +1011,12 @@ class SearchDialog(QDialog):
         top_grid.addWidget(self.presets_btn, 1, 2)
         card_layout.addLayout(top_grid)
 
-        # 搜索类型与更多筛选开关
-        type_options = QHBoxLayout()
-        type_options.setContentsMargins(0, 0, 0, 0)
-        type_options.setSpacing(14)
+        # 搜索类型与常用匹配选项排成一行，右侧为更多筛选开关
+        options_row = QHBoxLayout()
+        options_row.setContentsMargins(0, 0, 0, 0)
+        options_row.setSpacing(12)
+        type_options = options_row
+
         self.search_filename_cb = QCheckBox(tr("搜索文件名"), search_card)
         self.search_filename_cb.setChecked(True)
         type_options.addWidget(self.search_filename_cb)
@@ -1023,12 +1025,38 @@ class SearchDialog(QDialog):
         self.search_content_cb.setChecked(True)  # 默认也选中
         type_options.addWidget(self.search_content_cb)
 
+        # 常用匹配选项始终显示；文件类型、范围、大小与修改时间收在“更多筛选”里。
+        self.match_case_cb = QCheckBox(tr("区分大小写"), search_card)
+        self.match_case_cb.setToolTip(tr("区分大小写匹配文件名和文件内容"))
+        type_options.addWidget(self.match_case_cb)
+
+        self.match_whole_word_cb = QCheckBox(tr("全词匹配"), search_card)
+        self.match_whole_word_cb.setToolTip(tr("仅匹配完整单词，避免命中更长字符串的一部分"))
+        type_options.addWidget(self.match_whole_word_cb)
+
+        self.use_regex_cb = QCheckBox(tr("正则"), search_card)
+        self.use_regex_cb.setToolTip(tr("按正则表达式匹配文件名和文件内容（Python 语法）"))
+        type_options.addWidget(self.use_regex_cb)
+
+        # Everything搜索选项
+        self.use_everything_cb = QCheckBox("Everything", search_card)
+        if self.everything_path:
+            self.use_everything_cb.setChecked(True)  # 如果有Everything，默认启用
+            self.use_everything_cb.setToolTip(tr("使用Everything搜索引擎\n路径: {}\n仅支持搜索文件名，不支持搜索文件内容").format(self.everything_path))
+        else:
+            self.use_everything_cb.setEnabled(False)
+            self.use_everything_cb.setToolTip(tr("未检测到Everything，请从 https://www.voidtools.com/ 下载安装"))
+        self.use_everything_cb.stateChanged.connect(self.on_everything_toggled)
+        self.on_everything_toggled(self.use_everything_cb.isChecked())
+        type_options.addWidget(self.use_everything_cb)
+
+
         self.filter_summary = QLabel(search_card)
         self.filter_summary.setTextFormat(Qt.PlainText)
         self.filter_summary.setWordWrap(True)
         self.filter_summary.setMinimumWidth(0)
         _theme.bind_style(self.filter_summary, "QLabel { color: @fg-muted; font-size: 8.5pt; }")
-        type_options.addWidget(self.filter_summary, 1)
+
 
         self.more_filters = QToolButton(search_card)
         self.more_filters.setText(tr("更多筛选"))
@@ -1040,8 +1068,11 @@ class SearchDialog(QDialog):
             "QToolButton:hover { background: @toolbar-hover-bg; }"
             "QToolButton:checked { background: @toolbar-checked-bg; border-color: @toolbar-checked-border; font-weight: 600; }"
         )
-        type_options.addWidget(self.more_filters)
-        card_layout.addLayout(type_options)
+        options_row.addStretch(1)
+        options_row.addWidget(self.more_filters)
+        card_layout.addLayout(options_row)
+        card_layout.addWidget(self.filter_summary)
+
 
         # 折叠的高级筛选区
         self.advanced_filters = QFrame(search_card)
@@ -1056,37 +1087,11 @@ class SearchDialog(QDialog):
         advanced.setSpacing(8)
         card_layout.addWidget(self.advanced_filters)
         self.more_filters.toggled.connect(self.advanced_filters.setVisible)
+        self.more_filters.toggled.connect(lambda _checked: self._update_filter_summary())
+
         self.advanced_filters.hide()
         layout.addWidget(search_card)
 
-        flags = QHBoxLayout()
-        flags.setSpacing(16)
-        advanced.addLayout(flags)
-        self.match_case_cb = QCheckBox(tr("区分大小写"))
-        self.match_case_cb.setToolTip(tr("区分大小写匹配文件名和文件内容"))
-        flags.addWidget(self.match_case_cb)
-
-        self.match_whole_word_cb = QCheckBox(tr("全词匹配"))
-        self.match_whole_word_cb.setToolTip(tr("仅匹配完整单词，避免命中更长字符串的一部分"))
-        flags.addWidget(self.match_whole_word_cb)
-
-        self.use_regex_cb = QCheckBox(tr("正则"))
-        self.use_regex_cb.setToolTip(tr("按正则表达式匹配文件名和文件内容（Python 语法）"))
-        flags.addWidget(self.use_regex_cb)
-        
-        # Everything搜索选项
-        self.use_everything_cb = QCheckBox("Everything")
-        if self.everything_path:
-            self.use_everything_cb.setChecked(True)  # 如果有Everything，默认启用
-            self.use_everything_cb.setToolTip(tr("使用Everything搜索引擎\n路径: {}\n仅支持搜索文件名，不支持搜索文件内容").format(self.everything_path))
-        else:
-            self.use_everything_cb.setEnabled(False)
-            self.use_everything_cb.setToolTip(tr("未检测到Everything，请从 https://www.voidtools.com/ 下载安装"))
-        self.use_everything_cb.stateChanged.connect(self.on_everything_toggled)
-        self.on_everything_toggled(self.use_everything_cb.isChecked())
-        flags.addWidget(self.use_everything_cb)
-        flags.addStretch(1)
-        
         adv_grid = QGridLayout()
         adv_grid.setHorizontalSpacing(10)
         adv_grid.setVerticalSpacing(8)
@@ -1140,8 +1145,6 @@ class SearchDialog(QDialog):
         filter_layout.addStretch(1)
         adv_grid.addLayout(filter_layout, 2, 1)
         advanced.addLayout(adv_grid)
-        for check in (self.use_regex_cb, self.match_case_cb, self.match_whole_word_cb, self.use_everything_cb):
-            check.toggled.connect(self._update_filter_summary)
         for edit in (self.file_type_input, self.exclusions_input, self.min_size_input, self.max_size_input):
             edit.textChanged.connect(self._update_filter_summary)
         for combo in (self.scope_combo, self.modified_combo):
@@ -1493,9 +1496,7 @@ class SearchDialog(QDialog):
             parts.append(self.scope_combo.currentText())
         if self.exclusions_input.text().strip():
             parts.append(tr("排除：{}").format(self.exclusions_input.text().strip()))
-        for check in (self.match_case_cb, self.match_whole_word_cb, self.use_regex_cb, self.use_everything_cb):
-            if check.isChecked():
-                parts.append(check.text())
+
         for prefix, edit in (('≥', self.min_size_input), ('≤', self.max_size_input)):
             if edit.text().strip():
                 parts.append(prefix + edit.text().strip())
@@ -1504,6 +1505,10 @@ class SearchDialog(QDialog):
         text = ' · '.join(parts)
         self.filter_summary.setText(text)
         self.filter_summary.setToolTip(Qt.convertFromPlainText(text))
+        self.more_filters.setToolTip(Qt.convertFromPlainText(text))
+        # 没有任何高级筛选、或筛选区已展开时不占用一行显示摘要。
+        active = len(parts) > 1 or bool(self.file_type_input.text().strip())
+        self.filter_summary.setVisible(active and not self.more_filters.isChecked())
 
     def _collect_search_filters(self):
         """读取大小/修改时间筛选；没有任何筛选时返回 None，大小无法识别时抛出 ValueError。"""

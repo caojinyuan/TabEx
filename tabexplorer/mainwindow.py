@@ -3069,8 +3069,18 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         current_tab._run_file_batch_op('copy', alive_paths, dst_dir, conflict_actions=conflict_actions)
 
     def quick_delete_selected_items(self):
-        """Alt+Delete：确认后永久删除选中项。"""
-        self.permanently_delete_selected()
+        """Alt+Delete：强制删除选中项，不进回收站、不逐项询问；需要时只弹一次管理员授权。"""
+        tab = self.get_active_pane()
+        if tab is None or not hasattr(tab, '_get_selected_paths'):
+            return
+
+        def selected(paths):
+            paths = [path for path in (paths or []) if isinstance(path, str) and os.path.isabs(path)
+                     and not path.startswith(('shell:', '::'))]
+            if paths:
+                tab._run_file_batch_op('force_delete', paths)
+
+        _request_live_tab_selection(self, tab, selected)
 
     def swap_selected_filenames(self):
         from PyQt5.QtWidgets import QMessageBox

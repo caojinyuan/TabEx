@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.52-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.53-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.52 更新亮点**：空格预览改为常驻预热进程（崩溃隔离保留，异常时自动回退），不再每次冷启动 Python/Qt；PDF 预览改为连续滚动（只渲染可见页及前后各 2 页，`Ctrl+滚轮` 缩放，`PageUp/PageDown` 整页翻）；复制 / 移动支持目录链接（Junction / 符号链接按链接本身重建，成环也不会无限递归）；系统内存占用 ≥ 85% 时提前休眠闲置后台标签；目录 watcher 生效时兜底扫描降到 60 秒一次；“关于”中显示启动各阶段耗时；清理 33 条被覆盖的重复译文并新增 GitHub Actions 持续集成。
+> **v4.53 更新亮点**：`Alt+Delete` 改为强制删除——不确认、不进回收站，自动清除只读 / 隐藏 / 系统属性，拒绝访问或被占用的项目只弹一次管理员授权并接管所有权后删除，仍被占用的登记为重启后删除，失败项列出占用程序；目录链接只删链接本身，驱动器根目录与系统目录拒绝删除。搜索窗口的区分大小写 / 全词匹配 / 正则 / Everything 与搜索类型常显在同一行，文件类型、范围、大小与修改时间收进“更多筛选”。
+>
+> **v4.52**：空格预览改为常驻预热进程（崩溃隔离保留，异常时自动回退），不再每次冷启动 Python/Qt；PDF 预览改为连续滚动（只渲染可见页及前后各 2 页，`Ctrl+滚轮` 缩放，`PageUp/PageDown` 整页翻）；复制 / 移动支持目录链接（Junction / 符号链接按链接本身重建，成环也不会无限递归）；系统内存占用 ≥ 85% 时提前休眠闲置后台标签；目录 watcher 生效时兜底扫描降到 60 秒一次；“关于”中显示启动各阶段耗时；清理 33 条被覆盖的重复译文并新增 GitHub Actions 持续集成。
 >
 > **v4.51**：截图工具栏改用统一线宽的矢量图标（不再依赖 Emoji 和符号字体）；标注变为可编辑对象（点选、拖动、改色改粗细、方向键微调、`Delete` 删除、双击改文字），支持撤销 / 重做，新增直线、折线箭头、荧光笔、高斯模糊和橡皮；选区支持边缘吸附（`Alt` 临时关闭）、`Shift` 定比例、固定比例和 X/Y/W/H 精确输入；输出可一键美化（留白 / 圆角 / 阴影 / 描边）；贴图可右键再次标注。空格预览支持 `Alt+←/→` 在同目录文件间切换（图片等可直接用方向键），统一的错误 / 空状态页提供“用默认程序打开 / 在文件夹中显示”，视频音频显示系统缩略图，CSV 表格点击表头可排序，窗口淑入动效并补全辅助功能名称。
 >
@@ -197,7 +199,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | `Ctrl+F` / `Ctrl+G` | 搜索文件 / 当前目录定位 | `Ctrl+D` / `Ctrl+J` | 添加书签 / 常用目录 |
 | `Space` | 空格预览选中文件 | `Ctrl+Alt+Z` | 全局屏幕截图 |
 | `Alt+C` / `Alt+V` | 后台复制 / 后台粘贴 | `Alt+A` / `Alt+Q` | 互换两文件名 / 取消文件任务 |
-| `Alt+Z` / `Alt+X` | 复制选中文件名 / 完整路径 | `Alt+Delete` | 确认后永久删除（跳过回收站） |
+| `Alt+Z` / `Alt+X` | 复制选中文件名 / 完整路径 | `Alt+Delete` | 强制删除（不确认、跳过回收站，需要时只弹一次管理员授权） |
 
 ---
 
