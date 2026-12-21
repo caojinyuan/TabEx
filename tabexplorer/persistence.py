@@ -121,6 +121,7 @@ class ConfigStore(JsonFileStore):
             "debug_mode": False,  # 默认关闭调试记录
             "explorer_monitor_debug": False,  # 默认关闭Explorer Monitor调试输出
             "file_op_max_workers": 0,  # 后台文件操作并发数：0=自动
+            "file_op_speed_limit": 0,  # 复制/移动总限速（字节/秒）：0=不限
             "show_resource_usage_in_statusbar": False,  # 保留旧配置名，控制顶部 CPU/内存显示
             "pinned_tabs": [],  # 默认没有固定标签页
             "enable_cache_tabs": True,  # 默认启用缓存标签功能

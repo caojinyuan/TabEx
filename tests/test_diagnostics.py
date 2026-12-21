@@ -787,11 +787,10 @@ class QtDiagnosticsTests(unittest.TestCase):
             confirm.assert_not_called()
             panel.start_task.reset_mock()
             toast.reset_mock()
-            host._file_op_worker = Mock()
-            host._file_op_worker.isRunning.return_value = True
+            panel.running_records.return_value = [Mock()]
             self.assertTrue(FileExplorerTab.recycle_selected_from_shell(host))
-            panel.start_task.assert_not_called()
-            toast.assert_called_once()
+            # 已有任务运行时不再拒绝：新任务交给任务面板排队
+            panel.start_task.assert_called_once()
 
     def test_shell_delete_probe_records_enabled_state_and_stops(self):
         import ctypes

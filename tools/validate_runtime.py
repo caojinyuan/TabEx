@@ -64,7 +64,8 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
                            TABEX_VALIDATION_SCENARIO=scenario, TABEX_VALIDATION_CYCLES=str(cycles),
                            TABEX_VALIDATION_WARMUP=str(warmup), TABEX_VALIDATION_SETTLE=str(settle),
                            TABEX_VALIDATION_LIMITS=json.dumps(budgets), TABEX_VALIDATION_TIMEOUT=str(timeout),
-                           PYTHONUTF8='1')
+                           PYTHONUTF8='1', TABEX_VALIDATION_PROFILE=os.environ.get('TABEX_VALIDATION_PROFILE', ''),
+                           TABEX_VALIDATION_SKIP=os.environ.get('TABEX_VALIDATION_SKIP', ''))
         with tempfile.TemporaryFile() as output:
             process = subprocess.Popen(command + ['--self-test'], cwd=ROOT, env=environment,
                                        stdout=output, stderr=subprocess.STDOUT)

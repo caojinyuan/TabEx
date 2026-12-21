@@ -316,12 +316,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
             return False
         if getattr(self, '_refresh_active', False) or self.isVisible() or getattr(self, '_nav_in_progress', False):
             return False
-        try:
-            worker = getattr(self, '_file_op_worker', None)
-            if worker is not None and worker.isRunning():
-                return False
-        except RuntimeError:
-            pass  # worker 已被 deleteLater 销毁
+        if self._running_file_tasks():
+            return False
         if not explorer.hibernate(path):
             return False
         self._hibernated = True
@@ -3231,9 +3227,6 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if not selected_paths:
             show_toast(self, tr("提示"), tr("未选择"), level="warning")
             return
-        if getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
-            show_toast(self, tr("提示"), tr("已有后台文件操作进行中，请稍后"), level="warning")
-            return
 
         from PyQt5.QtWidgets import QFileDialog
         initial_dir = self.current_path if os.path.isdir(getattr(self, 'current_path', '')) else QDir.homePath()
@@ -3258,9 +3251,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         return True
 
     def _run_file_batch_op(self, op_type, selected_paths, dst_dir=None, conflict_actions=None):
-        if getattr(self, '_file_op_worker', None) and self._file_op_worker.isRunning():
-            show_toast(self, tr("提示"), tr("已有后台文件操作进行中，请稍后"), level="warning")
-            return
+        # 不再拒绝同一标签的第二个任务：任务面板统一排队（同时最多运行两个），
+        # 避免用户在复制进行时无法再粘贴或删除其他文件。
         paths = list(dict.fromkeys(p for p in (selected_paths or []) if isinstance(p, str) and p))
         if not paths:
             show_toast(self, tr("提示"), tr("未找到可操作的文件或文件夹"), level="warning")
@@ -3286,23 +3278,29 @@ class FileExplorerTab(QWidget, NavigationMixin):
         elif op_type in ('delete', 'shell_delete', 'permanent_delete', 'force_delete'):
             show_toast(self, tr("提示"), tr("删除任务已开始，可在文件任务面板查看进度"), level="info", duration=2600)
 
-    def cancel_current_file_batch_op(self):
-        worker = getattr(self, '_file_op_worker', None)
-        if not worker or not worker.isRunning():
-            return False
+    def _running_file_tasks(self):
+        """本标签发起、仍在运行或排队的文件任务记录（任务面板是唯一的状态来源）。"""
+        main_window = getattr(self, 'main_window', None)
+        panel = getattr(main_window, '_file_task_panel', None) if main_window is not None else None
+        if panel is None:
+            return []
         try:
-            worker.request_cancel()
-            message = (tr("请在系统删除进度窗口暂停或取消当前项目") if worker.op_type == 'shell_delete'
-                       else tr("已发送取消请求，正在尽快停止..."))
-            show_toast(self, tr("提示"), message, level="info", duration=1800)
-            return True
-        except Exception:
+            return panel.running_records(tab=self)
+        except RuntimeError:
+            return []  # 面板已随主窗口销毁
+
+    def cancel_current_file_batch_op(self):
+        """取消本标签发起的全部后台文件任务；没有任务时返回 False。"""
+        records = self._running_file_tasks()
+        if not records:
             return False
+        shell_delete = any(record['op'] == 'shell_delete' and record.get('started') for record in records)
+        self.main_window._file_task_panel.cancel_records(records)
+        if not shell_delete:  # 系统删除的提示已由任务面板显示
+            show_toast(self, tr("提示"), tr("已发送取消请求，正在尽快停止..."), level="info", duration=1800)
+        return True
 
     def _on_file_batch_op_finished(self, op_type, ok_count, fail_count, errors):
-        worker = getattr(self, '_file_op_worker', None)
-        cancelled = bool(getattr(worker, 'cancelled', False))
-        self._file_op_worker = None
         try:
             self.update_explorer_status()
             self._request_refresh(reason='custom_file_op')

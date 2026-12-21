@@ -199,6 +199,35 @@ class PauseThrottleTests(TempDir):
         self.assertEqual(panel.speed_combo.currentData(), 5 << 20)
         panel.records = []
 
+    def test_tab_queues_several_tasks_and_cancel_targets_only_its_own(self):
+        """同一标签可排队多个任务；Alt+Q 取消本标签全部任务，不影响其他标签，完成后不再持有标签引用。"""
+        from tabexplorer.explorer_tab import FileExplorerTab
+        source = self.root / 'a.bin'
+        source.write_bytes(b'x' * 1024)
+        target = self.root / 'out'
+        target.mkdir()
+        panel = fileops.FileTaskPanel(None)
+        self.addCleanup(panel.deleteLater)
+        panel.max_running_tasks = 0
+        tab_a = types.SimpleNamespace(_on_file_batch_op_finished=lambda *args: None,
+                                      main_window=types.SimpleNamespace(_file_task_panel=panel))
+        tab_a._running_file_tasks = lambda: FileExplorerTab._running_file_tasks(tab_a)
+        tab_b = types.SimpleNamespace(_on_file_batch_op_finished=lambda *args: None)
+        for tab in (tab_a, tab_a, tab_b):
+            panel.start_task('copy', [str(source)], str(target), tab=tab)
+        self.assertEqual(len(panel.running_records(tab=tab_a)), 2)
+        host = tab_a
+        with patch.object(fileops, 'show_toast'), patch('tabexplorer.explorer_tab.show_toast') as toast:
+            self.assertTrue(FileExplorerTab.cancel_current_file_batch_op(host))
+            toast.assert_called_once()
+        self.assertEqual(panel.running_records(tab=tab_a), [])
+        self.assertEqual(len(panel.running_records(tab=tab_b)), 1)
+        panel.max_running_tasks = 2
+        panel._start_queued_tasks()
+        self.pump_until(lambda: not panel.has_running_tasks())
+        self.assertTrue(all(record['tab'] is None for record in panel.records))
+        self.assertFalse(FileExplorerTab.cancel_current_file_batch_op(host))
+
 
 class JournalTests(TempDir):
     def test_copy_entry_undo_recycles_only_unchanged_copies(self):

@@ -80,6 +80,18 @@ def main(argv=None):
     owner = QWidget()
     update_dialog = updates.show_update_dialog(owner, result)
     save(update_dialog, 'update')
+
+    from tabexplorer import settings, persistence
+    config = persistence.ConfigStore(os.path.join(temporary, 'config.json')).load()
+    try:
+        dialog = settings.SettingsDialog(config, None)
+    except Exception as error:  # settings may need a full main window in some versions
+        print(f'settings dialog skipped: {error}')
+        return 0
+    dialog.resize(820, 640)
+    for index in range(dialog.settings_tabs.count()):
+        dialog.settings_tabs.setCurrentIndex(index)
+        save(dialog, f'settings-{index}')
     return 0
 
 

@@ -102,10 +102,31 @@ class RuntimeValidation(QObject):
 
     def sample(self):
         from PyQt5.QtWidgets import QDialog
-        return {'elapsed_s': round(time.time() - self.started_at, 3),
-                'rss_mb': get_process_memory_usage_mb(), **(get_process_resources() or {}),
-                'python_threads': len(threading.enumerate()), 'tabs': self.window.tab_widget.count(),
-                'dialogs': len(self.window.findChildren(QDialog)), 'cycle': self.cycles}
+        result = {'elapsed_s': round(time.time() - self.started_at, 3),
+                  'rss_mb': get_process_memory_usage_mb(), **(get_process_resources() or {}),
+                  'python_threads': len(threading.enumerate()), 'tabs': self.window.tab_widget.count(),
+                  'dialogs': len(self.window.findChildren(QDialog)), 'cycle': self.cycles}
+        if os.environ.get('TABEX_VALIDATION_PROFILE'):
+            result.update(self._profile_sample())
+        return result
+
+    def _profile_sample(self):
+        """诊断长稳增长来源：Python 对象数量、tracemalloc 跟踪的内存，以及增长最多的对象类型。"""
+        import gc
+        import tracemalloc
+        from collections import Counter
+        from PyQt5.QtCore import QObject
+        if not tracemalloc.is_tracing():
+            tracemalloc.start(1)
+        counts = Counter(type(obj).__name__ for obj in gc.get_objects())
+        previous = getattr(self, '_profile_counts', None)
+        self._profile_counts = counts
+        growth = {}
+        if previous is not None:
+            growth = dict(sorted(((name, counts[name] - previous.get(name, 0)) for name in counts),
+                                 key=lambda item: -item[1])[:8])
+        return {'py_objects': sum(counts.values()), 'traced_mb': round(tracemalloc.get_traced_memory()[0] / 1048576, 2),
+                'qobjects': len(self.window.findChildren(QObject)), 'top_growth': growth}
 
     @staticmethod
     def same_path(actual, expected):
@@ -218,7 +239,7 @@ class RuntimeValidation(QObject):
                 return
             self.actions += 1
         self.phase, self._step = next(self.steps)
-        self._step_deadline = now + 30
+        self._step_deadline = now + max(30, self.settle_seconds + 30)
         if self._step is not None:
             return
         self.cycles += 1

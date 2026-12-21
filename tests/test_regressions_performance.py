@@ -388,7 +388,8 @@ class PerformanceContractTests(unittest.TestCase):
         for language, yes, no, show, hide in (
                 ('zh', '是', '否', '显示详情...', '隐藏详情...'),
                 ('en', 'Yes', 'No', 'Show Details...', 'Hide Details...')):
-            for key, expected_result in ((Qt.Key_Return, QMessageBox.Yes), (Qt.Key_Escape, QMessageBox.No)):
+            # 默认按钮为“否”：回车和 Esc 都不会删除，必须明确点击“是”
+            for key, expected_result in ((Qt.Key_Return, QMessageBox.No), (Qt.Key_Escape, QMessageBox.No)):
                 with self.subTest(language=language, key=key):
                     host = QWidget()
                     host.setAttribute(Qt.WA_DontShowOnScreen)
@@ -411,7 +412,6 @@ class PerformanceContractTests(unittest.TestCase):
                         details.click()
                         self.app.processEvents()
                         snapshots.append(details.text())
-                        box.button(QMessageBox.Yes).setFocus()
                         QTest.keyClick(box, key)
                         return box.result()
 
@@ -423,8 +423,9 @@ class PerformanceContractTests(unittest.TestCase):
                     actual_yes, actual_no, actual_show, default, focus, yes_button, path = snapshots[0]
                     self.assertEqual((actual_yes, actual_no, actual_show, snapshots[1], snapshots[2]),
                                      (yes, no, show, hide, show))
-                    self.assertIs(default, yes_button)
-                    self.assertIs(focus, yes_button)
+                    # 不可撤销操作默认选中“否”；用户主动聚焦“是”后回车才删除
+                    self.assertIsNot(default, yes_button)
+                    self.assertIsNot(focus, yes_button)
                     self.assertEqual(path, r'C:\work\file.txt')
                     if expected_result == QMessageBox.Yes:
                         tab._run_file_batch_op.assert_called_once_with('permanent_delete', [path])
@@ -1230,13 +1231,12 @@ class OptimizationTests(unittest.TestCase):
         explorer = Mock(spec=self.module.IExplorerBrowserWidget)
         explorer._init_ok = True
         explorer.hibernate.return_value = True
-        worker = Mock()
-        worker.isRunning.return_value = True
+        running = [object()]
         tab = types.SimpleNamespace(explorer=explorer, current_path='C:\\work', _refresh_active=False,
-                                    isVisible=lambda: False, _file_op_worker=worker)
+                                    isVisible=lambda: False, _running_file_tasks=lambda: running)
         hibernate = self.module.FileExplorerTab.hibernate_shell_view
         self.assertFalse(hibernate(tab))
-        worker.isRunning.return_value = False
+        running.clear()
         self.assertTrue(hibernate(tab))
         self.assertTrue(tab._hibernated)
         explorer.hibernate.assert_called_once_with('C:\\work')

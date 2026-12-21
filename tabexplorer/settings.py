@@ -197,7 +197,7 @@ class SettingsDialog(QDialog):
         general_layout.addWidget(appearance_group)
 
         # Explorer监听与系统设置组
-        monitor_group = QGroupBox(tr("Explorer监听设置"))
+        monitor_group = QGroupBox(tr("启动与系统"))
         monitor_layout = QVBoxLayout()
         self.auto_startup_cb = QCheckBox(tr("开机自动启动 TabEx"), self)
         self.auto_startup_cb.setChecked(self._is_auto_startup_enabled())
@@ -238,7 +238,6 @@ class SettingsDialog(QDialog):
         _theme.bind_style(hint_lbl, "QLabel { color: @fg-muted; }")
         monitor_grid.addWidget(hint_lbl, 0, 2)
 
-        monitor_grid.addWidget(QLabel(tr("截图历史保存天数:")), 1, 0)
         from PyQt5.QtWidgets import QSpinBox
         self.screenshot_retention_spin = QSpinBox(self)
         self.screenshot_retention_spin.setRange(0, 36500)
@@ -246,7 +245,6 @@ class SettingsDialog(QDialog):
         self.screenshot_retention_spin.setSpecialValueText(tr("不自动删除"))
         self.screenshot_retention_spin.setValue(config.get("screenshot_history_retention_days", 3))
         self.screenshot_retention_spin.setToolTip(tr("按文件修改时间清理过期截图；0 表示不自动删除。清理后无法撤销。"))
-        monitor_grid.addWidget(self.screenshot_retention_spin, 1, 1)
         monitor_grid.setColumnStretch(3, 1)
         monitor_layout.addLayout(monitor_grid)
         monitor_group.setLayout(monitor_layout)
@@ -266,9 +264,15 @@ class SettingsDialog(QDialog):
         self.explorer_monitor_debug_cb.setToolTip(tr("单独控制 Explorer Monitor 的日志输出（需要先启用调试记录）"))
         debug_layout.addWidget(self.explorer_monitor_debug_cb)
 
-        file_op_workers_layout = QHBoxLayout()
-        file_op_workers_layout.setSpacing(10)
-        file_op_workers_layout.addWidget(QLabel(tr("文件操作并发数（0=自动）:")))
+        debug_group.setLayout(debug_layout)
+        compact_groupbox(debug_group)
+
+        # 文件操作与截图组：并发数、默认限速和截图历史保留天数
+        fileops_group = QGroupBox(tr("文件操作与截图"))
+        fileops_grid = QGridLayout()
+        fileops_grid.setHorizontalSpacing(10)
+        fileops_grid.setVerticalSpacing(8)
+        fileops_grid.addWidget(QLabel(tr("文件操作并发数（0=自动）:")), 0, 0)
         self.file_op_workers_spin = QSpinBox(self)
         self.file_op_workers_spin.setRange(0, 16)
         self.file_op_workers_spin.setSingleStep(1)
@@ -276,11 +280,23 @@ class SettingsDialog(QDialog):
         self.file_op_workers_spin.setSpecialValueText(tr("自动"))
         self.file_op_workers_spin.setValue(int(config.get("file_op_max_workers", 0) or 0))
         self.file_op_workers_spin.setToolTip(tr("后台复制/删除的并发文件任务数。0=自动，建议机械盘 2-4，SSD 4-8"))
-        file_op_workers_layout.addWidget(self.file_op_workers_spin)
-        file_op_workers_layout.addStretch(1)
-        debug_layout.addLayout(file_op_workers_layout)
-        debug_group.setLayout(debug_layout)
-        compact_groupbox(debug_group)
+        fileops_grid.addWidget(self.file_op_workers_spin, 0, 1)
+        from PyQt5.QtWidgets import QComboBox as _QComboBox
+        fileops_grid.addWidget(QLabel(tr("复制 / 移动限速:")), 1, 0)
+        self.speed_limit_combo = _QComboBox(self)
+        for text, value in ((tr("不限"), 0), ('1 MB/s', 1 << 20), ('5 MB/s', 5 << 20), ('10 MB/s', 10 << 20),
+                            ('20 MB/s', 20 << 20), ('50 MB/s', 50 << 20), ('100 MB/s', 100 << 20)):
+            self.speed_limit_combo.addItem(text, value)
+        index = self.speed_limit_combo.findData(int(config.get("file_op_speed_limit", 0) or 0))
+        self.speed_limit_combo.setCurrentIndex(max(0, index))
+        self.speed_limit_combo.setToolTip(tr("限制所有复制/移动任务的总写入速度，立即生效"))
+        fileops_grid.addWidget(self.speed_limit_combo, 1, 1)
+        fileops_grid.addWidget(QLabel(tr("截图历史保存天数:")), 2, 0)
+        fileops_grid.addWidget(self.screenshot_retention_spin, 2, 1)
+        fileops_grid.setColumnStretch(2, 1)
+        fileops_group.setLayout(fileops_grid)
+        compact_groupbox(fileops_group)
+        advanced_layout.addWidget(fileops_group)
         advanced_layout.addWidget(debug_group)
 
         # 标签页设置组
@@ -342,7 +358,7 @@ class SettingsDialog(QDialog):
         input_layout.addWidget(gesture_group)
 
         # Git 工具设置组
-        git_group = QGroupBox(tr("Git 工具设置"))
+        git_group = QGroupBox(tr("终端与 Git"))
         git_layout = QVBoxLayout()
         self.tortoisegit_buttons_cb = QCheckBox(tr("显示 TortoiseGit 快捷按钮（标题栏）"), self)
         self.tortoisegit_buttons_cb.setChecked(config.get("enable_tortoisegit_buttons", False))
@@ -360,7 +376,7 @@ class SettingsDialog(QDialog):
         terminal_idx = max(0, self.preferred_terminal_combo.findData(preferred_terminal))
         self.preferred_terminal_combo.setCurrentIndex(terminal_idx)
         self.preferred_terminal_combo.setMinimumWidth(140)
-        self.preferred_terminal_combo.setToolTip(tr("路径栏输入 terminal 或 term 时使用的默认终端"))
+        self.preferred_terminal_combo.setToolTip(tr("标题栏终端按钮以及路径栏输入 terminal / term 时打开的终端"))
         terminal_pref_layout.addWidget(self.preferred_terminal_combo)
         terminal_pref_layout.addStretch(1)
         git_layout.addLayout(terminal_pref_layout)
@@ -1234,6 +1250,7 @@ class SettingsDialog(QDialog):
             self.parent().config["debug_mode"] = self.debug_mode_cb.isChecked()
             self.parent().config["explorer_monitor_debug"] = self.explorer_monitor_debug_cb.isChecked()
             self.parent().config["file_op_max_workers"] = self.file_op_workers_spin.value()
+            self.parent().config["file_op_speed_limit"] = int(self.speed_limit_combo.currentData() or 0)
             self.parent().config["show_resource_usage_in_statusbar"] = self.resource_usage_cb.isChecked()
             self.parent().config["show_tab_group_markers"] = self.show_tab_group_markers_cb.isChecked()
             self.parent().config["multi_row_tabs"] = self.multi_row_tabs_cb.isChecked()

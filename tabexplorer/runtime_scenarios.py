@@ -1,6 +1,8 @@
 """Native lifecycle exercises; called only by isolated --self-test runs."""
 
+import os
 import time
+
 
 from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QApplication, QMessageBox
@@ -8,6 +10,8 @@ from PyQt5.QtWidgets import QApplication, QMessageBox
 
 def lifecycle_steps(check):
     w, root = check.window, check.root
+    # 长稳增长排查用：逗号分隔要跳过的步骤组（filetasks / theme / dialogs），默认全部执行。
+    skipped = set(filter(None, os.environ.get('TABEX_VALIDATION_SKIP', '').split(',')))
 
     def ready(tab, path):
         explorer = getattr(tab, 'explorer', None)
@@ -142,8 +146,9 @@ def lifecycle_steps(check):
         # 校验主题切换、新版弹窗与顶部资源详情弹窗无资源/对象泄漏
         from . import theme as _theme
         saved_theme = _theme._current.id
-        for tid in ('obsidian', 'alabaster', saved_theme):
+        for tid in (('obsidian', 'alabaster', saved_theme) if 'theme' not in skipped else ()):
             _theme.set_theme(tid)
+
         from .bookmarks import BookmarkManagerDialog
         bm_dlg = BookmarkManagerDialog(w.bookmark_manager, w)
         bm_dlg.filter_input.setText('nonexistent-probe')
@@ -238,6 +243,17 @@ def lifecycle_steps(check):
         yield 'temporary output removed', lambda: not panel.has_running_tasks()
         if any(path.exists() for path in (destination / source.name, destination / missing.name, missing)):
             raise AssertionError('Temporary output cleanup failed')
+        if 'filetasks' not in skipped:
+            yield from _file_task_steps(check, panel, source, destination, wait)
+        if 'dialogs' not in skipped:
+            from .fileops import CopyConflictDialog
+            conflict_dialog = CopyConflictDialog([str(root / 'fixture' / 'match.txt')], str(root / 'fixture'), w)
+            conflict_dialog.set_all('newer')
+            conflict_dialog.close()
+            conflict_dialog.deleteLater()
+            from .updates import show_update_dialog
+            update_dialog = show_update_dialog(w, {'version': '99.0', 'url': '', 'manifest': None})
+            update_dialog.close()
         panel.clear_completed()
         if panel.records or panel.timer.isActive():
             raise AssertionError('Completed task state did not drain')
@@ -249,3 +265,65 @@ def lifecycle_steps(check):
         # Allow deferred QObject/COM destruction and filesystem notifications to settle.
         yield 'settling at baseline state', wait(check.settle_seconds)
         yield 'resource checkpoint', None
+
+
+def _file_task_steps(check, panel, source, destination, wait):
+    """v4.54 文件任务：暂停 / 继续 + 限速、冲突替换（旧文件进回收站）、统一撤销。
+
+    长稳循环中把“移入回收站”重定向到验证目录，避免向用户回收站堆积文件。"""
+    w, root = check.window, check.root
+
+    import send2trash as _send2trash
+    from unittest import mock
+    # 放在 destination 下：若放在当前显示的根目录，反复建删目录会产生大量 Shell 变更通知，
+    # 原生视图内存随之增长，掩盖真正的泄漏信号。
+    trash = destination / '_trash'
+    trash.mkdir(exist_ok=True)
+    counter = iter(range(1 << 30))
+
+    def fake_trash(path):
+        os.replace(path, trash / f'{next(counter)}-{os.path.basename(path)}')
+
+    trash_patch = mock.patch.object(_send2trash, 'send2trash', fake_trash)
+    trash_patch.start()
+    try:
+        conflict_dir = destination / 'conflict'
+        conflict_dir.mkdir(exist_ok=True)
+        (conflict_dir / source.name).write_bytes(b'old target')
+        panel.set_speed_limit(4 << 20, persist=False)
+        panel.start_task('copy', [str(source)], str(conflict_dir),
+                         conflict_actions={str(source): 'overwrite'})
+        worker = panel.records[-1]['worker']
+        panel.table.setCurrentItem(panel.records[-1]['row'])
+        panel.toggle_pause_selected()
+        yield 'copy paused', wait(0.3)
+        if not worker.paused:
+            raise AssertionError('Copy did not pause')
+        panel.toggle_pause_selected()
+        yield 'paused copy resumed and replaced target', lambda: not panel.has_running_tasks()
+        panel.set_speed_limit(0, persist=False)
+        if (conflict_dir / source.name).read_bytes() != source.read_bytes():
+            raise AssertionError('Overwrite did not replace the target content')
+        if not panel.records[-1].get('undo_entry'):
+            raise AssertionError('Replacing copy was not recorded for undo')
+        entry = panel.journal.get(panel.records[-1]['undo_entry'])
+        if len(entry.replaced) != 1:
+            raise AssertionError('Replaced target was not recorded')
+        undo_target = destination / 'undo-move'
+        undo_target.mkdir(exist_ok=True)
+        moving = root / 'fixture' / 'move-me.txt'
+        moving.write_text('move', encoding='utf-8')
+        panel.start_task('move', [str(moving)], str(undo_target))
+        yield 'move for undo finished', lambda: not panel.has_running_tasks()
+        with mock.patch('tabexplorer.mainwindow._confirm_file_preview', return_value=True):
+            w.undo_last_file_operation()
+        yield 'move undone', lambda: not panel.has_running_tasks() and moving.exists()
+        if (undo_target / moving.name).exists():
+            raise AssertionError('Undo left the moved file at the destination')
+        moving.unlink()
+        panel.start_task('permanent_delete', [str(conflict_dir), str(undo_target), str(trash)])
+        yield 'conflict output removed', lambda: not panel.has_running_tasks()
+    finally:
+        trash_patch.stop()
+    if conflict_dir.exists() or undo_target.exists() or trash.exists():
+        raise AssertionError('Conflict output cleanup failed')

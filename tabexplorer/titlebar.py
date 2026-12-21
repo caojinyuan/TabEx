@@ -11,7 +11,7 @@ from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
 from .native_titlebar import start_native_window_drag
 from .title_shortcuts import TitleShortcutBar
-from .widgets import _refresh_menu_action_icons, _set_tool_icon
+from .widgets import _refresh_menu_action_icons, _set_action_icon, _set_tool_icon
 
 
 class _WindowDragGrip(QWidget):
@@ -138,6 +138,18 @@ class _ResourceChipLabel(QLabel):
 class TitlebarMixin:
     """由 MainWindow 继承；按钮外观统一由主题样式和图标决定。"""
 
+    def _update_terminal_button_tooltip(self):
+        button = getattr(self, 'terminal_button', None)
+        if button is None:
+            return
+        names = {'cmd': tr("命令提示符"), 'powershell': 'PowerShell', 'git-bash': 'Git Bash'}
+        getter = getattr(self, 'get_preferred_terminal_tool', None)
+        preferred = getter() if getter else 'cmd'
+        text = tr("在当前目录打开 {}（箭头：选择其他终端）").format(names.get(preferred, preferred))
+        button.setToolTip(text)
+        button.setAccessibleName(text)
+        button.setProperty('pane_hint', text)
+
     def create_custom_titlebar(self, main_layout):
         """创建启动区和工具按钮的一行标题栏。"""
         # 根据DPI调整工具栏高度（多 1px 给底部分隔线）
@@ -253,30 +265,28 @@ class TitlebarMixin:
         self.git_tools_separator.setFixedHeight(int(20 * getattr(self, 'dpi_scale', 1.0)))
         titlebar_layout.addWidget(self.git_tools_separator)
 
-        # 终端/工具按钮组（位于 Git 按钮右侧）
-        self.cmd_button = QPushButton("CMD")
-        self.cmd_button.setToolTip(tr("在当前标签页路径打开 cmd"))
-        self.cmd_button.setFixedSize(btn_size, btn_size)
-        self.cmd_button.clicked.connect(self.open_cmd_current_tab)
-        titlebar_layout.addWidget(self.cmd_button)
-
-        self.powershell_button = QPushButton("PS")
-        self.powershell_button.setToolTip(tr("在当前标签页路径打开 PowerShell"))
-        self.powershell_button.setFixedSize(btn_size, btn_size)
-        self.powershell_button.clicked.connect(self.open_powershell_current_tab)
-        titlebar_layout.addWidget(self.powershell_button)
-
-        self.git_bash_button = QPushButton("GB")
-        self.git_bash_button.setToolTip(tr("在当前标签页路径打开 Git Bash"))
-        self.git_bash_button.setFixedSize(btn_size, btn_size)
-        self.git_bash_button.clicked.connect(self.open_git_bash_current_tab)
-        titlebar_layout.addWidget(self.git_bash_button)
-
-        self.calculator_button = QPushButton("CAL")
-        self.calculator_button.setToolTip(tr("打开计算器"))
-        self.calculator_button.setFixedSize(btn_size, btn_size)
-        self.calculator_button.clicked.connect(self.open_calculator)
-        titlebar_layout.addWidget(self.calculator_button)
+        # 终端：一个分体按钮代替原来的 CMD / PS / Git Bash / 计算器四个按钮。
+        # 点击主体打开设置中的默认终端，点击右侧箭头选择其他终端或计算器。
+        self.terminal_button = QToolButton(self)
+        self.terminal_button.setPopupMode(QToolButton.MenuButtonPopup)
+        self.terminal_button.setFixedSize(int(44 * getattr(self, 'dpi_scale', 1.0)), btn_size)
+        self.terminal_button.clicked.connect(lambda _checked=False: self.open_preferred_terminal_current_tab())
+        terminal_menu = QMenu(self.terminal_button)
+        self.terminal_actions = {}
+        for key, label, callback in (
+                ('cmd', tr("命令提示符"), lambda: self.open_cmd_current_tab()),
+                ('powershell', 'PowerShell', lambda: self.open_powershell_current_tab()),
+                ('git-bash', 'Git Bash', lambda: self.open_git_bash_current_tab()),
+                ('calculator', tr("计算器"), lambda: self.open_calculator())):
+            if key == 'calculator':
+                terminal_menu.addSeparator()
+            self.terminal_actions[key] = terminal_menu.addAction(label, callback)
+        _theme.apply_menu_style(terminal_menu)
+        terminal_menu.aboutToShow.connect(lambda: _theme.apply_menu_style(terminal_menu))
+        self.terminal_button.setMenu(terminal_menu)
+        self.terminal_menu = terminal_menu
+        titlebar_layout.addWidget(self.terminal_button)
+        self._update_terminal_button_tooltip()
         
         # 分隔线（可选）
         separator = QFrame()
@@ -417,10 +427,7 @@ class TitlebarMixin:
         icons = (
             (self.git_log_button, 'app-tortoisegit-log', QStyle.SP_DirLinkIcon),
             (self.git_commit_button, 'app-tortoisegit-commit', QStyle.SP_ArrowUp),
-            (self.git_bash_button, 'app-git-bash', QStyle.SP_ComputerIcon),
-            (self.cmd_button, 'app-cmd', QStyle.SP_ComputerIcon),
-            (self.powershell_button, 'app-powershell', QStyle.SP_DesktopIcon),
-            (self.calculator_button, 'accessories-calculator', QStyle.SP_FileDialogDetailedView),
+
             (self.back_button, 'go-previous', QStyle.SP_ArrowBack),
             (self.forward_button, 'go-next', QStyle.SP_ArrowForward),
             (self.add_tab_button, 'tab-new', QStyle.SP_FileDialogNewFolder),
@@ -448,6 +455,18 @@ class TitlebarMixin:
             button.setFocusPolicy(Qt.NoFocus)
             _set_tool_icon(button, theme, fallback, icon_px)
             _theme.bind_style(button, toolbar_style)
+        _set_tool_icon(self.terminal_button, 'app-cmd', QStyle.SP_ComputerIcon, icon_px)
+        self.terminal_button.setFocusPolicy(Qt.NoFocus)
+        _theme.bind_style(self.terminal_button, toolbar_style + (
+            'QToolButton { padding-right: 12px; }'
+            'QToolButton::menu-button { border: none; width: 12px; }'
+            'QToolButton::menu-arrow { width: 7px; height: 7px; }'
+            'QToolButton::menu-button:hover { background: @toolbar-active-bg; border-radius: 4px; }'))
+        for key, icon_name, fallback in (('cmd', 'app-cmd', QStyle.SP_ComputerIcon),
+                                         ('powershell', 'app-powershell', QStyle.SP_DesktopIcon),
+                                         ('git-bash', 'app-git-bash', QStyle.SP_ComputerIcon),
+                                         ('calculator', 'accessories-calculator', QStyle.SP_FileDialogDetailedView)):
+            _set_action_icon(self.terminal_actions[key], icon_name, fallback)
         for button in (self.workspace_tools_button, self.file_tasks_button):
             spec = button.property('tabexIconSpec')
             _set_tool_icon(button, spec[0], QStyle.StandardPixmap(spec[1]), icon_px)
@@ -460,8 +479,7 @@ class TitlebarMixin:
             'QToolButton::menu-indicator { image: none; width: 0px; }'))
         self.bookmark_button = bookmark_btn
         self.settings_button = settings_btn
-        for button in (self.cmd_button, self.powershell_button, self.git_bash_button,
-                       self.git_log_button, self.git_commit_button):
+        for button in (self.terminal_button, self.git_log_button, self.git_commit_button):
             button.setProperty('pane_hint', button.toolTip())
         if getattr(self, '_use_native_titlebar', False):
             caption_row = QWidget()

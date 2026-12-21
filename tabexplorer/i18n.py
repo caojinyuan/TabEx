@@ -1854,6 +1854,19 @@ _LANG_EN = {
     "新版本已下载并校验，重启 TabEx 即可完成安装": "The new version is downloaded and verified; restart TabEx to finish",
     "立即重启并安装": "Restart and Install",
     "正在下载...": "Downloading...",
+    "命令提示符": "Command Prompt",
+    "暂无文件任务。后台复制、移动、删除和重命名会显示在这里。":
+        "No file tasks yet. Background copy, move, delete and rename operations appear here.",
+    "启动与系统": "Startup & System",
+    "收集篮": "Basket",
+    "全部继续": "Resume All",
+    "全部暂停": "Pause All",
+    "终端与 Git": "Terminal & Git",
+    "标题栏终端按钮以及路径栏输入 terminal / term 时打开的终端":
+        "Terminal opened by the title-bar terminal button and by typing terminal / term in the address bar",
+    "文件操作与截图": "File Operations & Screenshots",
+    "复制 / 移动限速:": "Copy / move speed limit:",
+    "在当前目录打开 {}（箭头：选择其他终端）": "Open {} in the current folder (arrow: choose another terminal)",
 }
 
 

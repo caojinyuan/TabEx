@@ -186,8 +186,10 @@ def _set_tool_icon(button, theme_name, fallback, size=18, tone=None):
 
 
 def _refresh_themed_icon(widget):
-    from PyQt5.QtWidgets import QMenuBar
-    if isinstance(widget, QMenuBar):
+    from PyQt5.QtWidgets import QMenu, QMenuBar
+    # 独立菜单（如标题栏终端按钮的下拉菜单）不挂在菜单栏下，也要单独刷新，
+    # 否则从深色切到浅色后仍保留浅色线条图标，在白底上看不清。
+    if isinstance(widget, (QMenuBar, QMenu)):
         _refresh_menu_action_icons(widget)
         return
     spec = widget.property('tabexIconSpec')

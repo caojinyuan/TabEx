@@ -94,6 +94,52 @@ class NormalUsageTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
+    def test_long_menu_scrolls_instead_of_second_column(self):
+        """工具菜单项很多、屏幕放不下时上下滚动，不另起第二列。"""
+        from PyQt5.QtCore import QPoint
+        from PyQt5.QtWidgets import QMenu
+        from tabexplorer import theme as _theme
+
+        class Menu(QMenu):
+            def columns(self):
+                return self.columnCount()
+
+        menu = Menu()
+        self.addCleanup(menu.deleteLater)
+        for index in range(200):
+            menu.addAction(f'item {index}')
+        _theme.apply_menu_style(menu)
+        menu.popup(QPoint(0, 0))
+        self.app.processEvents()
+        try:
+            self.assertLessEqual(menu.height(), menu.screen().availableGeometry().height())
+            self.assertEqual(menu.columns(), 1)
+        finally:
+            menu.close()
+
+    def test_standalone_menu_icons_follow_theme_switch(self):
+        """标题栏终端按钮的下拉菜单不挂在菜单栏下；深色切回浅色后，菜单线条图标要变回深色，不能保持白色。"""
+        from PyQt5.QtWidgets import QMenu, QStyle
+        from tabexplorer import theme as _theme, widgets
+        saved_theme = _theme._current.id
+        menu = QMenu()
+        self.addCleanup(menu.deleteLater)
+        action = menu.addAction('PowerShell')
+
+        def darkest_alpha_pixel():
+            image = action.icon().pixmap(16, 16).toImage()
+            pixels = [image.pixelColor(x, y) for x in range(16) for y in range(16)]
+            return max((p for p in pixels if p.alpha() > 200), key=lambda p: p.alpha())
+
+        try:
+            _theme.set_theme('dark')
+            widgets._set_action_icon(action, 'app-powershell', QStyle.SP_DesktopIcon)
+            self.assertGreater(darkest_alpha_pixel().lightness(), 150)
+            _theme.set_theme('light')
+            self.assertLess(darkest_alpha_pixel().lightness(), 100)
+        finally:
+            _theme.set_theme(saved_theme)
+
     def test_feature_switch_controls_search_ai_entries(self):
         from tabexplorer.i18n import tr
 
@@ -776,6 +822,7 @@ class InterfaceTests(unittest.TestCase):
             create_custom_titlebar = module.MainWindow.create_custom_titlebar
             _populate_workspace_tools_menu = module.MainWindow._populate_workspace_tools_menu
             _update_task_indicator = module.MainWindow._update_task_indicator
+            _update_terminal_button_tooltip = module.MainWindow._update_terminal_button_tooltip
 
         screenshot_dir = Path(tempfile.gettempdir()) / 'TabEx-ui-check'
         screenshot_dir.mkdir(exist_ok=True)
@@ -795,6 +842,7 @@ class InterfaceTests(unittest.TestCase):
                             'refresh_title_shortcuts_ui', 'open_tortoisegit_log_current_tab',
                             'open_tortoisegit_commit_current_tab', 'open_git_bash_current_tab',
                             'open_cmd_current_tab', 'open_powershell_current_tab', 'open_calculator',
+                            'open_preferred_terminal_current_tab',
                             'go_back_current_tab', 'go_forward_current_tab', 'add_new_tab', 'reopen_closed_tab',
                             'show_search_dialog', 'show_file_tasks', 'show_directory_compare',
                             'preview_batch_rename', 'save_named_workspace', 'open_named_workspace',
@@ -820,21 +868,22 @@ class InterfaceTests(unittest.TestCase):
                         for enabled in (False, True, False):
                             host.config['enable_tortoisegit_buttons'] = enabled
                             module.MainWindow.apply_tortoisegit_buttons_config(host)
-                            self.assertTrue(host.git_bash_button.isVisible())
+                            self.assertTrue(host.terminal_button.isVisible())
                             self.assertEqual(host.git_log_button.isVisible(), enabled)
                             self.assertEqual(host.git_commit_button.isVisible(), enabled)
                         host.config['enable_tortoisegit_buttons'] = True
                         module.MainWindow.apply_tortoisegit_buttons_config(host)
                         self.app.processEvents()
-                        host.git_bash_button.click()
-                        host.open_git_bash_current_tab.assert_called_once_with(False)
+                        host.terminal_actions['git-bash'].trigger()
+                        host.open_git_bash_current_tab.assert_called_once_with()
+                        host.terminal_button.click()
+                        host.open_preferred_terminal_current_tab.assert_called_once_with()
                         host._get_current_tab_launch_dir = Mock(return_value=str(screenshot_dir))
                         with patch_all('launch_shell_tool') as launch:
                             module.MainWindow.open_git_bash_current_tab(host)
                         launch.assert_called_once_with('git-bash', str(screenshot_dir))
                         buttons = [getattr(host, name) for name in (
-                            'git_log_button', 'git_commit_button', 'cmd_button',
-                            'powershell_button', 'git_bash_button', 'calculator_button', 'back_button', 'forward_button',
+                            'git_log_button', 'git_commit_button', 'terminal_button', 'back_button', 'forward_button',
                             'add_tab_button', 'reopen_tab_button', 'search_button',
                             'workspace_tools_button', 'file_tasks_button', 'insert_group_btn', 'split_view_btn',
                             'bookmark_button', 'settings_button', 'ai_chat_btn')]
@@ -842,7 +891,7 @@ class InterfaceTests(unittest.TestCase):
                             self.assertFalse(button.icon().isNull(), button.toolTip())
                             self.assertTrue(button.toolTip())
                             self.assertTrue(host.titlebar_widget.rect().contains(button.geometry()), button.toolTip())
-                            if button is not host.file_tasks_button:
+                            if button not in (host.file_tasks_button, host.terminal_button):
                                 self.assertEqual(button.size(), QSize(int(32 * scale), int(32 * scale)))
                         visible_buttons = [button for button in buttons if button.isVisible()]
                         for previous, following in zip(visible_buttons, visible_buttons[1:]):
@@ -906,7 +955,7 @@ class InterfaceTests(unittest.TestCase):
         self.addCleanup(menu.deleteLater)
         self.module.MainWindow._populate_workspace_tools_menu(owner, menu)
         sections = [action.text() for action in menu.actions() if action.isSeparator()]
-        self.assertEqual(sections, ['文件操作', '导航', '系统', '截图', '危险操作', '诊断'])
+        self.assertEqual(sections, ['新建', '文件操作', '撤销', '收集篮', '导航', '系统', '截图', '危险操作', '诊断'])
         for action in menu.actions():
             if not action.isSeparator():
                 self.assertFalse(action.icon().isNull(), action.text())
@@ -1097,7 +1146,9 @@ class InterfaceTests(unittest.TestCase):
                     patch.dict(self.module._TOOL_ASSET_CACHE, {}, clear=True):
                 icon = self.module._tool_asset_icon('bot')
                 self.assertFalse(icon.pixmap(24, 24).isNull())
-                self.assertIn(str(asset_dir / 'bot.svg'), self.module._TOOL_ASSET_CACHE)
+                # 缓存键可能是路径本身，或在深色主题下为 (路径, 着色)；只检查来源路径
+                cached = {key[0] if isinstance(key, tuple) else key for key in self.module._TOOL_ASSET_CACHE}
+                self.assertIn(str(asset_dir / 'bot.svg'), cached)
                 button = QToolButton()
                 try:
                     with patch_all('_tool_asset_icon', return_value=self.module.QIcon()):
@@ -1817,11 +1868,14 @@ class InterfaceTests(unittest.TestCase):
 
             captured = []
             with patch('tabexplorer.mainwindow.exec_menu',
-                       side_effect=lambda menu, _pos: captured.append([a.text() for a in menu.actions() if not a.isSeparator()])):
+                       side_effect=lambda menu, _pos: captured.append([(a.text(), a.icon().isNull())
+                                                                       for a in menu.actions() if not a.isSeparator()])):
                 pos = tw.tabBar().tabRect(0).center()
                 self.module.MainWindow.tab_context_menu(host, pos, tw)
             self.assertEqual(len(captured), 1)
-            texts = captured[0]
+            texts = [text for text, _no_icon in captured[0]]
+            # 分组和关闭类菜单项也要有图标，与上方各项对齐
+            self.assertEqual([text for text, no_icon in captured[0] if no_icon], [])
             for expected in ('固定标签', '添加书签', '冻结自动刷新', '复制路径', '复制文件夹名', '在此处打开终端', '关闭该分组'):
                 self.assertIn(expected, texts)
 

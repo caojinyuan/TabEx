@@ -1586,8 +1586,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         local = bool(path) and not path.startswith(('shell:', '::'))
         side = tr('右侧') if split and pane is self._get_split_pane() else tr('左侧')
         scope = tr('作用于{}').format(side) if split else tr('作用于当前目录')
-        for name in ('search_button', 'back_button', 'forward_button', 'cmd_button',
-                     'powershell_button', 'git_bash_button', 'git_log_button', 'git_commit_button'):
+        self._update_terminal_button_tooltip()
+        for name in ('search_button', 'back_button', 'forward_button', 'terminal_button',
+                     'git_log_button', 'git_commit_button'):
             button = getattr(self, name, None)
             if button is None:
                 continue
@@ -1653,9 +1654,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                 ('search_button', '搜索当前文件夹'),
                 ('back_button', '后退'), ('forward_button', '前进'), ('split_view_btn', '分屏对比'),
                 ('insert_group_btn', '插入分组'), ('bookmark_button', '书签管理'),
-                ('cmd_button', '打开命令提示符'), ('powershell_button', '打开 PowerShell'),
-                ('git_bash_button', '打开 Git Bash'), ('git_log_button', '打开 TortoiseGit 日志'),
-                ('git_commit_button', '打开 TortoiseGit 提交'), ('calculator_button', '计算器'),
+                ('git_log_button', '打开 TortoiseGit 日志'),
+                ('git_commit_button', '打开 TortoiseGit 提交'),
                 ('settings_button', '设置'), ('ai_chat_btn', 'AI 助手面板')):
             if name == 'ai_chat_btn' and not ENABLE_AI_MCP:
                 continue
@@ -1669,6 +1669,14 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                 button.property('unavailable_reason') or tr('当前不可用，请检查设置或当前标签状态')))
             action.triggered.connect(button.click)
             commands.append((text, action))
+        for key, label in (('cmd', '打开命令提示符'), ('powershell', '打开 PowerShell'),
+                           ('git-bash', '打开 Git Bash'), ('calculator', '计算器')):
+            source = getattr(self, 'terminal_actions', {}).get(key)
+            if source is None:
+                continue
+            action = QAction(source.icon(), tr(label), owner)
+            action.triggered.connect(source.trigger)
+            commands.append((tr(label), action))
         return commands
 
     def _palette_anchor(self):
@@ -3050,23 +3058,32 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                        else tr("源文件不存在"), level="warning")
             return
 
-        conflict_actions = {}
-        # 慢盘上逐项探测会阻塞界面，沿用自动重命名
-        if not current_tab._is_slow_path(dst_dir):
-            conflicts = _find_copy_conflicts(alive_paths, dst_dir)
-            if conflicts:
-                dialog = CopyConflictDialog(conflicts, dst_dir, self)
-                accepted = dialog.exec_() == QDialog.Accepted
-                conflict_actions = dialog.actions()
-                dialog.deleteLater()
-                self._guard_shortcuts_after_modal()
-                if not accepted:
-                    return
-                if all(conflict_actions.get(p) == 'skip' for p in alive_paths):
-                    show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
-                    return
-
+        conflict_actions = MainWindow._resolve_conflicts(self, alive_paths, dst_dir, current_tab, 'copy')
+        if conflict_actions is None:
+            return
         current_tab._run_file_batch_op('copy', alive_paths, dst_dir, conflict_actions=conflict_actions)
+
+    def _resolve_conflicts(self, paths, dst_dir, target_tab, operation):
+        """同名冲突时弹出处理对话框。返回 {来源: 处理方式}；用户取消或全部跳过时返回 None。
+
+        慢盘（网络盘 / OneDrive）上逐项探测会阻塞界面，直接沿用自动重命名。"""
+        is_slow = getattr(target_tab, '_is_slow_path', None)
+        if is_slow is not None and is_slow(dst_dir):
+            return {}
+        conflicts = _find_copy_conflicts(paths, dst_dir)
+        if not conflicts:
+            return {}
+        dialog = CopyConflictDialog(conflicts, dst_dir, self, operation=operation)
+        accepted = dialog.exec_() == QDialog.Accepted
+        actions = dialog.actions()
+        dialog.deleteLater()
+        self._guard_shortcuts_after_modal()
+        if not accepted:
+            return None
+        if all(actions.get(path) == 'skip' for path in paths):
+            show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
+            return None
+        return actions
 
     def quick_delete_selected_items(self):
         """Alt+Delete：强制删除选中项，不进回收站、不逐项询问；需要时只弹一次管理员授权。"""
@@ -3158,20 +3175,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                     os.path.normpath(getattr(source, 'current_path', '') or '')):
                 show_toast(self, tr("提示"), tr("两侧是同一个目录"), level="warning")
                 return
-            conflict_actions = {}
-            if not target._is_slow_path(dst_dir):
-                conflicts = _find_copy_conflicts(paths, dst_dir)
-                if conflicts:
-                    dialog = CopyConflictDialog(conflicts, dst_dir, self, operation=op_type)
-                    accepted = dialog.exec_() == QDialog.Accepted
-                    conflict_actions = dialog.actions()
-                    dialog.deleteLater()
-                    self._guard_shortcuts_after_modal()
-                    if not accepted:
-                        return
-                    if all(conflict_actions.get(p) == 'skip' for p in paths):
-                        show_toast(self, tr("提示"), tr("所有项目均已跳过"), level="info")
-                        return
+            conflict_actions = MainWindow._resolve_conflicts(self, paths, dst_dir, target, op_type)
+            if conflict_actions is None:
+                return
             source._run_file_batch_op(op_type, paths, dst_dir, conflict_actions=conflict_actions)
 
         _request_live_tab_selection(self, source, selected)
@@ -3303,11 +3309,16 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         current_tab = self.get_active_pane()
         if not current_tab:
             current_tab = self.get_current_tab_widget()
-        if not current_tab or not hasattr(current_tab, 'cancel_current_file_batch_op'):
-            show_toast(self, tr("提示"), tr("当前标签不支持取消后台任务"), level="warning")
+        if current_tab is not None and hasattr(current_tab, 'cancel_current_file_batch_op') \
+                and current_tab.cancel_current_file_batch_op():
             return
-        if not current_tab.cancel_current_file_batch_op():
-            show_toast(self, tr("提示"), tr("当前没有可取消的后台复制/删除任务"), level="info")
+        panel = getattr(self, '_file_task_panel', None)
+        running = panel.running_records() if panel is not None else []
+        if running:
+            panel.cancel_records(running[-1:])
+            show_toast(self, tr("提示"), tr("已发送取消请求，正在尽快停止..."), level="info", duration=1800)
+            return
+        show_toast(self, tr("提示"), tr("当前没有可取消的后台复制/删除任务"), level="info")
 
     def quick_find_in_current_directory(self):
         """通过关键字快速检索当前目录下的文件或文件夹名，并在当前目录中选中目标。"""
@@ -4056,7 +4067,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self.color_theme_action = menu.addAction(
             _hotkey_hint(self.config, tr('颜色主题...'), 'color_theme'), lambda: self.show_color_theme_picker())
         _set_action_icon(self.color_theme_action, 'menu-color-theme', QStyle.SP_DialogResetButton)
-        menu.addSection(tr('文件操作'))
+        menu.addSection(tr('新建'))
         self.create_new_file_action = menu.addAction(
             _hotkey_hint(self.config, tr('在当前目录新建文件...'), 'create_new_file'),
             lambda: self.create_new_file_in_current_dir())
@@ -4065,6 +4076,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             _hotkey_hint(self.config, tr('在当前目录新建文件夹...'), 'create_new_folder'),
             lambda: self.create_new_folder_in_current_dir())
         _set_action_icon(self.create_new_folder_action, 'bm-folder', QStyle.SP_FileDialogNewFolder)
+        menu.addSection(tr('文件操作'))
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
@@ -4079,15 +4091,17 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             _hotkey_hint(self.config, tr('移动选中项到另一侧'), 'move_to_other_pane'),
             self.move_selection_to_other_pane)
         _set_action_icon(self.move_to_other_pane_action, 'menu-move-pane', QStyle.SP_ArrowRight)
+        self.folder_size_action = menu.addAction(
+            _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
+        _set_action_icon(self.folder_size_action, 'menu-folder-size', QStyle.SP_DriveHDIcon)
+        menu.addSection(tr('撤销'))
         self.undo_file_op_action = menu.addAction(
             _hotkey_hint(self.config, tr('撤销上次文件操作'), 'undo_file_op'), lambda: self.undo_last_file_operation())
         _set_action_icon(self.undo_file_op_action, 'edit-undo', QStyle.SP_BrowserReload)
         self.undo_history_menu = menu.addMenu(tr('撤销历史'))
         _set_action_icon(self.undo_history_menu.menuAction(), 'edit-undo', QStyle.SP_BrowserReload)
         self.undo_history_menu.aboutToShow.connect(lambda: self._populate_undo_history_menu(self.undo_history_menu))
-        self.folder_size_action = menu.addAction(
-            _hotkey_hint(self.config, tr('计算选中文件夹大小'), 'folder_size'), self.calculate_selected_folder_size)
-        _set_action_icon(self.folder_size_action, 'menu-folder-size', QStyle.SP_DriveHDIcon)
+        menu.addSection(tr('收集篮'))
         basket_add_action = menu.addAction(tr('添加选中项到收集篮'), lambda: self.add_selection_to_basket())
         _set_action_icon(basket_add_action, 'menu-basket-add', QStyle.SP_FileDialogNewFolder)
         basket_action = menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
@@ -4291,6 +4305,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         if getattr(self, '_file_task_panel', None) is None:
             self._file_task_panel = FileTaskPanel(self)
             self._file_task_panel.tasks_changed.connect(self._update_task_indicator)
+            try:
+                limit = int(self.config.get('file_op_speed_limit', 0) or 0)
+            except (TypeError, ValueError):
+                limit = 0
+            if limit:
+                self._file_task_panel.set_speed_limit(limit, persist=False)
         return self._file_task_panel
 
     def _capture_diagnostic_snapshot(self):
@@ -4458,7 +4478,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             box.button(QMessageBox.Yes).setText(tr("是"))
             box.button(QMessageBox.No).setText(tr("否"))
-            box.setDefaultButton(QMessageBox.Yes)
+            # 不可撤销的操作默认选中“否”，避免误按 Enter 直接删除
+            box.setDefaultButton(QMessageBox.No)
             box.setEscapeButton(QMessageBox.No)
             details_button = next(button for button in box.buttons()
                                   if box.buttonRole(button) == QMessageBox.ActionRole)
@@ -4506,9 +4527,14 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             self.config["enable_cache_tabs"] = dlg.cache_tabs_cb.isChecked()
             self.config["enable_tortoisegit_buttons"] = dlg.tortoisegit_buttons_cb.isChecked()
             self.config["preferred_terminal_tool"] = normalize_terminal_tool_name(dlg.preferred_terminal_combo.currentData())
+            self._update_terminal_button_tooltip()
             self.config["enable_title_shortcuts"] = dlg.title_shortcuts_cb.isChecked()
             self.config["enable_mouse_gestures"] = dlg.mouse_gestures_cb.isChecked()
             self.config["file_op_max_workers"] = dlg.file_op_workers_spin.value()
+            self.config["file_op_speed_limit"] = int(dlg.speed_limit_combo.currentData() or 0)
+            panel = getattr(self, '_file_task_panel', None)
+            if panel is not None:
+                panel.set_speed_limit(self.config["file_op_speed_limit"], persist=False)
             self.config["show_tab_group_markers"] = dlg.show_tab_group_markers_cb.isChecked()
             self.config["multi_row_tabs"] = dlg.multi_row_tabs_cb.isChecked()
             self.config["background_warmup"] = dlg.background_warmup_cb.isChecked()
@@ -4797,16 +4823,23 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         if group is not None:
             collapsed = bool(getattr(tab, 'tab_group_collapsed', False))
             menu.addSeparator()
-            menu.addAction(tr("命名分组..."), lambda: self.rename_tab_group(tab, tw))
-            menu.addAction(tr("展开分组") if collapsed else tr("折叠分组"),
-                           lambda: self.set_tab_group_collapsed(tab, tw, not collapsed))
-            menu.addAction(tr("取消分组"), lambda: self.ungroup_tab_group(tab, tw))
+            rename_grp_act = menu.addAction(tr("命名分组..."), lambda: self.rename_tab_group(tab, tw))
+            _set_action_icon(rename_grp_act, 'menu-batch-rename', QStyle.SP_FileDialogDetailedView)
+            fold_grp_act = menu.addAction(tr("展开分组") if collapsed else tr("折叠分组"),
+                                          lambda: self.set_tab_group_collapsed(tab, tw, not collapsed))
+            _set_action_icon(fold_grp_act, 'view-group', QStyle.SP_TitleBarShadeButton)
+            ungroup_act = menu.addAction(tr("取消分组"), lambda: self.ungroup_tab_group(tab, tw))
+            _set_action_icon(ungroup_act, 'edit-undo', QStyle.SP_ArrowBack)
+
             close_grp_act = menu.addAction(tr("关闭该分组"), lambda: self.close_tab_group(tab, tw))
             _set_action_icon(close_grp_act, 'menu-permanent-delete', QStyle.SP_DialogCloseButton, tone='danger')
 
         menu.addSeparator()
         close_others = menu.addAction(tr("关闭其他标签"), lambda: self.close_other_tabs(tab, tw))
         close_right = menu.addAction(tr("关闭右侧标签"), lambda: self.close_tabs_to_right(tab, tw))
+        _set_action_icon(close_others, 'window-close', QStyle.SP_DialogCloseButton)
+        _set_action_icon(close_right, 'go-next', QStyle.SP_ArrowRight)
+
         close_others.setEnabled(bool(self._closable_tabs(tw, tab, right_only=False)))
         close_right.setEnabled(bool(self._closable_tabs(tw, tab, right_only=True)))
 

@@ -875,7 +875,14 @@ class FileTaskPanel(QDialog):
         for column in (0, 2, 3):
             self.table.header().setSectionResizeMode(column, QHeaderView.ResizeToContents)
         self.table.setStyleSheet(f'QTreeView::item {{ height: {max(30, self.fontMetrics().height() + 12)}px; }}')
+        self.table.itemDoubleClicked.connect(lambda *_args: self.open_selected_location())
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self.table, 1)
+        self.empty_label = QLabel(tr("暂无文件任务。后台复制、移动、删除和重命名会显示在这里。"), self.table.viewport())
+        self.empty_label.setObjectName('tabexMutedLabel')
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        self.empty_label.setWordWrap(True)
         controls = QHBoxLayout()
         controls.setSpacing(8)
         for name, label, icon, callback in (
@@ -912,9 +919,50 @@ class FileTaskPanel(QDialog):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh_progress)
         self.table.currentItemChanged.connect(self._update_controls)
+        from PyQt5.QtWidgets import QShortcut
+        from PyQt5.QtGui import QKeySequence
+        QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self.toggle_pause_selected)
+        QShortcut(QKeySequence(Qt.Key_Delete), self.table, activated=self.cancel_selected)
+        QShortcut(QKeySequence(Qt.Key_Return), self.table, activated=self.open_selected_location)
         self._update_controls()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.empty_label.setGeometry(self.table.viewport().rect().adjusted(24, 0, -24, 0))
+
+    def _show_context_menu(self, position):
+        from PyQt5.QtWidgets import QApplication, QMenu
+        item = self.table.itemAt(position)
+        if item is not None:
+            self.table.setCurrentItem(item)
+        record = self.selected_record()
+        menu = QMenu(self)
+        if '_theme' in globals():
+            _theme.apply_menu_style(menu)
+        for button in (self.pause_button, self.cancel_button, self.retry_button, self.errors_button,
+                       self.open_button):
+            action = menu.addAction(button.icon(), button.text(), button.click)
+            action.setEnabled(button.isEnabled())
+        if record:
+            menu.addSeparator()
+            paths = '\n'.join(record['paths'] + ([record['destination']] if record['destination'] else []))
+            menu.addAction(tr("复制路径"), lambda: QApplication.clipboard().setText(paths))
+            owner = self.parent()
+            if record.get('undo_entry') and self.journal.get(record['undo_entry']) is not None \
+                    and hasattr(owner, 'undo_last_file_operation'):
+                menu.addAction(tr("撤销"), lambda entry=record['undo_entry']: owner.undo_last_file_operation(entry))
+        menu.addSeparator()
+        running = [entry for entry in self.records if entry['worker'] is not None and not entry.get('completed')]
+        any_paused = any(entry['worker'].paused for entry in running)
+        menu.addAction(tr("全部继续") if any_paused else tr("全部暂停"),
+                       lambda: self.pause_all(not any_paused)).setEnabled(bool(running))
+        menu.addAction(self.clear_button.text(), self.clear_completed).setEnabled(self.clear_button.isEnabled())
+        menu.exec_(self.table.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
     def _update_controls(self, *args):
+        self.empty_label.setVisible(not self.records)
+        self.empty_label.setGeometry(self.table.viewport().rect().adjusted(24, 0, -24, 0))
         record = self.selected_record()
         worker = record['worker'] if record else None
         running = bool(worker and not record.get('completed') and not worker._cancel_requested)
@@ -945,8 +993,14 @@ class FileTaskPanel(QDialog):
                      for record in self.records)
         return running, failed
 
-    def set_speed_limit(self, bytes_per_s):
+    def set_speed_limit(self, bytes_per_s, persist=True):
         self.speed_limit = max(0, int(bytes_per_s or 0))
+        owner = self.parent()
+        config = getattr(owner, 'config', None)
+        if persist and isinstance(config, dict) and config.get('file_op_speed_limit') != self.speed_limit:
+            config['file_op_speed_limit'] = self.speed_limit
+            if hasattr(owner, 'save_config'):
+                owner.save_config()
         index = self.speed_combo.findData(self.speed_limit)
         if index >= 0 and index != self.speed_combo.currentIndex():
             self.speed_combo.blockSignals(True)
@@ -1002,7 +1056,8 @@ class FileTaskPanel(QDialog):
               'failed': [], 'done': False, 'completed': False, 'cancelled': False,
               'rename_plan': worker.rename_plan, 'conflict_actions': worker.conflict_actions,
               'retry_paths': [], 'resume_state': worker.copy_state, 'started': False,
-              'moved': [], 'undo': bool(undo), 'record_undo': bool(record_undo) and not undo}
+              'moved': [], 'undo': bool(undo), 'record_undo': bool(record_undo) and not undo,
+              'tab': tab}
         row.setData(0, Qt.UserRole, len(self.records))
         self.records.append(record)
         self.table.addTopLevelItem(row)
@@ -1012,7 +1067,6 @@ class FileTaskPanel(QDialog):
         worker.finished.connect(self.thread_finished)
         if tab is not None:
             worker.completed.connect(tab._on_file_batch_op_finished)
-            tab._file_op_worker = worker
         self.timer.start()
         row.setText(2, tr("排队中"))
         self._start_queued_tasks()
@@ -1073,6 +1127,7 @@ class FileTaskPanel(QDialog):
             if record['worker'] is worker:
                 record['done'] = True
                 record['worker'] = None
+                record['tab'] = None
                 finished_record = record
                 break
         worker.deleteLater()
@@ -1142,6 +1197,18 @@ class FileTaskPanel(QDialog):
 
     def has_running_tasks(self):
         return any(not entry['done'] for entry in self.records)
+
+    def running_records(self, tab=None):
+        """仍在运行或排队、且尚未请求取消的任务；指定 tab 时只返回该标签发起的任务。"""
+        return [entry for entry in self.records
+                if not entry['done'] and entry['worker'] is not None and not entry.get('completed')
+                and not entry['worker']._cancel_requested and (tab is None or entry.get('tab') is tab)]
+
+    def cancel_records(self, records):
+        for record in records:
+            self.table.setCurrentItem(record['row'])
+            self.cancel_selected()
+        return bool(records)
 
     def last_undoable_record(self):
         """兼容旧接口：最近一次仍可撤销的重命名/移动任务。"""

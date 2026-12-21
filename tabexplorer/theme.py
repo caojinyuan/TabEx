@@ -1411,6 +1411,9 @@ class _ModernMenuStyle(QProxyStyle):
     def styleHint(self, hint, option=None, widget=None, returnData=None):
         if hint == QStyle.SH_Menu_SupportsSections:
             return 1
+        # 屏幕放不下时改为上下滚动（滚轮或上下箭头），而不是另起一列
+        if hint == QStyle.SH_Menu_Scrollable:
+            return 1
         return super().styleHint(hint, option, widget, returnData)
 
     def pixelMetric(self, metric, option=None, widget=None):
