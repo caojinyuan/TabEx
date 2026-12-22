@@ -137,8 +137,10 @@ def cmd_publish(options):
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
+        # 先建草稿，附件传完再转为正式发布：否则发布页和“最新版本”接口会短暂指向没有附件的发布，
+        # 这期间点“检查更新”的客户端会看到“未附带签名清单”。
         body = json.dumps({'tag_name': tag, 'name': tag, 'body': manifest.get('notes', ''),
-                           'draft': bool(options.draft)}).encode('utf-8')
+                           'draft': True}).encode('utf-8')
         release = _github('POST', f'{api}/releases', token, body)
     existing = {asset['name']: asset['id'] for asset in release.get('assets', [])}
     upload = release['upload_url'].split('{', 1)[0]
@@ -150,6 +152,9 @@ def cmd_publish(options):
         kind = 'application/zip' if name.endswith('.zip') else 'application/octet-stream'
         _github('POST', f'{upload}?name={urllib.parse.quote(name)}', token, data, kind)
         print(f'uploaded {name} ({len(data)} bytes)')
+    if release.get('draft') and not options.draft:
+        release = _github('PATCH', f'{api}/releases/{release["id"]}', token,
+                          json.dumps({'draft': False}).encode('utf-8'))
     print(release.get('html_url', ''))
     return 0
 

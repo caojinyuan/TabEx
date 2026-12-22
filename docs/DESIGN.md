@@ -67,6 +67,12 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 🆕 最近更新
 
+### v4.59 (2026-12-22)
+- **移除 GitHub Actions**：删除 `.github/workflows/ci.yml` 与 `release.yml`，推送和发布不再触发云端任务和失败邮件。
+  - CI 自 v4.52 加入后从未成功：云端缺少打包依赖 `pefile`，用的是 GitHub 自带的 Python 而不是项目固定的 3.13.13，临时目录短文件名（`RUNNER~1`）导致路径比较失败，标题栏收纳和 Shell 路径补全依赖真实桌面。同样的 841 项测试在本机全部通过。完整测试由本机 `3_release.bat` 承担。
+  - Release 工作流只是重新下载附件再校验一次签名，与 `release.py publish` 上传前和客户端安装前的校验重复；且发布刚创建、附件还没传完时就被触发，v4.56 因此报 `no assets to download`。
+- **发布先建草稿**：`release.py publish` 新建发布时先建草稿，按 安装包 → 签名 → 清单 上传完再转为正式发布，发布页和“最新版本”接口不会短暂指向没有附件的发布；保留 `--draft` 只建草稿。新增测试覆盖调用顺序。
+
 ### v4.58 (2026-12-22)
 - **打包拆成日常 / 发布两个脚本**：`2_build_exe.bat` 改为快速打包（`build_release.py --quick`），不安装构建依赖、不跑单元测试、不生成发布签名，原生冒烟检查缩短为 3 秒 / 3 个标签，实测约 104 秒（原完整流程约 4–5 分钟，其中单元测试约 150 秒）；仍在冒烟检查通过后才替换旧程序。新增 `3_release.bat` 执行原来的完整流程（依赖检查 + 全部单元测试 + 打包 + 原生验证 + 签名），发布前必须使用。`project_python.ps1` 新增 `BuildQuick` 动作，测试覆盖快速模式跳过的步骤。
 
@@ -103,7 +109,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
   后续排查：验证器的单步超时改为“安静时长 + 30 秒”，支持用长 `--settle` 测空闲增长。`--settle 120` 的探针（每轮约 127 秒）共 11 轮、23 分钟：第 4–8 轮约 1.2 MB/分钟，第 8–11 轮降到约 0.37 MB/分钟。按分钟计与 `--settle 15` 的浸泡同一量级，按轮计反而更高，说明增长更多随时间累积、并逐渐收敛，而不是由每轮操作造成；但这组样本太短，还不能下定论。`leak_probe.py` 新增主题切换、批量重命名、快速查找和目录比较四项，每次都低于 25 KB。环境变量 `TABEX_VALIDATION_SKIP=filetasks,dialogs,theme` 可跳过对应步骤组，用于在同一代码上做长稳 A/B 对比。三组 70 分钟 A/B（每组约 200 轮）的后期斜率：跳过新增步骤 0.34、只跳过文件任务 0.29、完整步骤但把模拟回收站目录从视图显示的根目录移到 `destination/` 下 0.40 MB/分钟，均接近以前通过的基线（0.31）。原先浸泡的 0.74 来自模拟回收站目录放在当前视图的根目录下：每轮在被监视的目录里反复建删，产生大量 Shell 变更通知，原生视图内存随之增长。这是验证场景本身的问题，不是程序泄漏，已把该目录改到 `destination/` 下。
   
   5 小时浸泡复核（`--warmup 5 --settle 15 --seconds 18000`）：18,001 秒 / 861 轮，私有内存增长 93.7 MB（上限 128），句柄 -10、GDI +1、线程 0，心跳 P95 30 ms、P99 80 ms、最大 1.6 秒，正常退出；30 分钟后的斜率 0.20 MB/分钟。报告统计同时修正两处：验证器采样满 600 个后原来只删第 2 个，前 1.5 小时的采样会被全部挤掉，导致前两段“每分钟斜率”为空，现改为隔一个丢一个，整段时间均匀保留；`soak_report.py` 的每轮斜率和每轮耗时改按采样里的轮次计算，不再按采样序号（抽稀后两者不一致），并列出超过 10 分钟的采样缺口，解释空值来源。
-- **架构**：文件任务状态只由 `FileTaskPanel` 维护，标签不再单独保存 `_file_op_worker`（以前只记得最后一个任务，排队多个任务时休眠判断和 `Alt+Q` 会漏掉前面的任务）。任务记录登记发起标签，`running_records(tab)` 统一提供查询，任务结束即释放对标签的引用。同名冲突处理从两处重复代码合并为 `MainWindow._resolve_conflicts`；新增 GitHub Actions `release.yml`，发布上线后自动下载资产并校验签名与哈希；原生生命周期验证新增“暂停 → 继续 → 冲突替换 → 撤销移动 → 冲突与更新对话框”步骤，验证中移入回收站的操作重定向到隔离目录，不会写入用户回收站。
+- **架构**：文件任务状态只由 `FileTaskPanel` 维护，标签不再单独保存 `_file_op_worker`（以前只记得最后一个任务，排队多个任务时休眠判断和 `Alt+Q` 会漏掉前面的任务）。任务记录登记发起标签，`running_records(tab)` 统一提供查询，任务结束即释放对标签的引用。同名冲突处理从两处重复代码合并为 `MainWindow._resolve_conflicts`；新增 GitHub Actions `release.yml`，发布上线后自动下载资产并校验签名与哈希（v4.59 已移除）；原生生命周期验证新增“暂停 → 继续 → 冲突替换 → 撤销移动 → 冲突与更新对话框”步骤，验证中移入回收站的操作重定向到隔离目录，不会写入用户回收站。
 
 ### v4.54 (2026-12-18)
 - **应用内下载和安装更新**：新增 `signing.py`（纯 Python 实现的 Ed25519，已用 RFC 8032 测试向量校验）和 `updater.py`。发布需附带 `TabEx-release.json` 清单及其 `.sig` 签名。客户端先用内置公钥校验签名，再按清单核对安装包的大小和 SHA-256；解压时拒绝路径穿越条目。下载和校验在后台完成，确认重启后由暂存的新版 `TabEx.exe --apply-update` 等旧进程退出，备份并替换 `TabEx.exe` 与 `TabEx_internal`，失败则回滚，完成后自动重启，并在启动时提示结果。用户数据目录不受影响。未签名或签名不匹配的发布只提供发布页链接。新增 `tools/release.py`（keygen / sign / verify / publish），`2_build_exe.bat` 检测到私钥时自动生成签名发布。完整流程见 [RELEASING.md](RELEASING.md)。
@@ -125,7 +131,7 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 - **内存压力休眠**：系统物理内存占用 ≥ 85%（`MEMORY_PRESSURE_PERCENT`）时，闲置超过 3 分钟的后台标签即提前休眠，而不必等到设定的分钟数。
 - **兜底目录扫描降频**：当前目录已被 `QFileSystemWatcher` 监听时，兜底扫描从 20 秒改为 60 秒一次；watcher 未生效时保持 20 秒。
 - **启动计时**：记录 `window_created` / `window_shown` / `session_restored` 三个阶段距进程启动的毫秒数，写入日志并显示在“关于 TabEx”中。
-- **翻译与持续集成**：新增 `tools/check_i18n.py` 检查翻译字典重复键，删除 33 条被后者覆盖、实际从未生效的重复译文（运行时译文逐条比对完全不变）；新增 `.github/workflows/ci.yml`，在 Windows 上执行翻译检查与全部单元测试。
+- **翻译与持续集成**：新增 `tools/check_i18n.py` 检查翻译字典重复键，删除 33 条被后者覆盖、实际从未生效的重复译文（运行时译文逐条比对完全不变）；新增 `.github/workflows/ci.yml`，在 Windows 上执行翻译检查与全部单元测试（v4.59 已移除）。
 - **验证**：全量测试 799 项通过（跳过 1 项）；常驻预览进程用真实子进程端到端验证（冷启动就绪约 1.3 秒，预热后投递约 0.13 秒）；EXE 未重新打包，CI 尚未在 GitHub 上实际运行过。
 
 ### v4.51 (2026-12-18)
@@ -796,7 +802,7 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 ```powershell
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts
 ```
-生成 `artifacts\TabEx.exe`、`artifacts\TabEx_internal\` 和 `artifacts\TabEx.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabEx-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `3_release.bat`，以其测试、打包和原生验证结果为准。
+生成 `artifacts\TabEx.exe`、`artifacts\TabEx_internal\` 和 `artifacts\TabEx.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabEx-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库没有启用远程 CI 工作流（`windows-validation.yml` 已在 v3.80 移除，`ci.yml` 与 `release.yml` 已在 v4.59 移除，原因见 v4.59 更新记录）；发布前请在本机运行 `3_release.bat`，以其测试、打包和原生验证结果为准。
 
 ### 原生与性能验收
 ```powershell

@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.58-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.59-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.58**: packaging is split into two scripts — `2_build_exe.bat` for quick daily builds (no unit tests, about 1.5 minutes) and `3_release.bat` for release builds (all unit tests + native validation + signing).
+> **What's new in v4.59**: removed the GitHub Actions workflows (CI and release verification) that never passed, so pushes no longer trigger failure emails; full testing runs locally via `3_release.bat`. The release tool now creates a draft and publishes it only after all assets are uploaded.
+>
+> **v4.58**: packaging is split into two scripts — `2_build_exe.bat` for quick daily builds (no unit tests, about 1.5 minutes) and `3_release.bat` for release builds (all unit tests + native validation + signing).
 >
 > **v4.57**: fixes the "New version available" window being hidden behind the Settings window (and unusable) when "Check for updates" is clicked from Settings; it now appears on top.
 >

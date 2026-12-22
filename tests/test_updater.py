@@ -214,6 +214,43 @@ class ReleaseToolTests(unittest.TestCase):
                 release.sign_release(Path(directory) / 'TabEx.zip', Path(directory) / 'out2', os.urandom(32),
                                      '9.99', 'v9.99')
 
+    def test_publish_uploads_into_draft_then_publishes(self):
+        """新发布先建草稿，三个附件按 安装包 → 签名 → 清单 上传完，再转为正式发布。"""
+        import argparse
+        import sys
+        import urllib.error
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+        import release
+        calls = []
+
+        def github(method, url, token, data=None, content_type='application/json'):
+            body = json.loads(data) if data and content_type == 'application/json' else None
+            calls.append((method, url.rsplit('/', 2)[-2:], body))
+            if method == 'GET':
+                raise urllib.error.HTTPError(url, 404, 'Not Found', {}, None)
+            if method == 'POST' and url.endswith('/releases'):
+                return {'id': 7, 'draft': True, 'assets': [], 'upload_url': 'https://uploads/x/assets{?name}'}
+            if method == 'PATCH':
+                return {'id': 7, 'draft': False, 'html_url': 'https://example/v9.99'}
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            make_package(directory)
+            with patch.object(signing, 'RELEASE_PUBLIC_KEYS', (PUBLIC,)):
+                output = release.sign_release(Path(directory) / 'TabEx.zip', Path(directory) / 'out', SEED,
+                                              '9.99', 'v9.99', 'notes')
+                with patch.dict(os.environ, {'GITHUB_TOKEN': 'token'}), \
+                        patch.object(release, '_github', side_effect=github), \
+                        patch('builtins.print'):
+                    release.cmd_publish(argparse.Namespace(output=output, draft=False))
+        methods = [call[0] for call in calls]
+        self.assertEqual(methods, ['GET', 'POST', 'POST', 'POST', 'POST', 'PATCH'])
+        self.assertTrue(calls[1][2]['draft'])
+        uploads = [call[1][-1] for call in calls[2:5]]
+        self.assertEqual([name.split('=', 1)[1] for name in uploads],
+                         [signing.PACKAGE_ASSET, signing.SIGNATURE_ASSET, signing.MANIFEST_ASSET])
+        self.assertEqual(calls[-1][2], {'draft': False})
+
 
 if __name__ == '__main__':
     unittest.main()

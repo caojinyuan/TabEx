@@ -29,7 +29,7 @@ TabEx 的应用内更新只安装**经过发布签名校验**的安装包。本�
 - 私钥写入 `%USERPROFILE%\.tabex\release-signing.key`（32 字节十六进制）。**请离线备份，绝不要提交到仓库。**
 - 命令会打印公钥；公钥必须出现在 `tabexplorer/signing.py` 的 `RELEASE_PUBLIC_KEYS` 中，客户端才会信任这把私钥签的发布。
 - **轮换密钥**：先发布一个同时包含新旧两个公钥的版本，等用户升级后，再用新私钥签名，并在之后的版本中移除旧公钥。
-- **CI 签名**：把私钥十六进制内容存到仓库机密 `TABEX_SIGNING_KEY`，`release.py` 会优先读取这个环境变量。
+- **用环境变量提供私钥**：设置 `TABEX_SIGNING_KEY`（私钥十六进制内容）时，`release.py` 会优先读取它，适合在其他机器上临时签名。仓库目前没有启用 GitHub Actions，签名和发布都在本机完成。
 
 ## 每次发布
 
@@ -40,7 +40,7 @@ TabEx 的应用内更新只安装**经过发布签名校验**的安装包。本�
 3. 校验：`python tools\release.py verify`。
 4. 提交并推送代码，打标签：`git tag v4.54 && git push origin v4.54`。
 5. 上传：
-   - 自动：设置 `GITHUB_TOKEN`（需要 repo 权限）后运行 `python tools\release.py publish`。工具会按 安装包 → 签名 → 清单 的顺序上传，客户端不会看到只有清单、缺少安装包的中间状态。
+   - 自动：设置 `GITHUB_TOKEN`（需要 repo 权限）后运行 `python tools\release.py publish`。新发布先建成草稿，按 安装包 → 签名 → 清单 的顺序上传完再转为正式发布，客户端不会看到缺少附件的中间状态；加 `--draft` 则停在草稿。
    - 手动：在 GitHub Releases 新建 `v4.54`，上传 `artifacts\release\` 下的三个文件。
 6. 验证：在旧版本中点「工具 → 检查更新」，应出现“已通过发布签名校验”和「下载并安装」按钮。
 

@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.58-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.59-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.58 更新亮点**：打包拆成两个脚本——`2_build_exe.bat` 日常快速打包（不跑单元测试，约 1.5 分钟），`3_release.bat` 发布打包（全部单元测试 + 原生验收 + 签名）。
+> **v4.59 更新亮点**：移除从未跑通的 GitHub Actions（CI 与发布校验），推送不再产生失败邮件，完整测试由本机 `3_release.bat` 执行；发布工具改为先建草稿、附件传完再正式发布。
+>
+> **v4.58**：打包拆成两个脚本——`2_build_exe.bat` 日常快速打包（不跑单元测试，约 1.5 分钟），`3_release.bat` 发布打包（全部单元测试 + 原生验收 + 签名）。
 >
 > **v4.57**：修复从设置窗口点「检查更新」时，「发现新版本」窗口被压在设置窗口下面、无法操作的问题，现在它会显示在最前面。
 >
