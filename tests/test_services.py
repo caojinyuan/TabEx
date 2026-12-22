@@ -365,7 +365,8 @@ class ProjectPythonTests(unittest.TestCase):
 
     def test_batch_entrypoints_use_the_shared_project_runtime(self):
         for filename, action in (('0_install_requirements.bat', 'Install'),
-                                 ('1_run_TabEx.bat', 'Run'), ('2_build_exe.bat', 'Build')):
+                                 ('1_run_TabEx.bat', 'Run'), ('2_build_exe.bat', 'BuildQuick'),
+                                 ('3_release.bat', 'Build')):
             with self.subTest(filename=filename):
                 content = (self.root / filename).read_text(encoding='utf-8')
                 self.assertIn('tools\\project_python.ps1" -Action ' + action, content)
@@ -797,6 +798,43 @@ class BuildPipelineTests(unittest.TestCase):
                 self.assertEqual(build_release.main(), 0)
             self.assertIn('BUILD SUCCEEDED', buffer.getvalue())
             self.assertIn('TabEx.zip', buffer.getvalue())
+
+    def test_quick_build_skips_tests_install_and_signing(self):
+        """2_build_exe.bat 的 --quick：不装依赖、不跑单测、不签名，但仍做短时原生冒烟检查。"""
+        import contextlib
+        import io
+        from tools import build_release
+        with patch.object(build_release, 'build', return_value=Path('out')) as build, \
+                patch.object(build_release, '_sign_if_possible') as sign, \
+                patch.object(sys, 'argv', ['build_release.py', '--quick']):
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                self.assertEqual(build_release.main(), 0)
+        kwargs = build.call_args.kwargs
+        self.assertFalse(kwargs['install'])
+        self.assertFalse(kwargs['tests'])
+        self.assertGreater(kwargs['smoke_seconds'], 0)
+        sign.assert_not_called()
+        self.assertIn('unit tests skipped', buffer.getvalue())
+
+        commands = []
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ('es.exe', 'rg.exe'):
+                (root / 'tools').mkdir(exist_ok=True)
+                (root / 'tools' / name).write_bytes(b'')
+
+            def run(command, **_kwargs):
+                commands.append(command)
+                raise RuntimeError('stop after first command')
+
+            with patch.object(build_release, 'collect_msvc_runtime', return_value=[]), \
+                    self.assertRaises(RuntimeError):
+                build_release.build(root, install=False, run=run, tests=False, onefile=True,
+                                    output=root / 'TabEx.exe', verify=Mock())
+        self.assertTrue(commands)
+        self.assertNotIn('unittest', commands[0])
+        self.assertIn('PyInstaller', commands[0])
 
     def test_core_build_does_not_require_optional_ocr(self):
         from tools.build_release import build

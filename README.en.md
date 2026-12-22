@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.57-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.58-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.57**: fixes the "New version available" window being hidden behind the Settings window (and unusable) when "Check for updates" is clicked from Settings; it now appears on top.
+> **What's new in v4.58**: packaging is split into two scripts — `2_build_exe.bat` for quick daily builds (no unit tests, about 1.5 minutes) and `3_release.bat` for release builds (all unit tests + native validation + signing).
+>
+> **v4.57**: fixes the "New version available" window being hidden behind the Settings window (and unusable) when "Check for updates" is clicked from Settings; it now appears on top.
 >
 > **v4.56**: passes a continuous 5-hour native soak test (18,001 s / 861 cycles, 93.7 MB private-memory growth, no growth in handles, GDI objects or threads, heartbeat P95 30 ms); soak reports keep evenly spaced samples across multi-hour runs, and `soak_report.py` computes memory slopes by cycle number and flags sample gaps. Includes all v4.55 UI improvements.
 >
@@ -183,8 +185,11 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 :: Launch TabEx
 1_run_TabEx.bat
 
-:: Run tests, package TabEx.exe + TabEx_internal\ + TabEx.zip, and validate runtime
+:: Quick daily build: no unit tests, just a few-second native smoke check (TabEx.exe + TabEx_internal\ + TabEx.zip)
 2_build_exe.bat
+
+:: Release build: dependency check + all unit tests + native validation + release signing (use before publishing)
+3_release.bat
 ```
 
 > **Optional integrations**: Install [Everything](https://www.voidtools.com/), VS Code, WinMerge, or TortoiseGit as needed. **Offline OCR** and **PDF / Office Preview** can be installed on demand under **Settings → Tools** so the core package stays lightweight.

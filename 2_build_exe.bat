@@ -10,14 +10,16 @@ set VERSION=%VERSION:"=%
 if "%VERSION%"=="" set VERSION=unknown
 
 echo ======================================
-echo  TabEx v%VERSION% - build EXE
+echo  TabEx v%VERSION% - quick build EXE
 echo ======================================
 echo.
 
-echo Existing release is kept until all checks pass.
+echo Quick build for daily use: no unit tests, no dependency install, no signing.
+echo Use 3_release.bat before publishing a release (full tests + signing).
+echo Existing program is kept until the smoke check passes.
 echo Close all TabEx windows and stop VS Code F5 sessions before building.
-echo Native validation briefly opens an isolated test window.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\project_python.ps1" -Action Build
+echo The smoke check briefly opens an isolated test window.
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\project_python.ps1" -Action BuildQuick
 if errorlevel 1 (
     color 4F
     echo.
@@ -33,7 +35,7 @@ if errorlevel 1 (
 color 2F
 echo.
 echo ================================================================
-echo  BUILD SUCCEEDED - tests, packaging and runtime validation passed.
+echo  BUILD SUCCEEDED - packaging and smoke check passed (tests skipped).
 echo    TabEx.exe + TabEx_internal\  in this folder (starts without unpacking)
 echo    TabEx.zip               share this file; extract anywhere and run
 echo                                  TabEx\TabEx.exe

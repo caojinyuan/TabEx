@@ -176,7 +176,8 @@ def build_optional_components(root, destination, run=None):
     return manifest_path
 
 
-def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=False):
+def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=False, include_components=False,
+          tests=True, smoke_seconds=10, smoke_tabs=10):
     """Build a release.
 
     By default TabEx.exe and its TabEx_internal folder are placed directly in output (the project
@@ -194,8 +195,9 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
     if install:
         run(python + ['-m', 'pip', 'install', '-r', str(root / 'requirements' / 'requirements-build.txt')],
             cwd=root, check=True)
-    run(python + ['-W', 'ignore::DeprecationWarning', '-m', 'unittest', 'discover', '-s', 'tests'],
-        cwd=root, check=True)
+    if tests:
+        run(python + ['-W', 'ignore::DeprecationWarning', '-m', 'unittest', 'discover', '-s', 'tests'],
+            cwd=root, check=True)
     bundled_tools = [root / 'tools' / name for name in ('es.exe', 'rg.exe')]
     for tool in bundled_tools:
         if not tool.is_file():
@@ -237,7 +239,7 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
             # Zip before validation so the package holds exactly the files that were built.
             candidate_archive = create_archive(candidate, stage / 'package.zip', 'TabEx')
         report = root / 'artifacts' / 'release-runtime.json'
-        result = verify([str(executable)], report, seconds=10, tabs=10)
+        result = verify([str(executable)], report, seconds=smoke_seconds, tabs=smoke_tabs)
         if not result.get('ok') or not result.get('frozen'):
             raise RuntimeError('Packaged runtime validation did not pass')
         if component_candidates is not None:
@@ -269,9 +271,17 @@ def main():
                         help='folder for TabEx.exe, TabEx_internal and TabEx.zip (the EXE file with --onefile)')
     parser.add_argument('--onefile', action='store_true',
                         help='single EXE that unpacks to the temp directory on every launch (no TabEx_internal, no zip)')
+    parser.add_argument('--quick', action='store_true',
+                        help='daily build: skip dependency install, unit tests and release signing; '
+                             'keep a short native smoke check before replacing the program')
     options = parser.parse_args()
+    quick = options.quick
     try:
-        output = build(install=not options.skip_install, output=options.output, onefile=options.onefile)
+        if quick:
+            output = build(install=False, output=options.output, onefile=options.onefile,
+                           tests=False, smoke_seconds=3, smoke_tabs=3)
+        else:
+            output = build(install=not options.skip_install, output=options.output, onefile=options.onefile)
     except subprocess.CalledProcessError as error:
         step = next((name for name, marker in (('unit tests', 'unittest'), ('PyInstaller packaging', 'PyInstaller'),
                                                ('dependency installation', 'pip'))
@@ -283,14 +293,18 @@ def main():
         report(False, [f'{type(error).__name__}: {error}',
                        'Check the output and any rollback errors before using the release.'])
         return 1
-    signed = _sign_if_possible(output) if not options.onefile else None
+    signed = _sign_if_possible(output) if not options.onefile and not quick else None
+    summary = ('Quick build: packaging and native smoke check passed (unit tests skipped; '
+               'run 3_release.bat before publishing).' if quick else
+               'Tests, packaging and runtime validation all passed.')
     if options.onefile:
-        report(True, ['Tests, packaging and runtime validation all passed.', f'Single EXE: {output}'])
+        report(True, [summary, f'Single EXE: {output}'])
     else:
-        report(True, ['Tests, packaging and runtime validation all passed.',
+        report(True, [summary,
                       f'Program : {output / "TabEx.exe"}  (with the TabEx_internal folder next to it)',
                       f'Package : {output / "TabEx.zip"}  (share this file)',
                       f'Signed release: {signed}' if signed else
+                      'Signed release: skipped (quick build)' if quick else
                       'Signed release: skipped (no signing key; see docs/RELEASING.md)'])
     return 0
 

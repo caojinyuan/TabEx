@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Ensure', 'Install', 'Run', 'Build')]
+    [ValidateSet('Ensure', 'Install', 'Run', 'Build', 'BuildQuick')]
     [string]$Action = 'Ensure'
 )
 
@@ -94,6 +94,11 @@ try {
                 Write-Host 'Close all TabEx windows before building. The existing release is kept until validation passes.'
                 & $python -X utf8 (Join-Path $root 'tools\build_release.py')
                 if ($LASTEXITCODE -ne 0) { throw 'Build or runtime validation failed. Check the output and any rollback errors.' }
+            }
+            'BuildQuick' {
+                Write-Host 'Quick build: no dependency install, no unit tests, no signing. The existing program is kept until the smoke check passes.'
+                & $python -X utf8 (Join-Path $root 'tools\build_release.py') --quick
+                if ($LASTEXITCODE -ne 0) { throw 'Quick build or smoke check failed. Check the output and any rollback errors.' }
             }
         }
     } finally {

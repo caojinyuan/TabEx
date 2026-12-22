@@ -67,6 +67,9 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 🆕 最近更新
 
+### v4.58 (2026-12-22)
+- **打包拆成日常 / 发布两个脚本**：`2_build_exe.bat` 改为快速打包（`build_release.py --quick`），不安装构建依赖、不跑单元测试、不生成发布签名，原生冒烟检查缩短为 3 秒 / 3 个标签，实测约 104 秒（原完整流程约 4–5 分钟，其中单元测试约 150 秒）；仍在冒烟检查通过后才替换旧程序。新增 `3_release.bat` 执行原来的完整流程（依赖检查 + 全部单元测试 + 打包 + 原生验证 + 签名），发布前必须使用。`project_python.ps1` 新增 `BuildQuick` 动作，测试覆盖快速模式跳过的步骤。
+
 ### v4.57 (2026-12-22)
 - **修复更新窗口被设置窗口遮挡**：在设置窗口（模态）里点「检查更新」时，「发现新版本」窗口是非模态的，会被压在设置窗口下面且无法操作。现在检测到已有模态窗口时，更新窗口改为应用模态并置顶、获取焦点，关闭后回到设置窗口；从工具菜单或自动检查打开时仍是非模态。回归测试覆盖两种情况。
 
@@ -770,17 +773,20 @@ python -m coverage html --data-file="$env:TEMP\tabex-coverage" -d "$env:TEMP\tab
 
 ### 构建可执行文件
 ```powershell
-.\2_build_exe.bat
+.\2_build_exe.bat   # 日常快速打包（约 1.5 分钟）
+.\3_release.bat     # 发布打包（约 4–5 分钟）
 ```
 
-无需预装 Python，也无需提前删除旧输出。脚本自动准备项目本地 Python 3.13.13，再安装 [requirements-build.txt](../requirements/requirements-build.txt) 中的构建依赖，执行回归测试，在临时目录打包，并启动使用隔离数据的程序进行原生冒烟验证。全部通过才替换旧版本；替换失败时尝试还原，若还原失败须检查错误信息。替换前请退出旧程序。
+两者的区别：`2_build_exe.bat`（`build_release.py --quick`）不安装构建依赖、不跑单元测试、不生成发布签名，原生冒烟检查缩短为 3 秒 / 3 个标签，适合改完代码后自己试用；耗时主要剩 PyInstaller 打包本身。`3_release.bat` 按下文完整流程执行，是发布前唯一认可的打包方式。两者都只在检查通过后才替换旧程序。
 
-默认直接在项目根目录（`2_build_exe.bat` 所在目录）放入：
+无需预装 Python，也无需提前删除旧输出。`3_release.bat` 自动准备项目本地 Python 3.13.13，再安装 [requirements-build.txt](../requirements/requirements-build.txt) 中的构建依赖，执行回归测试，在临时目录打包，并启动使用隔离数据的程序进行原生冒烟验证。全部通过才替换旧版本；替换失败时尝试还原，若还原失败须检查错误信息。替换前请退出旧程序。
+
+默认直接在项目根目录（打包脚本所在目录）放入：
 
 - `TabEx.exe` 和 `TabEx_internal\`：程序本体，启动时不再解压；构建不动 `TabEx_config\`、`TabEx_logs\`、源码等其他文件，也不会自动删除旧 `TabExplorer.exe` 和 `_internal\`。
 - `TabEx.zip`：压缩包（内含顶层 `TabEx\` 目录），用于分享，对方解压一次即可。
 
-构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`；成功后临时目录清理失败时显示目录和警告，不误报构建失败。`2_build_exe.bat` 还会用绿色/红色窗口再提示一次。
+构建结束输出 `BUILD SUCCEEDED` 或 `BUILD FAILED`；成功后临时目录清理失败时显示目录和警告，不误报构建失败。两个脚本还会用绿色/红色窗口再提示一次。
 
 核心 EXE / ZIP 不含 OCR 和 PDF / Office 预览运行时。打包用户从「设置 → 工具集成」按需下载 PyPI wheel，SHA-256 校验通过后安装并在重启后加载。源码用户启用组件时由 pip 安装对应独立 requirements 文件。
 
@@ -790,7 +796,7 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 ```powershell
 .\.venv\python-3.13.13\python.exe -s -X utf8 tools\build_release.py --skip-install --output artifacts
 ```
-生成 `artifacts\TabEx.exe`、`artifacts\TabEx_internal\` 和 `artifacts\TabEx.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabEx-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `2_build_exe.bat`，以其测试、打包和原生验证结果为准。
+生成 `artifacts\TabEx.exe`、`artifacts\TabEx_internal\` 和 `artifacts\TabEx.zip`；加 `--onefile` 并把 `--output` 指向 `artifacts\TabEx-validated.exe` 则生成单文件版。`--skip-install` 仅适用于已安装锁定构建依赖的环境。仓库目前没有启用远程 CI 工作流（原 `windows-validation.yml` 已在 v3.80 移除）；发布前请在本机运行 `3_release.bat`，以其测试、打包和原生验证结果为准。
 
 ### 原生与性能验收
 ```powershell
@@ -861,7 +867,8 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
 - `tools/project_python.ps1` - 下载、校验并管理固定版本的项目本地 Python，统一安装、运行与构建入口
 - `0_install_requirements.bat` - 安装项目本地 Python 及运行依赖（无需系统 Python）
 - `1_run_TabEx.bat` - 源码运行脚本
-- `2_build_exe.bat` - PyInstaller 打包脚本（仅使用项目本地 Python）
+- `2_build_exe.bat` - 日常快速打包（不跑单元测试、不签名，仅使用项目本地 Python）
+- `3_release.bat` - 发布打包（全部单元测试 + 原生验收 + 发布签名）
 - [tabexplorer/app_icon.py](../tabexplorer/app_icon.py) - 应用图标的唯一矢量绘制来源（Qt 绘制，4 倍超采样），窗口图标、任务栏、`.ico` 与 `.png` 同源；按尺寸分三档光学规格：≥48 px 完整细节，28–40 px 去高光加粗，≤24 px 单文件夹加单粗箭头且底板铺满，保证每个尺寸下图形都撑满格子；进程内只绘制一次并共用
 - [icons/generate_icon.py](../icons/generate_icon.py) - 重新生成 `icons/TabEx.ico` 与 `icons/TabEx.png`（不依赖 Pillow）；在项目根目录运行 `python icons/generate_icon.py`
 - [icons/TabEx.ico](../icons/TabEx.ico) - 应用图标（PNG 压缩，含 256/128/96/64/48/40/32/28/24/20/16 px，覆盖 Windows 100%–250% 缩放所请求的全部尺寸），打包时直接使用

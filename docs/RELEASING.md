@@ -18,7 +18,7 @@ TabEx 的应用内更新只安装**经过发布签名校验**的安装包。本�
   4. 解压时拒绝 `..`、绝对路径和 `TabEx\` 目录以外的条目，并确认包内有 `TabEx.exe` 与 `TabEx_internal\`。
   5. 用户确认重启后，暂存目录中的新版 `TabEx.exe --apply-update` 等待旧进程退出，把旧程序文件移入 `.tabex-update\backup-*`，复制新文件；任何一步失败都还原旧文件。完成后重新启动，并在启动时提示结果（日志：`TabEx_logs\update.log`）。
   6. `TabEx_config\`、`TabEx_logs\`、`TabEx_components\` 等用户数据不会被触碰。下次启动会清理暂存和备份目录。
-- **为什么不用 Authenticode 证书**：代码签名证书需要付费购买并做身份验证，而且无法在仓库里自动生成。Ed25519 发布签名能保护**更新通道**的完整性（GitHub 账号或下载链路被篡改时，客户端都会拒绝安装）。Windows SmartScreen 信誉仍需要 Authenticode。如果以后购买了证书，在 `2_build_exe.bat` 打包后、`release.py sign` 之前用 `signtool sign /fd SHA256 /tr <时间戳服务> /td SHA256 TabEx.exe` 签名即可，两者可以叠加使用。
+- **为什么不用 Authenticode 证书**：代码签名证书需要付费购买并做身份验证，而且无法在仓库里自动生成。Ed25519 发布签名能保护**更新通道**的完整性（GitHub 账号或下载链路被篡改时，客户端都会拒绝安装）。Windows SmartScreen 信誉仍需要 Authenticode。如果以后购买了证书，在 `3_release.bat` 打包后、`release.py sign` 之前用 `signtool sign /fd SHA256 /tr <时间戳服务> /td SHA256 TabEx.exe` 签名即可，两者可以叠加使用。
 
 ## 首次准备（每位发布者一次）
 
@@ -34,7 +34,8 @@ TabEx 的应用内更新只安装**经过发布签名校验**的安装包。本�
 ## 每次发布
 
 1. 更新 `TabEx.py` 中的 `APP_VERSION`（版本号的唯一来源），同步更新 README 与 `docs/DESIGN.md` 的更新记录。
-2. 运行 `2_build_exe.bat`。它依次执行回归测试、打包和原生验证；检测到签名密钥时，还会自动在 `artifacts\release\` 生成 `TabEx.zip`、`TabEx-release.json` 和 `.sig`。
+2. 运行 `3_release.bat`。它依次执行依赖检查、全部回归测试、打包和原生验证；检测到签名密钥时，还会自动在 `artifacts\release\` 生成 `TabEx.zip`、`TabEx-release.json` 和 `.sig`。
+   - `2_build_exe.bat` 是日常快速打包：不装依赖、不跑单元测试、不签名，只做几秒原生冒烟检查，**不能用来发布**。
    - 也可以手动签名：`python tools\release.py sign --notes docs\notes-v4.54.md`（`--notes` 是 Markdown 格式的更新说明，会显示在客户端的更新窗口中）。
 3. 校验：`python tools\release.py verify`。
 4. 提交并推送代码，打标签：`git tag v4.54 && git push origin v4.54`。

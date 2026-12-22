@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.57-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.58-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.57 更新亮点**：修复从设置窗口点「检查更新」时，「发现新版本」窗口被压在设置窗口下面、无法操作的问题，现在它会显示在最前面。
+> **v4.58 更新亮点**：打包拆成两个脚本——`2_build_exe.bat` 日常快速打包（不跑单元测试，约 1.5 分钟），`3_release.bat` 发布打包（全部单元测试 + 原生验收 + 签名）。
+>
+> **v4.57**：修复从设置窗口点「检查更新」时，「发现新版本」窗口被压在设置窗口下面、无法操作的问题，现在它会显示在最前面。
 >
 > **v4.56**：通过连续 5 小时原生长稳测试（18,001 秒 / 861 轮，私有内存增长 93.7 MB，句柄、GDI、线程无增长，心跳 P95 30 ms）；长稳报告在多小时运行时均匀保留全程采样，`soak_report.py` 按轮次计算内存斜率并标出采样缺口。包含 v4.55 的全部界面改进。
 >
@@ -183,8 +185,11 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 :: 启动 TabEx
 1_run_TabEx.bat
 
-:: 打包并自动执行测试与原生验收（生成 TabEx.exe、TabEx_internal\ 与 TabEx.zip）
+:: 日常快速打包：不跑单元测试，只做几秒原生冒烟检查（生成 TabEx.exe、TabEx_internal\ 与 TabEx.zip）
 2_build_exe.bat
+
+:: 发布打包：依赖检查 + 全部单元测试 + 原生验收 + 发布签名（发布前必须用这个）
+3_release.bat
 ```
 
 > **可选能力**：[Everything](https://www.voidtools.com/)（全盘文件名加速）、VS Code / WinMerge / TortoiseGit 按需自行安装；**离线 OCR** 与 **PDF / Office 预览** 可在「设置 → 工具集成」按需安装，核心包默认保持轻量。

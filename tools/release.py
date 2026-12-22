@@ -1,7 +1,7 @@
 """TabEx release tooling: signing key management, manifest signing and GitHub upload.
 
     python tools/release.py keygen            # once per publisher; prints the public key to embed
-    python tools/release.py sign              # after 2_build_exe.bat: writes artifacts/release/*
+    python tools/release.py sign              # after 3_release.bat: writes artifacts/release/*
     python tools/release.py verify [dir]      # re-check a signed release folder
     python tools/release.py publish --notes docs/notes.md   # upload to GitHub (needs GITHUB_TOKEN)
 
@@ -68,7 +68,7 @@ def cmd_keygen(options):
 def sign_release(package, output, seed, version, tag, notes=''):
     package = Path(package)
     if not package.is_file():
-        raise SystemExit(f'Package not found: {package}. Run 2_build_exe.bat first.')
+        raise SystemExit(f'Package not found: {package}. Run 3_release.bat first.')
     public = signing.public_key(seed).hex()
     if public not in signing.RELEASE_PUBLIC_KEYS:
         raise SystemExit('This key does not match RELEASE_PUBLIC_KEYS in tabexplorer/signing.py; '
