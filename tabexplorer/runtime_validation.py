@@ -22,6 +22,14 @@ DEFAULT_LIMITS = {
 }
 
 
+def append_bounded_sample(samples, sample, limit=600):
+    """多小时报告限制在 limit 个采样内：满了就隔一个丢一个（首个就绪采样保留），
+    整段时间仍均匀覆盖。以前只删第 2 个，前几小时的采样会被全部挤掉。"""
+    if len(samples) >= limit:
+        samples[1:] = samples[2::2]
+    samples.append(sample)
+
+
 def resource_violations(baseline, current, limits):
     errors = []
     for key in ('commit_mb', 'handles', 'gdi_objects', 'user_objects', 'python_threads', 'dialogs'):
@@ -251,10 +259,7 @@ class RuntimeValidation(QObject):
         elif self.baseline is not None:
             errors = resource_violations(self.baseline, current, self.limits)
             self.violations.extend(error for error in errors if error not in self.violations)
-        # Preserve early and recent checkpoints while bounding multi-hour reports.
-        if len(self.samples) >= 600:
-            del self.samples[1]
-        self.samples.append(current)
+        append_bounded_sample(self.samples, current)
         try:
             lat = self.latencies.summary()
             progress_payload = {

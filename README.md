@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.55-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.56-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.55 更新亮点**：标题栏把四个终端 / 计算器按钮合并为一个分体按钮；工具菜单拆成「新建 / 文件操作 / 撤销 / 收集篮」四组；文件任务面板增加空状态、右键菜单和键盘操作（空格暂停、`Delete` 取消、回车打开位置），限速设置会被记住；同一标签可以排队多个后台任务；永久删除确认框默认选中「否」；设置窗口重新分组；“复制到…”不再因已有后台任务被拒绝，`Alt+Q` 取消当前标签的全部后台任务。修复：深色切到浅色后终端下拉菜单图标发白看不清；标签右键菜单的分组和关闭项补齐图标；工具等长菜单在屏幕放不下时改为上下滚动，不再分成两列。
+> **v4.56 更新亮点**：通过连续 5 小时原生长稳测试（18,001 秒 / 861 轮，私有内存增长 93.7 MB，句柄、GDI、线程无增长，心跳 P95 30 ms）；长稳报告在多小时运行时均匀保留全程采样，`soak_report.py` 按轮次计算内存斜率并标出采样缺口。包含 v4.55 的全部界面改进。
+>
+> **v4.55**：标题栏把四个终端 / 计算器按钮合并为一个分体按钮；工具菜单拆成「新建 / 文件操作 / 撤销 / 收集篮」四组；文件任务面板增加空状态、右键菜单和键盘操作（空格暂停、`Delete` 取消、回车打开位置），限速设置会被记住；同一标签可以排队多个后台任务；永久删除确认框默认选中「否」；设置窗口重新分组；“复制到…”不再因已有后台任务被拒绝，`Alt+Q` 取消当前标签的全部后台任务。修复：深色切到浅色后终端下拉菜单图标发白看不清；标签右键菜单的分组和关闭项补齐图标；工具等长菜单在屏幕放不下时改为上下滚动，不再分成两列。
 >
 > **v4.54**：**应用内下载和安装更新**。发布包经 Ed25519 签名清单和 SHA-256 双重校验；确认重启后自动替换，失败自动回滚，发布流程见 [RELEASING.md](docs/RELEASING.md)。**重新设计文件任务**：同名冲突对话框逐项对比大小和修改时间，可选「替换 / 跳过 / 保留两者 / 较新者替换」（被替换的文件进回收站）；后台任务支持暂停 / 继续、全局限速和剩余时间；**统一撤销**（`Alt+U`）覆盖复制、移动、重命名、移到回收站、新建和互换文件名，并可在「撤销历史」中任选一条撤销。
 >

@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.55-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.56-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.55**: the four terminal/calculator buttons in the title bar are merged into one split button; the Tools menu is regrouped into New / File operations / Undo / Basket; the file task panel gains an empty state, a context menu and keyboard control (Space pause, `Delete` cancel, Enter open location), and the speed limit is remembered; one tab can now queue several background tasks; the permanent-delete confirmation defaults to "No"; the settings window is regrouped; "Copy to…" is no longer refused while another background task runs, and `Alt+Q` cancels all background tasks of the current tab. Fixes: terminal drop-down icons stayed white (nearly invisible) after switching from a dark to a light theme; the group and close items in the tab context menu now have icons; long menus such as Tools scroll vertically instead of splitting into a second column when they don't fit on screen.
+> **What's new in v4.56**: passes a continuous 5-hour native soak test (18,001 s / 861 cycles, 93.7 MB private-memory growth, no growth in handles, GDI objects or threads, heartbeat P95 30 ms); soak reports keep evenly spaced samples across multi-hour runs, and `soak_report.py` computes memory slopes by cycle number and flags sample gaps. Includes all v4.55 UI improvements.
+>
+> **v4.55**: the four terminal/calculator buttons in the title bar are merged into one split button; the Tools menu is regrouped into New / File operations / Undo / Basket; the file task panel gains an empty state, a context menu and keyboard control (Space pause, `Delete` cancel, Enter open location), and the speed limit is remembered; one tab can now queue several background tasks; the permanent-delete confirmation defaults to "No"; the settings window is regrouped; "Copy to…" is no longer refused while another background task runs, and `Alt+Q` cancels all background tasks of the current tab. Fixes: terminal drop-down icons stayed white (nearly invisible) after switching from a dark to a light theme; the group and close items in the tab context menu now have icons; long menus such as Tools scroll vertically instead of splitting into a second column when they don't fit on screen.
 >
 > **v4.54**: **In-app download & install of updates** — every release is verified by an Ed25519-signed manifest plus SHA-256 before it is installed on restart, with automatic rollback on failure (publishing process: [RELEASING.md](docs/RELEASING.md)). **Redesigned file tasks** — a conflict dialog compares size and modified time per item and offers Replace / Skip / Keep Both / Replace if Newer (replaced files go to the Recycle Bin); background tasks can be paused, resumed and speed-limited and show time remaining; **unified undo** (`Alt+U`) covers copy, move, rename, recycle, new file/folder and name swaps, with an Undo History menu to undo any entry.
 >

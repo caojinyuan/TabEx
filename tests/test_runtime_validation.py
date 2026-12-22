@@ -10,7 +10,9 @@ import types
 from unittest.mock import Mock, patch
 
 from app_modules import app
-from tabexplorer.runtime_validation import DEFAULT_LIMITS, LatencyMetrics, RuntimeValidation, resource_violations
+from tabexplorer.runtime_validation import (DEFAULT_LIMITS, LatencyMetrics, RuntimeValidation,
+                                           append_bounded_sample, resource_violations)
+
 
 
 class RuntimeBudgetTests(unittest.TestCase):
@@ -26,6 +28,41 @@ class RuntimeBudgetTests(unittest.TestCase):
                 self.assertTrue(any(key in error for error in resource_violations(
                     baseline, excessive, DEFAULT_LIMITS)))
         self.assertTrue(resource_violations(baseline, {}, DEFAULT_LIMITS))
+
+    def test_bounded_samples_keep_even_coverage_of_whole_run(self):
+        """5 小时约 870 个检查点：采样数不超过上限，且前 30 分钟仍有采样、相邻采样间隔均匀。"""
+        samples = []
+        for cycle in range(870):
+            append_bounded_sample(samples, {'cycle': cycle, 'elapsed_s': cycle * 21.0})
+        self.assertLessEqual(len(samples), 600)
+        self.assertEqual(samples[0]['cycle'], 0)
+        self.assertEqual(samples[-1]['cycle'], 869)
+        self.assertGreaterEqual(sum(1 for s in samples if 120 <= s['elapsed_s'] <= 600), 2)
+        self.assertGreaterEqual(sum(1 for s in samples if 600 <= s['elapsed_s'] <= 1800), 2)
+        gaps = [b['cycle'] - a['cycle'] for a, b in zip(samples[1:], samples[2:])]
+        self.assertLessEqual(max(gaps), 2)
+
+    def test_soak_report_uses_cycle_numbers_and_reports_gaps(self):
+        """抽稀后采样序号与轮次不一致：每轮斜率和每轮耗时按轮次算，超过 10 分钟的缺口会列出。"""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'soak_report', Path(__file__).resolve().parents[1] / 'tools' / 'soak_report.py')
+        soak_report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(soak_report)
+        samples = [{'cycle': 0, 'elapsed_s': 0.0, 'commit_mb': 50.0, 'handles': 700}]
+        samples += [{'cycle': cycle, 'elapsed_s': cycle * 20.0, 'commit_mb': 50.0 + cycle * 0.1, 'handles': 700}
+                    for cycle in range(100, 401, 2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'soak.json'
+            path.write_text(json.dumps({'ok': True, 'cycles': 400, 'warmup_cycles': 5, 'samples': samples}),
+                            encoding='utf-8')
+            summary = soak_report.summarise(str(path))
+        self.assertEqual(summary['mb_per_cycle_100_300'], 0.1)
+        self.assertEqual(summary['mb_per_cycle_300_end'], 0.1)
+        self.assertEqual(summary['seconds_per_cycle'], 20.0)
+        self.assertEqual(summary['sample_gaps_s'], [(0, 2000)])
+        self.assertIsNone(summary['mb_per_min_2_10min'])
+        self.assertEqual(summary['mb_per_min_30min_end'], 0.3)
 
     def test_latency_histogram_is_bounded_and_keeps_early_maximum(self):
         metrics = LatencyMetrics()
