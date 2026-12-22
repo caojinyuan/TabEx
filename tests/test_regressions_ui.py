@@ -97,6 +97,7 @@ class NormalUsageTests(unittest.TestCase):
     def test_long_menu_scrolls_instead_of_second_column(self):
         """工具菜单项很多、屏幕放不下时上下滚动，不另起第二列。"""
         from PyQt5.QtCore import QPoint
+        from PyQt5.QtTest import QTest
         from PyQt5.QtWidgets import QMenu
         from tabexplorer import theme as _theme
 
@@ -112,8 +113,15 @@ class NormalUsageTests(unittest.TestCase):
         menu.popup(QPoint(0, 0))
         self.app.processEvents()
         try:
-            self.assertLessEqual(menu.height(), menu.screen().availableGeometry().height())
+            # Windows Qt menus may cover the taskbar, so use the full screen geometry.
+            self.assertLessEqual(menu.height(), menu.screen().geometry().height())
             self.assertEqual(menu.columns(), 1)
+            last = menu.actions()[-1]
+            self.assertFalse(menu.rect().contains(menu.actionGeometry(last)))
+            QTest.keyClick(menu, Qt.Key_End)
+            self.app.processEvents()
+            self.assertIs(menu.activeAction(), last)
+            self.assertTrue(menu.rect().contains(menu.actionGeometry(last)))
         finally:
             menu.close()
 
@@ -1286,11 +1294,11 @@ class InterfaceTests(unittest.TestCase):
             actions = {r['kind']: r for r in bar._action_regions}
             self.assertIn('copy', actions)
             self.assertIn('up', actions)
-            QApplication.clipboard().clear()
             copy_pt = QPoint(int((actions['copy']['x0'] + actions['copy']['x1']) / 2), bar.height() // 2)
-            with patch('tabexplorer.widgets.show_toast'):
+            clipboard = Mock()
+            with patch.object(QApplication, 'clipboard', return_value=clipboard), patch('tabexplorer.widgets.show_toast'):
                 QTest.mouseClick(bar, Qt.LeftButton, Qt.NoModifier, copy_pt)
-            self.assertEqual(QApplication.clipboard().text(), str(child))
+            clipboard.setText.assert_called_once_with(str(child))
             navigated = []
             bar.pathChanged.connect(navigated.append)
             up_pt = QPoint(int((actions['up']['x0'] + actions['up']['x1']) / 2), bar.height() // 2)

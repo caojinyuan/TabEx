@@ -504,7 +504,8 @@ class PerformanceContractTests(unittest.TestCase):
 
         entry = str(Path(__file__).resolve().parent.parent / 'TabEx.py')
         server = 'TabExShellWorker-' + uuid.uuid4().hex
-        with ShellWorkerJob() as job:
+        # This checks IPC failure handling, not the separate background CPU cap.
+        with ShellWorkerJob(cpu_rate=10000) as job:
             environment = os.environ.copy()
             environment['TABEX_DEBUG_MODE'] = '1'
             result = subprocess.run(
@@ -1870,41 +1871,47 @@ class BackgroundWarmupTests(unittest.TestCase):
                 f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); "
                 "time.sleep(30)"
             )
-            # 先等待 ready 标记存在后，再由超时清理整棵进程树
-            started = time.monotonic()
-            result, timed_out, cancelled = workers._run_git_status_command(
-                [sys.executable, '-c', parent_code], tmp, timeout_sec=0.8,
-            )
+            assign = workers._assign_process_to_job
+            started = []
+
+            def assign_and_wait(job, pid):
+                assigned = assign(job, pid)
+                self.assertTrue(assigned, '无法将测试进程加入 Job Object')
+                deadline = time.monotonic() + 20
+                while not ready_file.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready_file.exists(), '子进程启动超时')
+                self.assertTrue(pid_file.exists(), '测试进程未记录子进程 PID')
+                started.append(time.monotonic())
+                return assigned
+
+            with patch.object(workers, '_assign_process_to_job', side_effect=assign_and_wait):
+                result, timed_out, cancelled = workers._run_git_status_command(
+                    [sys.executable, '-c', parent_code], tmp, timeout_sec=0.8,
+                )
             self.assertIsNone(result)
             self.assertTrue(timed_out)
             self.assertFalse(cancelled)
-            self.assertLess(time.monotonic() - started, 3.0)
-            if pid_file.exists():
-                import ctypes
-                import ctypes.wintypes as wt
-                child_pid = int(pid_file.read_text().strip())
-                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-                kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-                kernel.OpenProcess.restype = wt.HANDLE
-                kernel.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
-                kernel.GetExitCodeProcess.restype = wt.BOOL
-                kernel.CloseHandle.argtypes = [wt.HANDLE]
-                kernel.CloseHandle.restype = wt.BOOL
-                deadline = time.monotonic() + 2.0
-                alive = True
-                while time.monotonic() < deadline:
-                    handle = kernel.OpenProcess(0x0400, False, child_pid)  # PROCESS_QUERY_INFORMATION
-                    if not handle:
-                        alive = False
-                        break
-                    code = wt.DWORD(0)
-                    ok = kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+            self.assertEqual(len(started), 1, '未创建或分配 Job Object')
+            self.assertLess(time.monotonic() - started[0], 3.0)
+            import ctypes
+            import ctypes.wintypes as wt
+            child_pid = int(pid_file.read_text().strip())
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+            kernel.OpenProcess.restype = wt.HANDLE
+            kernel.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+            kernel.WaitForSingleObject.restype = wt.DWORD
+            kernel.CloseHandle.argtypes = [wt.HANDLE]
+            kernel.CloseHandle.restype = wt.BOOL
+            handle = kernel.OpenProcess(0x00100000, False, child_pid)  # SYNCHRONIZE
+            if handle:
+                try:
+                    self.assertEqual(kernel.WaitForSingleObject(handle, 2000), 0, '子进程未退出')
+                finally:
                     kernel.CloseHandle(handle)
-                    if not ok or code.value != 259:  # STILL_ACTIVE
-                        alive = False
-                        break
-                    time.sleep(0.05)
-                self.assertFalse(alive)
+            else:
+                self.assertEqual(ctypes.get_last_error(), 87, '无法打开子进程句柄')
 
     def test_git_status_deduplicates_repo_requests_skips_inactive_and_backs_off_on_timeout(self):
         from tabexplorer import explorer_tab

@@ -53,6 +53,33 @@ class AppIconTests(unittest.TestCase):
         image = QImage(b''.join(reversed(rows)), width, height, stride, QImage.Format_ARGB32).copy()
         return 'BMP', image
 
+    def assert_icon_pixels_match(self, stored, fresh, size):
+        self.assertEqual(stored.size(), fresh.size())
+        different = 0
+        for y in range(size):
+            for x in range(size):
+                actual, expected = stored.pixelColor(x, y), fresh.pixelColor(x, y)
+                if actual == expected:
+                    continue
+                differences = [abs(a - b) for a, b in zip(actual.getRgb(), expected.getRgb())]
+                self.assertLessEqual(max(differences), 1, f'icon differs at {size}px ({x}, {y})')
+                different += 1
+        # Qt rasterization can round a small number of channels differently across platforms.
+        self.assertLessEqual(different, max(4, size * size // 1000), f'icon differs at {size}px')
+
+    def test_icon_comparison_rejects_significant_differences(self):
+        original = QImage(16, 16, QImage.Format_ARGB32)
+        original.fill(0xff808080)
+        changed = original.copy()
+        changed.setPixel(0, 0, 0xff828080)
+        with self.assertRaises(AssertionError):
+            self.assert_icon_pixels_match(changed, original, 16)
+        changed = original.copy()
+        for x in range(5):
+            changed.setPixel(x, 0, 0xff818080)
+        with self.assertRaises(AssertionError):
+            self.assert_icon_pixels_match(changed, original, 16)
+
     def test_ico_file_contains_all_sizes_as_valid_frames(self):
         with tempfile.TemporaryDirectory() as directory:
             path = write_ico(os.path.join(directory, 'TabEx.ico'))
@@ -80,8 +107,8 @@ class AppIconTests(unittest.TestCase):
             _w, _h, _c, _r, _p, _b, length, offset = struct.unpack_from('<BBBBHHII', data, 6 + 16 * index)
             _fmt, stored = self._decode_frame(data, length, offset)
             fresh = render_icon_image(size).convertToFormat(QImage.Format_ARGB32)
-            self.assertEqual(stored.size(), fresh.size())
-            self.assertEqual(stored, fresh, f'icons/TabEx.ico is stale at {size}px; run python icons/generate_icon.py')
+            with self.subTest(size=size):
+                self.assert_icon_pixels_match(stored, fresh, size)
 
     def test_png_export_is_a_high_resolution_square(self):
         with tempfile.TemporaryDirectory() as directory:
