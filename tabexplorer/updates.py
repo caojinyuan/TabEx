@@ -219,7 +219,14 @@ def show_update_dialog(owner, result):
     install_button.clicked.connect(start)
     dialog.finished.connect(finished)
     dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+    # 从设置窗口（模态）里点“检查更新”时，非模态的更新窗口会被压在设置窗口下面且无法操作；
+    # 此时改为应用模态，Qt 会把它放到最上层并接收输入，关闭后回到设置窗口。
+    from PyQt5.QtWidgets import QApplication
+    if QApplication.activeModalWidget() is not None:
+        dialog.setWindowModality(Qt.ApplicationModal)
     dialog.show()
+    dialog.raise_()
+    dialog.activateWindow()
     return dialog
 
 

@@ -391,6 +391,34 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertGreater(host.config['last_update_check'], 0)
         self.assertEqual(host.config['update_notified_version'], '99.0')
 
+    def test_update_dialog_stays_on_top_of_modal_settings(self):
+        """从设置窗口（模态）检查更新时，更新窗口要在最上层可操作；没有模态窗口时保持非模态。"""
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QApplication, QDialog, QWidget
+        from tabexplorer.updates import show_update_dialog
+        owner = QWidget()
+        self.addCleanup(owner.deleteLater)
+        result = {'version': '99.0', 'url': '', 'manifest': None}
+
+        plain = show_update_dialog(owner, result)
+        self.assertEqual(plain.windowModality(), Qt.NonModal)
+        plain.close()
+
+        settings = QDialog(owner)
+        self.addCleanup(settings.deleteLater)
+        settings.setWindowModality(Qt.ApplicationModal)
+        settings.show()
+        QApplication.processEvents()
+        self.assertIs(QApplication.activeModalWidget(), settings)
+        dialog = show_update_dialog(owner, result)
+        QApplication.processEvents()
+        try:
+            self.assertEqual(dialog.windowModality(), Qt.ApplicationModal)
+            self.assertIs(QApplication.activeModalWidget(), dialog)
+        finally:
+            dialog.close()
+            settings.close()
+
     def test_update_errors_silent_for_auto_check(self):
         """自动检查失败不打扰用户且不记录检查时间；手动检查失败给出警告。"""
         finished = self.module.MainWindow._on_update_check_finished
