@@ -297,7 +297,7 @@ class ContextControlsTests(unittest.TestCase):
         self.assertFalse(w.split_controls.isHidden())
         self.assertTrue(w.sync_browse_action.isEnabled())
         self.assertIn(app.tr('右侧'), w.search_button.toolTip())
-        self.assertIn(app.tr('右侧'), w.terminal_button.toolTip())
+        self.assertIn(app.tr('右侧'), w.cmd_button.toolTip())
         w.sync_browse_button.click()
         self.assertTrue(w._sync_browse)
         self.assertTrue(w.sync_browse_action.isChecked())

@@ -1586,9 +1586,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         local = bool(path) and not path.startswith(('shell:', '::'))
         side = tr('右侧') if split and pane is self._get_split_pane() else tr('左侧')
         scope = tr('作用于{}').format(side) if split else tr('作用于当前目录')
-        self._update_terminal_button_tooltip()
-        for name in ('search_button', 'back_button', 'forward_button', 'terminal_button',
-                     'git_log_button', 'git_commit_button'):
+        for name in ('search_button', 'back_button', 'forward_button', 'cmd_button',
+                     'powershell_button', 'git_bash_button', 'git_log_button', 'git_commit_button'):
             button = getattr(self, name, None)
             if button is None:
                 continue
@@ -1654,8 +1653,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                 ('search_button', '搜索当前文件夹'),
                 ('back_button', '后退'), ('forward_button', '前进'), ('split_view_btn', '分屏对比'),
                 ('insert_group_btn', '插入分组'), ('bookmark_button', '书签管理'),
-                ('git_log_button', '打开 TortoiseGit 日志'),
-                ('git_commit_button', '打开 TortoiseGit 提交'),
+                ('cmd_button', '打开命令提示符'), ('powershell_button', '打开 PowerShell'),
+                ('git_bash_button', '打开 Git Bash'), ('git_log_button', '打开 TortoiseGit 日志'),
+                ('git_commit_button', '打开 TortoiseGit 提交'), ('calculator_button', '计算器'),
                 ('settings_button', '设置'), ('ai_chat_btn', 'AI 助手面板')):
             if name == 'ai_chat_btn' and not ENABLE_AI_MCP:
                 continue
@@ -1669,14 +1669,6 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                 button.property('unavailable_reason') or tr('当前不可用，请检查设置或当前标签状态')))
             action.triggered.connect(button.click)
             commands.append((text, action))
-        for key, label in (('cmd', '打开命令提示符'), ('powershell', '打开 PowerShell'),
-                           ('git-bash', '打开 Git Bash'), ('calculator', '计算器')):
-            source = getattr(self, 'terminal_actions', {}).get(key)
-            if source is None:
-                continue
-            action = QAction(source.icon(), tr(label), owner)
-            action.triggered.connect(source.trigger)
-            commands.append((tr(label), action))
         return commands
 
     def _palette_anchor(self):
@@ -4527,7 +4519,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             self.config["enable_cache_tabs"] = dlg.cache_tabs_cb.isChecked()
             self.config["enable_tortoisegit_buttons"] = dlg.tortoisegit_buttons_cb.isChecked()
             self.config["preferred_terminal_tool"] = normalize_terminal_tool_name(dlg.preferred_terminal_combo.currentData())
-            self._update_terminal_button_tooltip()
+
             self.config["enable_title_shortcuts"] = dlg.title_shortcuts_cb.isChecked()
             self.config["enable_mouse_gestures"] = dlg.mouse_gestures_cb.isChecked()
             self.config["file_op_max_workers"] = dlg.file_op_workers_spin.value()

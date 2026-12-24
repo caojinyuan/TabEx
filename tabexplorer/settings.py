@@ -376,7 +376,7 @@ class SettingsDialog(QDialog):
         terminal_idx = max(0, self.preferred_terminal_combo.findData(preferred_terminal))
         self.preferred_terminal_combo.setCurrentIndex(terminal_idx)
         self.preferred_terminal_combo.setMinimumWidth(140)
-        self.preferred_terminal_combo.setToolTip(tr("标题栏终端按钮以及路径栏输入 terminal / term 时打开的终端"))
+        self.preferred_terminal_combo.setToolTip(tr("路径栏输入 terminal 或 term 时使用的默认终端"))
         terminal_pref_layout.addWidget(self.preferred_terminal_combo)
         terminal_pref_layout.addStretch(1)
         git_layout.addLayout(terminal_pref_layout)

@@ -1862,11 +1862,9 @@ _LANG_EN = {
     "全部继续": "Resume All",
     "全部暂停": "Pause All",
     "终端与 Git": "Terminal & Git",
-    "标题栏终端按钮以及路径栏输入 terminal / term 时打开的终端":
-        "Terminal opened by the title-bar terminal button and by typing terminal / term in the address bar",
+
     "文件操作与截图": "File Operations & Screenshots",
     "复制 / 移动限速:": "Copy / move speed limit:",
-    "在当前目录打开 {}（箭头：选择其他终端）": "Open {} in the current folder (arrow: choose another terminal)",
 }
 
 

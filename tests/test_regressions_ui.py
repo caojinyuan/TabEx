@@ -830,7 +830,7 @@ class InterfaceTests(unittest.TestCase):
             create_custom_titlebar = module.MainWindow.create_custom_titlebar
             _populate_workspace_tools_menu = module.MainWindow._populate_workspace_tools_menu
             _update_task_indicator = module.MainWindow._update_task_indicator
-            _update_terminal_button_tooltip = module.MainWindow._update_terminal_button_tooltip
+
 
         screenshot_dir = Path(tempfile.gettempdir()) / 'TabEx-ui-check'
         screenshot_dir.mkdir(exist_ok=True)
@@ -850,7 +850,7 @@ class InterfaceTests(unittest.TestCase):
                             'refresh_title_shortcuts_ui', 'open_tortoisegit_log_current_tab',
                             'open_tortoisegit_commit_current_tab', 'open_git_bash_current_tab',
                             'open_cmd_current_tab', 'open_powershell_current_tab', 'open_calculator',
-                            'open_preferred_terminal_current_tab',
+
                             'go_back_current_tab', 'go_forward_current_tab', 'add_new_tab', 'reopen_closed_tab',
                             'show_search_dialog', 'show_file_tasks', 'show_directory_compare',
                             'preview_batch_rename', 'save_named_workspace', 'open_named_workspace',
@@ -876,22 +876,31 @@ class InterfaceTests(unittest.TestCase):
                         for enabled in (False, True, False):
                             host.config['enable_tortoisegit_buttons'] = enabled
                             module.MainWindow.apply_tortoisegit_buttons_config(host)
-                            self.assertTrue(host.terminal_button.isVisible())
+                            self.assertTrue(host.git_bash_button.isVisible())
                             self.assertEqual(host.git_log_button.isVisible(), enabled)
                             self.assertEqual(host.git_commit_button.isVisible(), enabled)
                         host.config['enable_tortoisegit_buttons'] = True
                         module.MainWindow.apply_tortoisegit_buttons_config(host)
                         self.app.processEvents()
-                        host.terminal_actions['git-bash'].trigger()
-                        host.open_git_bash_current_tab.assert_called_once_with()
-                        host.terminal_button.click()
-                        host.open_preferred_terminal_current_tab.assert_called_once_with()
+                        # 四个终端/工具按钮直接展开在标题栏上，一键打开，不再收进下拉菜单
+                        for name, handler in (('cmd_button', 'open_cmd_current_tab'),
+                                              ('powershell_button', 'open_powershell_current_tab'),
+                                              ('git_bash_button', 'open_git_bash_current_tab'),
+                                              ('calculator_button', 'open_calculator')):
+                            button = getattr(host, name)
+                            self.assertTrue(button.isVisible(), name)
+                            self.assertIsNone(getattr(button, 'menu', lambda: None)(), name)
+                            button.click()
+                            getattr(host, handler).assert_called_once_with(False)  # clicked(checked)
+                        self.assertFalse(hasattr(host, 'terminal_button'))
+
                         host._get_current_tab_launch_dir = Mock(return_value=str(screenshot_dir))
                         with patch_all('launch_shell_tool') as launch:
                             module.MainWindow.open_git_bash_current_tab(host)
                         launch.assert_called_once_with('git-bash', str(screenshot_dir))
                         buttons = [getattr(host, name) for name in (
-                            'git_log_button', 'git_commit_button', 'terminal_button', 'back_button', 'forward_button',
+                            'git_log_button', 'git_commit_button', 'cmd_button',
+                            'powershell_button', 'git_bash_button', 'calculator_button', 'back_button', 'forward_button',
                             'add_tab_button', 'reopen_tab_button', 'search_button',
                             'workspace_tools_button', 'file_tasks_button', 'insert_group_btn', 'split_view_btn',
                             'bookmark_button', 'settings_button', 'ai_chat_btn')]
@@ -899,7 +908,7 @@ class InterfaceTests(unittest.TestCase):
                             self.assertFalse(button.icon().isNull(), button.toolTip())
                             self.assertTrue(button.toolTip())
                             self.assertTrue(host.titlebar_widget.rect().contains(button.geometry()), button.toolTip())
-                            if button not in (host.file_tasks_button, host.terminal_button):
+                            if button is not host.file_tasks_button:
                                 self.assertEqual(button.size(), QSize(int(32 * scale), int(32 * scale)))
                         visible_buttons = [button for button in buttons if button.isVisible()]
                         for previous, following in zip(visible_buttons, visible_buttons[1:]):
