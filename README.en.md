@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.60-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.61-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.60**: the CMD / PowerShell / Git Bash / Calculator title-bar buttons are back as four separate one-click buttons instead of a drop-down menu.
+> **What's new in v4.61**: The title bar shows the preferred terminal by default; other terminals and Calculator can be opened or pinned from Tools. Search is available next to the address bar, and split view shows the destination path. The bottom Task Center can be toggled without interrupting background tasks. Workspace restore previews and file operation recovery summaries help you check what can be restored. Force delete is unbound by default and requires confirmation; folder sync stages replacements, and a failed undo keeps unfinished items. Settings uses sidebar navigation, screenshot tools remain one click away, and menus, toolbars, the command palette and shortcuts share a command registry.
+>
+> **v4.60**: the CMD / PowerShell / Git Bash / Calculator title-bar buttons are back as four separate one-click buttons instead of a drop-down menu.
 >
 > **v4.59**: removed the GitHub Actions workflows (CI and release verification) that never passed, so pushes no longer trigger failure emails; full testing runs locally via `3_release.bat`. The release tool now creates a draft and publishes it only after all assets are uploaded.
 >

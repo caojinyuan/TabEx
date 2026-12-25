@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.60-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.61-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.60 更新亮点**：标题栏的 CMD / PowerShell / Git Bash / 计算器恢复为四个独立按钮，一键打开，不再收进下拉菜单。
+> **v4.61 更新亮点**：标题栏默认仅显示首选终端，其他终端和计算器可在「工具」中打开或钉选；地址栏旁可搜索当前文件夹，分屏会显示目标路径。文件任务中心移到底部，可反复开关，收起不影响后台任务；新增工作区恢复预览与文件操作恢复摘要。强制删除默认无快捷键且必须确认，目录同步先准备新文件再替换，撤销失败时保留未完成项。设置采用侧栏分类，截图工具仍可直接点击；菜单、工具栏、命令面板和快捷键共享命令注册表。
+>
+> **v4.60**：标题栏的 CMD / PowerShell / Git Bash / 计算器恢复为四个独立按钮，一键打开，不再收进下拉菜单。
 >
 > **v4.59**：移除从未跑通的 GitHub Actions（CI 与发布校验），推送不再产生失败邮件，完整测试由本机 `3_release.bat` 执行；发布工具改为先建草稿、附件传完再正式发布。
 >
