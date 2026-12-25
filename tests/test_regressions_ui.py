@@ -561,7 +561,7 @@ class InterfaceTests(unittest.TestCase):
 
     def test_task_partial_failure_success_and_notification_actions(self):
         """部分失败可重试、查看记录，成功任务不能重试；通知动作打开真实目标位置。"""
-        from PyQt5.QtWidgets import QWidget, QToolButton, QToolTip
+        from PyQt5.QtWidgets import QMessageBox, QWidget, QToolButton, QToolTip
         from PyQt5.QtGui import QCursor
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'one.txt'
@@ -583,6 +583,11 @@ class InterfaceTests(unittest.TestCase):
             try:
                 with patch_all('show_toast') as toast:
                     panel.start_task('copy', [str(source), str(missing)], str(destination))
+                    first = panel.records[0]
+                    _, progress, details, retry = panel._row_controls[first['id']]
+                    self.assertFalse(progress.isHidden())
+                    self.assertTrue(details.isHidden())
+                    self.assertTrue(retry.isHidden())
                     self.assertIn('运行 1', button.toolTip())
                     self.assertIn('成功 0 项，失败 0 项', button.toolTip())
                     with patch.object(QToolTip, 'isVisible', return_value=True), \
@@ -592,7 +597,12 @@ class InterfaceTests(unittest.TestCase):
                         self.pump_until(lambda: not panel.has_running_tasks())
                         self.assertEqual(refresh_tip.call_args.args[1], button.toolTip())
                     self.assertIn('成功 1 项，失败 1 项', button.toolTip())
-                    self.assertIn('部分失败：成功 1 项，失败 1 项', panel.row_for(panel.records[0]).text(2))
+                    status = panel.row_for(first).text(2)
+                    self.assertIn('部分失败：成功 1 项，失败 1 项', status)
+                    self.assertIn(first['errors'][0].splitlines()[0], status)
+                    self.assertTrue(progress.isHidden())
+                    self.assertFalse(details.isHidden())
+                    self.assertFalse(retry.isHidden())
                     self.assertTrue(panel.retry_button.isEnabled())
                     self.assertTrue(panel.errors_button.isEnabled())
                     self.assertFalse(panel.cancel_button.isEnabled())
@@ -611,7 +621,12 @@ class InterfaceTests(unittest.TestCase):
                     self.assertEqual(toast.call_args.kwargs['action_text'], '打开位置')
                     toast.call_args.kwargs['action']()
                     owner.add_new_tab.assert_called_once_with(str(destination))
-                    panel.select_record(panel.records[0])
+                    self.assertIs(panel.selected_record(), panel.records[1])
+                    with patch.object(QMessageBox, 'question', return_value=QMessageBox.No) as confirm:
+                        retry.click()
+                    self.assertEqual(confirm.call_args.args[2], str(missing))
+                    self.assertEqual(len(panel.records), 2)
+                    panel.select_record(first)
                     self.assertTrue(panel.retry_button.isEnabled())
                     self.assertIn('成功 2 项，失败 1 项', button.toolTip())
                     panel.clear_completed()

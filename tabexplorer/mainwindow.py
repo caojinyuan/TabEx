@@ -1664,7 +1664,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             text = _toolbar_hotkey_tooltip(self, name) if name in _TOOLBAR_HOTKEY_TOOLTIPS else tr(label)
             action = QAction(button.icon(), text, owner)
             action.setToolTip(button.toolTip())
-            available = button.isEnabled() and (name in self._TITLE_TOOL_BUTTONS or not button.isHidden())
+            available = button.isEnabled() and (name == 'search_button' or name in self._TITLE_TOOL_BUTTONS
+                                                or not button.isHidden())
             action.setEnabled(available)
             action.setProperty('unavailable_reason', '' if available else (
                 button.property('unavailable_reason') or tr('当前不可用，请检查设置或当前标签状态')))
@@ -2167,13 +2168,19 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         slot_layout = getattr(self, '_single_pathbar_layout', None)
         if slot is None or slot_layout is None:
             return
+        search = getattr(self, 'search_button', None)
         if getattr(self, '_split_active', False):
             self._undock_single_pathbar()
             slot.setVisible(False)
+            if search is not None:
+                search.show()
             return
         cs = getattr(self, 'content_stack', None)
         tab = cs.currentWidget() if cs is not None else None
         bar = getattr(tab, 'path_bar', None)
+        has_address = isinstance(bar, QWidget) and not sip.isdeleted(bar)
+        if search is not None:
+            search.setVisible(not has_address)
         if (tab is getattr(self, '_docked_pathbar_tab', None)
                 and bar is getattr(self, '_docked_pathbar_widget', None)
                 and isinstance(bar, QWidget) and not sip.isdeleted(bar)):

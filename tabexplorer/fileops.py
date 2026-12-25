@@ -883,6 +883,7 @@ class FileTaskPanel(QDialog):
         self.service = service if service is not None else FileTaskService(worker_factory=FileBatchOpWorker)
         self.journal = self.service.journal
         self._rows = {}
+        self._row_controls = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
@@ -896,9 +897,10 @@ class FileTaskPanel(QDialog):
         from PyQt5.QtWidgets import QHeaderView, QStyle
         self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(1, QHeaderView.Stretch)
-        for column in (0, 2, 3):
+        self.table.header().setSectionResizeMode(2, QHeaderView.Stretch)
+        for column in (0, 3):
             self.table.header().setSectionResizeMode(column, QHeaderView.ResizeToContents)
-        self.table.setStyleSheet(f'QTreeView::item {{ height: {max(30, self.fontMetrics().height() + 12)}px; }}')
+        self.table.setStyleSheet(f'QTreeView::item {{ height: {max(40, self.fontMetrics().height() * 2 + 8)}px; }}')
         self.table.itemDoubleClicked.connect(lambda *_args: self.open_selected_location())
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
@@ -925,7 +927,10 @@ class FileTaskPanel(QDialog):
                 button.setObjectName('tabexDangerBtn')
             button.clicked.connect(callback)
             setattr(self, name, button)
-            controls.addWidget(button)
+            if name in ('retry_button', 'errors_button'):
+                button.hide()
+            else:
+                controls.addWidget(button)
         controls.addStretch(1)
         from PyQt5.QtWidgets import QComboBox
         speed_label = QLabel(tr("限速"), self)
@@ -960,11 +965,34 @@ class FileTaskPanel(QDialog):
     def row_for(self, record):
         return self._rows.get(record['id'])
 
+    def _add_row_controls(self, record, row):
+        from PyQt5.QtWidgets import QProgressBar, QWidget
+        widget = QWidget(self.table)
+        layout = QHBoxLayout(widget)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(4)
+        progress = QProgressBar(widget)
+        progress.setRange(0, 100)
+        progress.setMinimumWidth(self.fontMetrics().horizontalAdvance('100%') + 24)
+        progress.setAccessibleName(tr('进度'))
+        layout.addWidget(progress)
+        for name, text, callback in (('details', '查看错误', self._show_record_errors),
+                                      ('retry', '重试失败项', self._retry_record)):
+            button = QPushButton(tr(text), widget)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda _checked=False, run=callback: run(record))
+            layout.addWidget(button)
+            button.hide()
+        progress.hide()
+        self._row_controls[record['id']] = (widget, progress, layout.itemAt(1).widget(), layout.itemAt(2).widget())
+        self.table.setItemWidget(row, 3, widget)
+
     def _sync_records(self):
         self._sync_speed_limit()
         active = {record['id'] for record in self.records}
         for key in self._rows.keys() - active:
             row = self._rows.pop(key)
+            self._row_controls.pop(key)
             self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(row))
         for record in self.records:
             row = self.row_for(record)
@@ -980,11 +1008,19 @@ class FileTaskPanel(QDialog):
                 row.setToolTip(1, '\n'.join(paths))
                 self._rows[record['id']] = row
                 self.table.addTopLevelItem(row)
+                self._add_row_controls(record, row)
+            widget, progress, details, retry = self._row_controls[record['id']]
+            details.setVisible(bool(record['errors']))
+            retry.setVisible(bool(record['done'] and record['retry_paths']))
+            retry.setText(tr('继续剩余项') if record.get('cancelled') else tr('重试失败项'))
+            progress.setVisible(record['started'] and not record['completed'])
+            widget.setVisible(not record['completed'] or bool(record['errors'] or (record['done'] and record['retry_paths'])))
             if record['completed']:
                 summary = record['summary']
                 icon = {'已取消': QStyle.SP_BrowserStop, '全部成功': QStyle.SP_DialogApplyButton}.get(
                     record['result_state'], QStyle.SP_MessageBoxWarning)
-                row.setText(2, summary)
+                error = record['errors'][0].splitlines() if record['errors'] else []
+                row.setText(2, '\n'.join([summary, *error[:1]]))
                 row.setIcon(2, self.style().standardIcon(icon))
                 row.setText(3, record['final_progress'])
                 row.setToolTip(2, '\n'.join([summary, *record['errors']]))
@@ -1191,6 +1227,8 @@ class FileTaskPanel(QDialog):
             if worker is None or record['completed'] or not record['started']:
                 continue
             row = self.row_for(record)
+            _widget, progress, _details, _retry = self._row_controls[record['id']]
+            done, total = worker.done_units, worker.total_units
             if worker.op_type in ('copy', 'move') and worker.bytes_total:
                 elapsed = max(0.1, worker.active_seconds())
                 speed = worker.bytes_done / elapsed
@@ -1200,9 +1238,15 @@ class FileTaskPanel(QDialog):
                     remaining = max(0, worker.bytes_total - worker.bytes_done)
                     if speed > 0 and remaining and elapsed > 1.5:
                         text += "  " + tr("剩余 {}").format(_format_duration(remaining / speed))
-                row.setText(3, text)
+                done, total = worker.bytes_done, worker.bytes_total
             else:
-                row.setText(3, f"{worker.done_units} / {worker.total_units}")
+                text = f'{done} / {total}'
+            row.setText(3, text)
+            progress.setRange(0, 100 if total else 0)
+            if total:
+                progress.setValue(max(0, min(100, int(100 * done / total))))
+            progress.setToolTip(text)
+            progress.setAccessibleDescription(text)
 
     def selected_record(self):
         row = self.table.currentItem()
@@ -1217,8 +1261,10 @@ class FileTaskPanel(QDialog):
                 show_toast(self, tr("提示"), tr("请在系统删除进度窗口暂停或取消当前项目"), level="info")
 
     def retry_selected(self):
-        record = self.selected_record()
-        if not record or not record['done']:
+        self._retry_record(self.selected_record())
+
+    def _retry_record(self, record):
+        if not record or record not in self.records or not record['done']:
             return
         remaining = record.get('retry_paths', record['failed'])
         if not remaining:
@@ -1227,12 +1273,14 @@ class FileTaskPanel(QDialog):
         if QMessageBox.question(self, tr("继续剩余项"), '\n'.join(remaining),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        if self.service.retry(record) is not None:
+        if record in self.records and self.service.retry(record) is not None:
             self.select_record(self.records[-1])
 
     def show_errors(self):
-        record = self.selected_record()
-        if record:
+        self._show_record_errors(self.selected_record())
+
+    def _show_record_errors(self, record):
+        if record and record in self.records:
             from PyQt5.QtWidgets import QMessageBox
             box = QMessageBox(self)
             box.setWindowTitle(tr("任务详情"))

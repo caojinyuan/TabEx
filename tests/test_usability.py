@@ -285,6 +285,21 @@ class ContextControlsTests(unittest.TestCase):
         self.assertEqual(bar._edit.font().toString(), bar.font().toString())
         bar.exit_edit_mode()
 
+    def test_search_has_one_visible_entry_in_each_layout(self):
+        w = self.window
+        w._sync_single_pane_pathbar()
+        self.assertFalse(w._single_pathbar_slot.isHidden())
+        self.assertTrue(w.search_button.isHidden())
+        commands = [action for _, action in w._palette_commands(w) if action.property('command_id') == 'search']
+        self.assertEqual(len(commands), 1)
+        self.assertTrue(commands[0].isEnabled())
+        w._activate_split_layout()
+        self.assertTrue(w._single_pathbar_slot.isHidden())
+        self.assertFalse(w.search_button.isHidden())
+        w._teardown_split_group()
+        self.assertFalse(w._single_pathbar_slot.isHidden())
+        self.assertTrue(w.search_button.isHidden())
+
     def test_split_action_state_scope_and_disable_reason(self):
         w = self.window
         w._refresh_context_actions()
