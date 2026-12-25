@@ -1965,16 +1965,19 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
     _TITLE_TOOL_BUTTONS = {'cmd_button': 'cmd', 'powershell_button': 'powershell',
                            'git_bash_button': 'git-bash', 'calculator_button': 'calculator'}
 
+    _ALWAYS_VISIBLE_TITLE_TOOLS = frozenset({'cmd', 'powershell'})
+
     def apply_title_tool_visibility(self):
-        shown = set(self.config.get('pinned_title_tools', [])) | {self.get_preferred_terminal_tool()}
+        shown = self._ALWAYS_VISIBLE_TITLE_TOOLS | set(self.config.get('pinned_title_tools', []))
+        shown = shown | {self.get_preferred_terminal_tool()}
         for name, tool in self._TITLE_TOOL_BUTTONS.items():
             getattr(self, name).setVisible(tool in shown)
 
     def _sync_title_tool_pin(self, action, tool):
-        preferred = tool == self.get_preferred_terminal_tool()
+        always_shown = tool in self._ALWAYS_VISIBLE_TITLE_TOOLS or tool == self.get_preferred_terminal_tool()
         action.blockSignals(True)
-        action.setChecked(preferred or tool in self.config.get('pinned_title_tools', []))
-        action.setEnabled(not preferred)
+        action.setChecked(always_shown or tool in self.config.get('pinned_title_tools', []))
+        action.setEnabled(not always_shown)
         action.blockSignals(False)
 
     def toggle_title_tool(self, tool, checked):

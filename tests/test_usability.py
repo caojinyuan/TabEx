@@ -300,6 +300,18 @@ class ContextControlsTests(unittest.TestCase):
         self.assertFalse(w._single_pathbar_slot.isHidden())
         self.assertTrue(w.search_button.isHidden())
 
+    def test_cmd_and_powershell_keep_their_titlebar_icons(self):
+        w = self.window
+        self.config['pinned_title_tools'] = []
+        for preferred in ('cmd', 'powershell', 'git-bash'):
+            with self.subTest(preferred=preferred), patch.object(w, 'get_preferred_terminal_tool', return_value=preferred):
+                w.apply_title_tool_visibility()
+                for button in (w.cmd_button, w.powershell_button):
+                    self.assertFalse(button.isHidden())
+                    self.assertFalse(button.icon().isNull())
+                self.assertEqual(w.git_bash_button.isHidden(), preferred != 'git-bash')
+                self.assertTrue(w.calculator_button.isHidden())
+
     def test_split_action_state_scope_and_disable_reason(self):
         w = self.window
         w._refresh_context_actions()

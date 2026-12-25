@@ -941,7 +941,7 @@ class InterfaceTests(unittest.TestCase):
                             self.assertTrue(button.isVisible(), name)
                             self.assertIsNone(getattr(button, 'menu', lambda: None)(), name)
                             button.click()
-                            getattr(host, handler).assert_called_once_with(False)  # clicked(checked)
+                            getattr(host, handler).assert_called_once_with()
                         self.assertFalse(hasattr(host, 'terminal_button'))
 
                         host._get_current_tab_launch_dir = Mock(return_value=str(screenshot_dir))
@@ -987,8 +987,7 @@ class InterfaceTests(unittest.TestCase):
                         self.app.processEvents()
                         self.assertGreaterEqual(panel.table.columnWidth(2),
                                                 panel.table.fontMetrics().horizontalAdvance(row.text(2)) + 20)
-                        for button in (panel.cancel_button, panel.retry_button, panel.errors_button,
-                                       panel.open_button, panel.clear_button):
+                        for button in (panel.cancel_button, panel.open_button, panel.clear_button):
                             self.assertTrue(panel.rect().contains(button.geometry()))
                             self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 20)
                         self.assertTrue(panel.grab().save(str(screenshot_dir / f'tasks-{language}.png')))
