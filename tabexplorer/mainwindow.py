@@ -1613,6 +1613,17 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
                                             else tr('同步导航：关'))
             self.split_scope_label.setText(tr('当前操作：{}').format(side))
             self.split_scope_label.setToolTip(path)
+            if split and hasattr(self, 'split_copy_button'):
+                right = pane is self._get_split_pane()
+                target = self.get_current_tab_widget() if right else self._get_split_pane()
+                destination = str(getattr(target, 'current_path', '') or '')
+                self.split_scope_label.setToolTip(f'{path} → {destination}')
+                for button, text in ((self.split_copy_button, tr('复制到左侧') if right else tr('复制到右侧')),
+                                     (self.split_move_button, tr('移动到左侧') if right else tr('移动到右侧'))):
+                    button.setText(text)
+                    button.setToolTip(f'{text}\n{destination}')
+                    button.setAccessibleName(text)
+                    button.setEnabled(local and bool(destination) and not destination.startswith(('shell:', '::')))
         for attr, label, command in (
                 ('create_new_file_action', '在当前目录新建文件...', 'create_new_file'),
                 ('create_new_folder_action', '在当前目录新建文件夹...', 'create_new_folder')):
@@ -1663,7 +1674,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             text = _toolbar_hotkey_tooltip(self, name) if name in _TOOLBAR_HOTKEY_TOOLTIPS else tr(label)
             action = QAction(button.icon(), text, owner)
             action.setToolTip(button.toolTip())
-            available = button.isEnabled() and not button.isHidden()
+            available = button.isEnabled() and (name in self._TITLE_TOOL_BUTTONS or not button.isHidden())
             action.setEnabled(available)
             action.setProperty('unavailable_reason', '' if available else (
                 button.property('unavailable_reason') or tr('当前不可用，请检查设置或当前标签状态')))
@@ -1960,9 +1971,32 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             self.shortcut_git_separator.setVisible(self.config.get("enable_title_shortcuts", True))
         self._refresh_titlebar_layout_now()
 
+    _TITLE_TOOL_BUTTONS = {'cmd_button': 'cmd', 'powershell_button': 'powershell',
+                           'git_bash_button': 'git-bash', 'calculator_button': 'calculator'}
+
+    def apply_title_tool_visibility(self):
+        shown = set(self.config.get('pinned_title_tools', [])) | {self.get_preferred_terminal_tool()}
+        for name, tool in self._TITLE_TOOL_BUTTONS.items():
+            getattr(self, name).setVisible(tool in shown)
+
+    def _sync_title_tool_pin(self, action, tool):
+        preferred = tool == self.get_preferred_terminal_tool()
+        action.blockSignals(True)
+        action.setChecked(preferred or tool in self.config.get('pinned_title_tools', []))
+        action.setEnabled(not preferred)
+        action.blockSignals(False)
+
+    def toggle_title_tool(self, tool, checked):
+        pins = set(self.config.get('pinned_title_tools', []))
+        (pins.add if checked else pins.discard)(tool)
+        self.config['pinned_title_tools'] = sorted(pins)
+        self.apply_title_tool_visibility()
+        self.save_config()
+
     def apply_title_shortcuts_config(self):
         """根据配置显示/隐藏标题栏快捷方式区域。"""
-        enable = self.config.get("enable_title_shortcuts", True)
+        enable = self.config.get("enable_title_shortcuts", False)
+        self.apply_title_tool_visibility()
         if hasattr(self, 'title_shortcut_bar'):
             self.title_shortcut_bar.setVisible(enable)
             # 从关闭切回开启时，立即按配置重建按钮，确保已保存快捷方式可见。
@@ -2171,6 +2205,11 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         else:
             slot.setVisible(False)
 
+    def toggle_bookmark_bar(self, visible):
+        self.config['show_bookmark_bar'] = bool(visible)
+        self._sync_bookmark_bar_placement()
+        self.save_config()
+
     def _sync_bookmark_bar_placement(self):
         """单屏时书签栏位于地址栏下方（Chrome 秩序）；分屏时移至全局顶部，让左右面板各自保持「标签↔地址→文件」纯净工作台。"""
         menu_bar = getattr(self, 'menu_bar', None)
@@ -2180,18 +2219,19 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         global_layout = getattr(self, '_global_bookmark_layout', None)
         if menu_bar is None or single_slot is None or global_slot is None:
             return
+        visible = self.config.get('show_bookmark_bar', True)
         if getattr(self, '_split_active', False):
             single_layout.removeWidget(menu_bar)
             global_layout.addWidget(menu_bar)
-            menu_bar.show()
+            menu_bar.setVisible(visible)
             single_slot.setVisible(False)
-            global_slot.setVisible(True)
+            global_slot.setVisible(visible)
         else:
             global_layout.removeWidget(menu_bar)
             single_layout.addWidget(menu_bar)
-            menu_bar.show()
+            menu_bar.setVisible(visible)
             global_slot.setVisible(False)
-            single_slot.setVisible(True)
+            single_slot.setVisible(visible)
 
     def _activate_split_layout(self):
         """显示右侧分屏组的 UI 布局（加入分割器、切换全局书签栏、设置尺寸与折叠属性）。
@@ -3078,7 +3118,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         return actions
 
     def quick_delete_selected_items(self):
-        """Alt+Delete：强制删除选中项，不进回收站、不逐项询问；需要时只弹一次管理员授权。"""
+        """确认后强制删除选中项。"""
+        from PyQt5.QtWidgets import QMessageBox
         tab = self.get_active_pane()
         if tab is None or not hasattr(tab, '_get_selected_paths'):
             return
@@ -3086,7 +3127,19 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         def selected(paths):
             paths = [path for path in (paths or []) if isinstance(path, str) and os.path.isabs(path)
                      and not path.startswith(('shell:', '::'))]
-            if paths:
+            if not paths:
+                return
+            message = tr('选中的文件将永久删除，不进入回收站，无法撤销。是否继续？')
+            message += '\n\n' + tr('可能需要管理员权限，受占用的项目可能在重启后删除。')
+            message += '\n\n' + '\n'.join(paths[:8])
+            if len(paths) > 8:
+                message += f'\n… ({len(paths)})'
+            try:
+                confirmed = QMessageBox.warning(self, tr('强制删除'), message,
+                                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            finally:
+                self._guard_shortcuts_after_modal()
+            if confirmed == QMessageBox.Yes:
                 tab._run_file_batch_op('force_delete', paths)
 
         _request_live_tab_selection(self, tab, selected)
@@ -3207,25 +3260,18 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             description += tr("；被替换的 {} 个项目将从回收站还原").format(len(entry.replaced))
         if not _confirm_file_preview(self, title, description, before, after):
             return
-        journal.mark_undone(entry)
+        if journal.get(entry.id) is not entry or plan_undo(entry) != (action, payload, []):
+            show_toast(self, tr('无法撤销'), tr('文件已被改动：{}').format(entry.label()), level='warning')
+            return
         if action == 'swap':
             try:
                 _swap_filenames(payload)
+                journal.mark_undone(entry)
                 show_toast(self, tr("撤销"), tr("文件名已换回"), level="success")
             except (OSError, ValueError) as error:
                 show_toast(self, tr("撤销失败"), str(error), level="error")
             return
-        if action == 'rename':
-            panel.start_task('rename', list(payload), rename_plan=payload, undo=True,
-                             restore_after=entry.replaced)
-        elif action == 'recycle':
-            if payload:
-                panel.start_task('delete', payload, undo=True, restore_after=entry.replaced)
-            else:
-                panel.start_task('restore', [path for path, _since in entry.replaced], undo=True,
-                                 restore_targets=entry.replaced)
-        else:
-            panel.start_task('restore', [path for path, _since in payload], undo=True, restore_targets=payload)
+        panel.start_undo(entry, action, payload)
         self.show_file_tasks()
 
     def _journal_create(self, path):
@@ -3917,12 +3963,13 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             self.populate_bookmark_bar_menu()
             self.update_navigation_buttons()
 
-    def open_named_workspace(self, name=None):
+    def open_named_workspace(self, name=None, *, state=None):
         if name is None:
             name = self._choose_named_workspace()
         if name is None:
             return
-        state = self.config['named_workspaces'][name]
+        if state is None:
+            state = self.config.get('named_workspaces', {}).get(name)
         if not SessionController.valid_workspace(state):
             show_toast(self, tr("工作区"), tr("工作区数据无效"), level="warning")
             return
@@ -3995,8 +4042,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self._active_pane = None
         self.update_navigation_buttons()
 
-    def switch_named_workspace(self, name):
-        state = self.config.get('named_workspaces', {}).get(name)
+    def switch_named_workspace(self, name, *, state=None):
+        if state is None:
+            state = self.config.get('named_workspaces', {}).get(name)
         if not SessionController.valid_workspace(state):
             show_toast(self, tr("工作区"), tr("工作区数据无效"), level="warning")
             return False
@@ -4071,6 +4119,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         menu.addSection(tr('文件操作'))
         self.file_tasks_action = menu.addAction(tr('文件任务'), self.show_file_tasks)
         _set_action_icon(self.file_tasks_action, 'file-tasks', QStyle.SP_FileDialogListView)
+        recovery = menu.addAction(tr('文件操作恢复摘要'), lambda: self.get_file_task_panel().show_recovery_summary())
+        _set_action_icon(recovery, 'file-tasks', QStyle.SP_FileDialogListView)
         self.directory_compare_action = menu.addAction(tr('目录差异比较...'), self.show_directory_compare)
         _set_action_icon(self.directory_compare_action, 'menu-dir-compare', QStyle.SP_FileDialogDetailedView)
         batch_rename_action = menu.addAction(tr('批量重命名...'), self.preview_batch_rename)
@@ -4099,6 +4149,11 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         basket_action = menu.addAction(tr('文件收集篮'), lambda: self.show_file_basket())
         _set_action_icon(basket_action, 'menu-basket', QStyle.SP_DirIcon)
         menu.addSection(tr('导航'))
+        bookmarks = menu.addAction(tr('显示书签栏'))
+        _set_action_icon(bookmarks, 'menu-quick-open', QStyle.SP_DirOpenIcon)
+        bookmarks.setCheckable(True)
+        bookmarks.setChecked(self.config.get('show_bookmark_bar', True))
+        bookmarks.toggled.connect(lambda visible: self.toggle_bookmark_bar(visible))
         self.frequent_dirs_action = menu.addAction(
             _hotkey_hint(self.config, tr('常用目录...'), 'frequent_dirs'), self.show_frequent_dirs)
         _set_action_icon(self.frequent_dirs_action, 'menu-frequent-dirs', QStyle.SP_DialogOpenButton)
@@ -4120,6 +4175,20 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         cfg_ext_action = self.external_tools_menu.addAction(tr("配置外部工具..."), self.configure_external_tools)
         _set_action_icon(cfg_ext_action, 'menu-sliders', QStyle.SP_FileDialogInfoView)
         self.external_tools_menu.aboutToShow.connect(self._rebuild_external_tools_menu)
+        terminals = menu.addMenu(tr('终端与启动工具'))
+        _set_action_icon(terminals.menuAction(), 'menu-external-tools', QStyle.SP_ComputerIcon)
+        pins = terminals.addMenu(tr('钉选到标题栏'))
+        for name, label, handler in (
+            ('cmd', 'CMD', 'open_cmd_current_tab'),
+            ('powershell', 'PowerShell', 'open_powershell_current_tab'),
+            ('git-bash', 'Git Bash', 'open_git_bash_current_tab'),
+            ('calculator', tr('计算器'), 'open_calculator'),
+        ):
+            terminals.addAction(label, lambda _checked=False, method=handler: getattr(self, method)())
+            pinned = pins.addAction(label)
+            pinned.setCheckable(True)
+            pinned.toggled.connect(lambda checked, tool=name: self.toggle_title_tool(tool, checked))
+            pins.aboutToShow.connect(lambda action=pinned, tool=name: self._sync_title_tool_pin(action, tool))
         menu.addSection(tr('系统'))
         devmgmt_action = menu.addAction(
             tr('打开设备管理器'),
@@ -4135,6 +4204,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         screenshot_hist_action = menu.addAction(tr('截图历史图库'), self.show_screenshot_history)
         _set_action_icon(screenshot_hist_action, 'menu-screenshot-history', QStyle.SP_DirOpenIcon)
         menu.addSection(tr('危险操作'))
+        force_delete = menu.addAction(tr('强制删除'), lambda: self.quick_delete_selected_items())
+        _set_action_icon(force_delete, 'edit-delete', QStyle.SP_TrashIcon)
         danger = menu.addAction(tr('永久删除选中项...'), self.permanently_delete_selected)
         _set_action_icon(danger, 'menu-permanent-delete', QStyle.SP_MessageBoxWarning, tone='danger')
         menu.addSection(tr('诊断'))
@@ -4272,7 +4343,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         dialog.deleteLater()
 
     def _update_task_indicator(self):
-        from PyQt5.QtWidgets import QStyle
+        from PyQt5.QtGui import QCursor
+        from PyQt5.QtWidgets import QStyle, QToolTip
         panel = getattr(self, '_file_task_panel', None)
         running, failed = panel.task_counts() if panel is not None else (0, 0)
         summary = tr('文件任务：运行 {}，失败 {}').format(running, failed)
@@ -4287,8 +4359,15 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if count else Qt.ToolButtonIconOnly)
             scale = getattr(self, 'dpi_scale', 1.0)
             button.setFixedWidth(int((56 if count else 32) * scale))
-            button.setToolTip(summary)
-            button.setAccessibleName(summary)
+            succeeded, failed_items = panel.task_item_counts() if panel is not None else (0, 0)
+            tooltip = summary + '\n' + tr('成功 {} 项，失败 {} 项').format(succeeded, failed_items)
+            previous = button.toolTip()
+            refresh_hover = (tooltip != previous and QToolTip.isVisible() and QToolTip.text() == previous
+                             and button.isVisible() and button.rect().contains(button.mapFromGlobal(QCursor.pos())))
+            button.setToolTip(tooltip)
+            button.setAccessibleName(tooltip)
+            if refresh_hover:
+                QToolTip.showText(QCursor.pos(), tooltip, button, button.rect())
         action = getattr(self, 'file_tasks_action', None)
         if action is not None:
             action.setText(summary if running or failed else tr('文件任务'))
@@ -4296,6 +4375,18 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
     def get_file_task_panel(self):
         if getattr(self, '_file_task_panel', None) is None:
             self._file_task_panel = FileTaskPanel(self)
+            from PyQt5.QtWidgets import QDockWidget
+            dock = QDockWidget(tr('任务中心'), self)
+            dock.setObjectName('tabexFileTaskDock')
+            dock.setAllowedAreas(Qt.BottomDockWidgetArea)
+            dock.setFeatures(QDockWidget.DockWidgetClosable)
+            self._file_task_panel.setWindowFlags(Qt.Widget)
+            dock.setWidget(self._file_task_panel)
+            self.addDockWidget(Qt.BottomDockWidgetArea, dock)
+            dock.hide()
+            self._file_task_dock = dock
+            from .json_store import JsonFileStore
+            self._file_task_panel.attach_recovery_store(JsonFileStore(get_app_config_path('file_tasks.json'), dict))
             self._file_task_panel.tasks_changed.connect(self._update_task_indicator)
             try:
                 limit = int(self.config.get('file_op_speed_limit', 0) or 0)
@@ -4414,11 +4505,21 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             show_toast(self, tr("诊断包已保存"), destination, level='success',
                        action_text=tr('打开位置'), action=lambda: self.add_new_tab(os.path.dirname(destination)))
 
+    def toggle_file_tasks(self):
+        dock = getattr(self, '_file_task_dock', None)
+        if dock is not None and not dock.isHidden():
+            dock.hide()
+        else:
+            self.show_file_tasks()
+
     def show_file_tasks(self):
         panel = self.get_file_task_panel()
-        panel.show()
-        panel.raise_()
-        panel.activateWindow()
+        dock = getattr(self, '_file_task_dock', None)
+        if dock is not None:
+            dock.show()
+            dock.raise_()
+        else:
+            panel.show()
 
     def get_file_basket(self):
         from .file_basket import FileBasketDialog
@@ -6254,6 +6355,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         split_controls_layout.addWidget(self.compare_directories_button)
         split_controls_layout.addWidget(self.swap_split_button)
         split_controls_layout.addWidget(self.split_scope_label, 1)
+        self.split_copy_button = QToolButton(self.split_controls)
+        self.split_copy_button.clicked.connect(self.copy_selection_to_other_pane)
+        self.split_move_button = QToolButton(self.split_controls)
+        self.split_move_button.clicked.connect(self.move_selection_to_other_pane)
+        split_controls_layout.addWidget(self.split_copy_button)
+        split_controls_layout.addWidget(self.split_move_button)
         self.split_controls.setObjectName('tabexSplitControls')
         _theme.bind_style(self.split_controls,
                           'QWidget#tabexSplitControls { background: @chrome-bg; border-bottom: 1px solid @chrome-border; }'
@@ -6317,6 +6424,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         self._single_bookmark_layout.setSpacing(0)
         self._single_bookmark_layout.addWidget(self.menu_bar)
         left_pane_layout.addWidget(self._single_bookmark_slot)
+        self._single_bookmark_slot.setVisible(self.config.get('show_bookmark_bar', True))
         left_pane_layout.addWidget(self.content_stack, 1)
 
         self.content_stack.currentChanged.connect(self._sync_single_pane_pathbar)

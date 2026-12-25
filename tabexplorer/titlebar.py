@@ -360,7 +360,7 @@ class TitlebarMixin:
         self.file_tasks_button = QToolButton(self)
         self.file_tasks_button.setFixedSize(int(64 * self.dpi_scale), btn_size)
         self.file_tasks_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.file_tasks_button.clicked.connect(self.show_file_tasks)
+        self.file_tasks_button.clicked.connect(self.toggle_file_tasks)
         titlebar_layout.addWidget(self.file_tasks_button)
         self._update_task_indicator()
 

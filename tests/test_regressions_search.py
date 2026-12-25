@@ -203,6 +203,7 @@ class IntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch_all('detect_everything', return_value='missing-es.exe'):
                 dialog = self.module.SearchDialog(directory)
+            dialog.use_everything_cb.setChecked(True)
             with patch.object(self.module.subprocess, 'Popen', side_effect=OSError('ES unavailable')):
                 dialog.start_search()
                 self.pump_until(lambda: not dialog.is_searching)
@@ -278,14 +279,16 @@ class IntegrationTests(unittest.TestCase):
             switch_named_workspace=Mock(),
         )
         dialog = self.module.WorkspaceManagerDialog(owner)
-        dialog.open_selected()
-        owner.open_named_workspace.assert_called_once_with('demo')
+        with patch.object(dialog, '_preview_restore', return_value={'groups': []}):
+            dialog.open_selected()
+        owner.open_named_workspace.assert_called_once_with('demo', state={'groups': []})
         owner.switch_named_workspace.assert_not_called()
         dialog.close()
 
         dialog = self.module.WorkspaceManagerDialog(owner)
-        dialog.switch_selected()
-        owner.switch_named_workspace.assert_called_once_with('demo')
+        with patch.object(dialog, '_preview_restore', return_value={'groups': []}):
+            dialog.switch_selected()
+        owner.switch_named_workspace.assert_called_once_with('demo', state={'groups': []})
         dialog.close()
 
     def test_invalid_workspace_does_not_replace_current_tabs(self):

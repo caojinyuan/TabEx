@@ -1022,7 +1022,7 @@ class SearchDialog(QDialog):
         type_options.addWidget(self.search_filename_cb)
 
         self.search_content_cb = QCheckBox(tr("搜索文件内容"), search_card)
-        self.search_content_cb.setChecked(True)  # 默认也选中
+        self.search_content_cb.setChecked(False)
         type_options.addWidget(self.search_content_cb)
 
         # 常用匹配选项始终显示；文件类型、范围、大小与修改时间收在“更多筛选”里。
@@ -1041,14 +1041,14 @@ class SearchDialog(QDialog):
         # Everything搜索选项
         self.use_everything_cb = QCheckBox("Everything", search_card)
         if self.everything_path:
-            self.use_everything_cb.setChecked(True)  # 如果有Everything，默认启用
+            self.use_everything_cb.setChecked(False)
             self.use_everything_cb.setToolTip(tr("使用Everything搜索引擎\n路径: {}\n仅支持搜索文件名，不支持搜索文件内容").format(self.everything_path))
         else:
             self.use_everything_cb.setEnabled(False)
             self.use_everything_cb.setToolTip(tr("未检测到Everything，请从 https://www.voidtools.com/ 下载安装"))
         self.use_everything_cb.stateChanged.connect(self.on_everything_toggled)
         self.on_everything_toggled(self.use_everything_cb.isChecked())
-        type_options.addWidget(self.use_everything_cb)
+        self.use_everything_cb.hide()
 
 
         self.filter_summary = QLabel(search_card)
@@ -1116,6 +1116,8 @@ class SearchDialog(QDialog):
         self.exclusions_input.setClearButtonEnabled(True)
         scope_row.addWidget(self.exclusions_input, 1)
         adv_grid.addLayout(scope_row, 1, 1)
+        scope_row.addWidget(self.use_everything_cb)
+        self.use_everything_cb.show()
         self.scope_combo.setToolTip(tr("工程模式遵守 Git/ripgrep 忽略规则，排除隐藏项、依赖和构建目录；只返回文件"))
         self.exclusions_input.setToolTip(tr("规则相对于搜索目录；启用排除规则后只返回文件，需要 ripgrep"))
         self.scope_combo.currentIndexChanged.connect(self.on_scope_changed)

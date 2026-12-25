@@ -109,18 +109,18 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         bindings = self.module._hotkey_bindings({})
         self.assertEqual(self.module._validate_hotkey_bindings(bindings), [])
         self.assertEqual(bindings['reopen_tab'], 'Ctrl+Shift+T')
-        self.assertEqual(bindings['quick_delete'], 'Alt+Del')
+        self.assertFalse(bindings.get('quick_delete'))
 
-    def test_alt_delete_force_deletes_without_confirmation(self):
-        """Alt+Delete 不弹确认框，直接以强制删除任务处理选中项；虚拟位置被忽略。"""
+    def test_force_delete_requires_explicit_confirmation(self):
         tab = Mock(spec=['_get_selected_paths', '_run_file_batch_op'])
         tab._get_selected_paths.return_value = [r'C:\work\a.txt', 'shell:::{X}', r'C:\work\dir']
-        owner = types.SimpleNamespace(get_active_pane=lambda: tab)
+        owner = types.SimpleNamespace(get_active_pane=lambda: tab, _guard_shortcuts_after_modal=Mock())
         from PyQt5.QtWidgets import QMessageBox
-        with patch.object(QMessageBox, 'question') as question, patch.object(QMessageBox, 'exec_') as exec_:
+        with patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as warning:
             self.module.MainWindow.quick_delete_selected_items(owner)
-        question.assert_not_called()
-        exec_.assert_not_called()
+            tab._run_file_batch_op.assert_not_called()
+            self.module.MainWindow.quick_delete_selected_items(owner)
+        self.assertEqual(warning.call_args.args[-1], QMessageBox.No)
         tab._run_file_batch_op.assert_called_once_with('force_delete', [r'C:\work\a.txt', r'C:\work\dir'])
 
     def test_swap_filenames_preserves_extensions_and_contents(self):

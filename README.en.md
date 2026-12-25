@@ -216,7 +216,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | `Ctrl+F` / `Ctrl+G` | Search files / locate in folder | `Ctrl+D` / `Ctrl+J` | Add bookmark / frequent folders |
 | `Space` | Quick-preview selected item | `Ctrl+Alt+Z` | Global screenshot |
 | `Alt+C` / `Alt+V` | Background copy / paste | `Alt+A` / `Alt+Q` | Swap two names / cancel file task |
-| `Alt+Z` / `Alt+X` | Copy filename / full path | `Alt+Delete` | Force delete (no confirmation, skips Recycle Bin, one admin prompt only when needed) |
+| `Alt+Z` / `Alt+X` | Copy filename / full path | Unbound | Force delete (requires confirmation; skips Recycle Bin) |
 | `Alt+U` | Undo last file operation (copy / move / rename / recycle / new) | | |
 
 ---

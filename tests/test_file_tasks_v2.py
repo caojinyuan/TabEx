@@ -241,6 +241,37 @@ class JournalTests(TempDir):
         action, payload, problems = undo_journal.plan_undo(entry)
         self.assertEqual(problems, [str(b)])
 
+    def test_copy_undo_refuses_directory_with_new_nested_content(self):
+        path = self.root / 'result'
+        (path / 'nested').mkdir(parents=True)
+        journal = undo_journal.UndoJournal()
+        entry = journal.record_copy([str(path)])
+        self.assertEqual(undo_journal.plan_undo(entry)[2], [])
+        (path / 'nested' / 'user.txt').write_text('keep me', encoding='utf-8')
+        self.assertEqual(undo_journal.plan_undo(entry), ('recycle', [], [str(path)]))
+
+    def test_partial_undo_keeps_only_unfinished_items(self):
+        journal = undo_journal.UndoJournal()
+        first, second = self.root / 'first', self.root / 'second'
+        first.touch()
+        second.touch()
+        entry = journal.record_copy([str(first), str(second)])
+        journal.settle(entry, [str(first)], [])
+        self.assertIs(journal.latest(), entry)
+        self.assertEqual(undo_journal.plan_undo(entry), ('recycle', [str(second)], []))
+        journal.settle(entry, [str(second)], [])
+        self.assertIsNone(journal.latest())
+
+    def test_startup_marks_inflight_tasks_as_interrupted_without_replaying(self):
+        from tabexplorer.json_store import JsonFileStore
+        store = JsonFileStore(self.root / 'tasks.json', dict)
+        store.save({'job': {'state': 'running', 'paths': ['example.txt']}})
+        panel = fileops.FileTaskPanel(None)
+        self.addCleanup(panel.deleteLater)
+        panel.attach_recovery_store(store)
+        self.assertEqual(store.read({})['job']['state'], 'interrupted')
+        self.assertFalse(panel.has_running_tasks())
+
     def test_move_entry_detects_changes(self):
         journal = undo_journal.UndoJournal()
         new, old = self.root / 'new.txt', self.root / 'old.txt'

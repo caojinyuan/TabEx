@@ -561,7 +561,8 @@ class InterfaceTests(unittest.TestCase):
 
     def test_task_partial_failure_success_and_notification_actions(self):
         """部分失败可重试、查看记录，成功任务不能重试；通知动作打开真实目标位置。"""
-        from PyQt5.QtWidgets import QWidget
+        from PyQt5.QtWidgets import QWidget, QToolButton, QToolTip
+        from PyQt5.QtGui import QCursor
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'one.txt'
             source.write_bytes(b'payload')
@@ -571,10 +572,26 @@ class InterfaceTests(unittest.TestCase):
             owner = QWidget()
             owner.add_new_tab = Mock()
             panel = self.module.FileTaskPanel(owner)
+            button = QToolButton(owner)
+            owner.file_tasks_button = button
+            owner._file_task_panel = panel
+            owner.show()
+            button.show()
+            update_indicator = lambda: self.module.MainWindow._update_task_indicator(owner)
+            panel.tasks_changed.connect(update_indicator)
+            update_indicator()
             try:
                 with patch_all('show_toast') as toast:
                     panel.start_task('copy', [str(source), str(missing)], str(destination))
-                    self.pump_until(lambda: not panel.has_running_tasks())
+                    self.assertIn('运行 1', button.toolTip())
+                    self.assertIn('成功 0 项，失败 0 项', button.toolTip())
+                    with patch.object(QToolTip, 'isVisible', return_value=True), \
+                            patch.object(QToolTip, 'text', side_effect=button.toolTip), \
+                            patch.object(QCursor, 'pos', return_value=button.mapToGlobal(button.rect().center())), \
+                            patch.object(QToolTip, 'showText') as refresh_tip:
+                        self.pump_until(lambda: not panel.has_running_tasks())
+                        self.assertEqual(refresh_tip.call_args.args[1], button.toolTip())
+                    self.assertIn('成功 1 项，失败 1 项', button.toolTip())
                     self.assertIn('部分失败：成功 1 项，失败 1 项', panel.records[0]['row'].text(2))
                     self.assertTrue(panel.retry_button.isEnabled())
                     self.assertTrue(panel.errors_button.isEnabled())
@@ -596,6 +613,9 @@ class InterfaceTests(unittest.TestCase):
                     owner.add_new_tab.assert_called_once_with(str(destination))
                     panel.table.setCurrentItem(panel.records[0]['row'])
                     self.assertTrue(panel.retry_button.isEnabled())
+                    self.assertIn('成功 2 项，失败 1 项', button.toolTip())
+                    panel.clear_completed()
+                    self.assertIn('成功 0 项，失败 0 项', button.toolTip())
             finally:
                 for record in panel.records:
                     if record['worker'] is not None:
@@ -730,6 +750,8 @@ class InterfaceTests(unittest.TestCase):
                         patches.enter_context(patch_all('get_app_data_path',
                                                           side_effect=lambda *parts: os.path.join(directory, *parts)))
                         patches.enter_context(patch_all('detect_everything', return_value=None))
+                        patches.enter_context(patch_all('get_app_config_path',
+                                                          side_effect=lambda *parts: os.path.join(directory, *parts)))
                         window = self.module.MainWindow()
                         window.server_socket = Mock()
                         search = self.module.SearchDialog(directory)
@@ -737,6 +759,16 @@ class InterfaceTests(unittest.TestCase):
                             width = 1000 if scale == 1 else 1280
                             window.resize(width, 700)
                             window.show()
+                            window.file_tasks_button.click()
+                            self.assertTrue(window._file_task_dock.isVisible())
+                            window.show_file_tasks()
+                            self.assertTrue(window._file_task_dock.isVisible())
+                            window.file_tasks_button.click()
+                            self.assertTrue(window._file_task_dock.isHidden())
+                            window.file_tasks_button.click()
+                            self.assertTrue(window._file_task_dock.isVisible())
+                            window._file_task_dock.close()
+                            self.assertTrue(window._file_task_dock.isHidden())
                             search.resize(680 if scale == 1 else 980, 580)
                             search.show()
                             self.app.processEvents()
@@ -755,7 +787,7 @@ class InterfaceTests(unittest.TestCase):
                             self.assertEqual(search.width(), max(680 if scale == 1 else 980,
                                                                  search.minimumSizeHint().width()))
                             checks = (search.search_filename_cb, search.search_content_cb, search.match_case_cb,
-                                      search.match_whole_word_cb, search.use_regex_cb, search.use_everything_cb)
+                                      search.match_whole_word_cb, search.use_regex_cb)
                             self.assertEqual(len({check.geometry().top() for check in checks}), 1)
                             for control in (search.search_input, search.search_btn, search.stop_btn, search.path_input,
                                             search.ai_summary_btn):
@@ -789,15 +821,18 @@ class InterfaceTests(unittest.TestCase):
             dialog.show()
             self.app.processEvents()
             for checkbox in (dialog.search_filename_cb, dialog.search_content_cb, dialog.match_case_cb,
-                             dialog.match_whole_word_cb, dialog.use_regex_cb, dialog.use_everything_cb):
+                             dialog.match_whole_word_cb, dialog.use_regex_cb):
                 self.assertTrue(checkbox.isVisible())
                 self.assertGreaterEqual(checkbox.width(), checkbox.sizeHint().width())
             self.assertFalse(dialog.file_type_input.isVisible())
             self.assertFalse(dialog.min_size_input.isVisible())
+            self.assertFalse(dialog.use_everything_cb.isVisible())
+            self.assertFalse(dialog.search_content_cb.isChecked())
             dialog.more_filters.click()
             self.app.processEvents()
             self.assertTrue(dialog.file_type_input.isVisible())
             self.assertTrue(dialog.modified_combo.isVisible())
+            self.assertTrue(dialog.use_everything_cb.isVisible())
             dialog.min_size_input.setText('10KB')
             dialog.more_filters.click()
             self.assertIn('≥10KB', dialog.filter_summary.text())
@@ -852,7 +887,7 @@ class InterfaceTests(unittest.TestCase):
                             'open_cmd_current_tab', 'open_powershell_current_tab', 'open_calculator',
 
                             'go_back_current_tab', 'go_forward_current_tab', 'add_new_tab', 'reopen_closed_tab',
-                            'show_search_dialog', 'show_file_tasks', 'show_directory_compare',
+                            'show_search_dialog', 'show_file_tasks', 'toggle_file_tasks', 'show_directory_compare',
                             'preview_batch_rename', 'save_named_workspace', 'open_named_workspace',
                             'copy_selection_to_other_pane', 'move_selection_to_other_pane',
                             'undo_last_file_operation', 'calculate_selected_folder_size',
@@ -923,7 +958,7 @@ class InterfaceTests(unittest.TestCase):
                         label = getattr(search, 'search_label', None) or search.layout().itemAt(0).layout().itemAt(0).widget()
                         self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
                         for checkbox in (search.search_filename_cb, search.search_content_cb, search.match_case_cb,
-                                         search.match_whole_word_cb, search.use_everything_cb):
+                                         search.match_whole_word_cb, search.use_regex_cb):
                             self.assertTrue(search.rect().contains(checkbox.geometry()), checkbox.text())
                         self.assertTrue(search.grab().save(str(screenshot_dir / f'search-{language}.png')))
                         panel = module.FileTaskPanel(None)
@@ -1017,7 +1052,7 @@ class InterfaceTests(unittest.TestCase):
         callbacks['check_for_updates'].assert_called_once_with(manual=True)
         owner.file_tasks_button = QToolButton()
         self.addCleanup(owner.file_tasks_button.deleteLater)
-        owner._file_task_panel = types.SimpleNamespace(task_counts=lambda: (2, 1))
+        owner._file_task_panel = types.SimpleNamespace(task_counts=lambda: (2, 1), task_item_counts=lambda: (3, 1))
         self.module.MainWindow._update_task_indicator(owner)
         self.assertEqual(owner.file_tasks_button.text(), '2')
         self.assertIn('运行 2，失败 1', owner.file_tasks_button.toolTip())

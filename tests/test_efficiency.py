@@ -106,7 +106,7 @@ class ProjectSearchTests(QtTests):
         self.assertGreaterEqual(dialog.result_list.viewport().height(),
                                 4 * dialog.result_list.verticalHeader().defaultSectionSize())
         checks = (dialog.search_filename_cb, dialog.search_content_cb, dialog.match_case_cb,
-                  dialog.match_whole_word_cb, dialog.use_regex_cb, dialog.use_everything_cb)
+                  dialog.match_whole_word_cb, dialog.use_regex_cb)
         self.assertEqual(len({check.geometry().top() for check in checks}), 1)
         dialog.more_filters.click()
         self.qt.processEvents()
