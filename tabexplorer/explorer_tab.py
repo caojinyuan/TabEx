@@ -3266,8 +3266,8 @@ class FileExplorerTab(QWidget, NavigationMixin):
         except Exception:
             configured_workers = 0
 
-        panel = self.main_window.get_file_task_panel()
-        panel.start_task(op_type, paths, dst_dir, configured_workers, tab=self, conflict_actions=conflict_actions)
+        service = self.main_window.get_file_task_service()
+        service.start_task(op_type, paths, dst_dir, configured_workers, tab=self, conflict_actions=conflict_actions)
         if op_type == 'copy':
             key = _hotkey_text(getattr(getattr(self, 'main_window', None), 'config', {}), 'cancel_file_op')
             message = (tr("后台复制已开始，可继续操作其他标签页（{} 可取消）").format(key) if key
@@ -3279,9 +3279,9 @@ class FileExplorerTab(QWidget, NavigationMixin):
             show_toast(self, tr("提示"), tr("删除任务已开始，可在文件任务面板查看进度"), level="info", duration=2600)
 
     def _running_file_tasks(self):
-        """本标签发起、仍在运行或排队的文件任务记录（任务面板是唯一的状态来源）。"""
+        """本标签发起、仍在运行或排队的文件任务记录。"""
         main_window = getattr(self, 'main_window', None)
-        panel = getattr(main_window, '_file_task_panel', None) if main_window is not None else None
+        panel = getattr(main_window, '_file_task_service', None) if main_window is not None else None
         if panel is None:
             return []
         try:
@@ -3295,8 +3295,10 @@ class FileExplorerTab(QWidget, NavigationMixin):
         if not records:
             return False
         shell_delete = any(record['op'] == 'shell_delete' and record.get('started') for record in records)
-        self.main_window._file_task_panel.cancel_records(records)
-        if not shell_delete:  # 系统删除的提示已由任务面板显示
+        self.main_window._file_task_service.cancel_records(records)
+        if shell_delete:
+            show_toast(self, tr("提示"), tr("请在系统删除进度窗口暂停或取消当前项目"), level="info")
+        else:
             show_toast(self, tr("提示"), tr("已发送取消请求，正在尽快停止..."), level="info", duration=1800)
         return True
 

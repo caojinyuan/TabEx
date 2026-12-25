@@ -294,7 +294,7 @@ def _file_task_steps(check, panel, source, destination, wait):
         panel.start_task('copy', [str(source)], str(conflict_dir),
                          conflict_actions={str(source): 'overwrite'})
         worker = panel.records[-1]['worker']
-        panel.table.setCurrentItem(panel.records[-1]['row'])
+        panel.select_record(panel.records[-1])
         panel.toggle_pause_selected()
         yield 'copy paused', wait(0.3)
         if not worker.paused:

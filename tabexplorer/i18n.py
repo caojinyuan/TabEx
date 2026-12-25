@@ -1888,6 +1888,9 @@ _LANG_EN = {
     "没有可供核对的任务。": "No tasks to review.",
     "未完成": "Incomplete",
     "被替换的目标": "Replaced destinations",
+    "关于与诊断": "About & Diagnostics",
+    "浏览与恢复": "Browsing & Recovery",
+    "目标：{}": "Destination: {}",
     "复制 / 移动限速:": "Copy / move speed limit:",
 }
 

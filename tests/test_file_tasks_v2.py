@@ -189,15 +189,53 @@ class PauseThrottleTests(TempDir):
         self.assertGreaterEqual(time.monotonic() - started, 1.0)
         self.assertEqual(worker.ok_count, 1)
 
+    def test_service_finishes_and_rebuilds_view_after_panel_is_destroyed(self):
+        from PyQt5 import sip
+        from tabexplorer.file_task_service import FileTaskService
+        from tabexplorer.json_store import JsonFileStore
+
+        service = FileTaskService(max_running=1)
+        store = JsonFileStore(self.root / 'tasks.json', dict)
+        service.attach_recovery_store(store)
+        source, destination = self.root / 'source.txt', self.root / 'target'
+        source.write_text('payload', encoding='utf-8')
+        destination.mkdir()
+        first = service.start_task('copy', [str(source)], str(destination))
+        service.start_task('copy', [str(self.root / 'missing.txt')], str(destination))
+        records = list(service.records)
+        panel = fileops.FileTaskPanel(None, service=service)
+        self.assertEqual(panel.table.topLevelItemCount(), 2)
+        self.assertIs(first.parent(), service)
+        sip.delete(panel)
+        deadline = time.monotonic() + 5
+        while service.has_running_tasks() and time.monotonic() < deadline:
+            self.qt.processEvents()
+            time.sleep(0.005)
+        self.assertFalse(service.has_running_tasks())
+        self.assertEqual(service.item_counts(), (1, 1))
+        self.assertTrue(all(record['worker'] is None and 'row' not in record for record in records))
+        self.assertIsNotNone(service.journal.latest())
+        self.assertEqual((destination / source.name).read_text(encoding='utf-8'), 'payload')
+        self.assertEqual([store.read({})[record['id']]['state'] for record in records], ['done', 'incomplete'])
+        rebuilt = fileops.FileTaskPanel(None, service=service)
+        self.addCleanup(rebuilt.deleteLater)
+        rebuilt.select_record(records[1])
+        self.assertTrue(rebuilt.retry_button.isEnabled())
+        self.assertEqual(rebuilt.table.topLevelItemCount(), 2)
+
     def test_panel_speed_limit_applies_to_running_workers(self):
         panel = fileops.FileTaskPanel(None)
         self.addCleanup(panel.deleteLater)
         worker = Mock(max_bytes_per_s=0)
-        panel.records = [{'worker': worker}]
-        panel.set_speed_limit(5 << 20)
-        self.assertEqual(worker.max_bytes_per_s, 5 << 20)
-        self.assertEqual(panel.speed_combo.currentData(), 5 << 20)
-        panel.records = []
+        service = panel.service
+        service.records = [{'worker': worker}]
+        service.changed.disconnect(panel._sync_records)
+        try:
+            panel.set_speed_limit(5 << 20)
+            self.assertEqual(worker.max_bytes_per_s, 5 << 20)
+            self.assertEqual(panel.speed_combo.currentData(), 5 << 20)
+        finally:
+            service.records.clear()
 
     def test_tab_queues_several_tasks_and_cancel_targets_only_its_own(self):
         """同一标签可排队多个任务；Alt+Q 取消本标签全部任务，不影响其他标签，完成后不再持有标签引用。"""
@@ -210,7 +248,7 @@ class PauseThrottleTests(TempDir):
         self.addCleanup(panel.deleteLater)
         panel.max_running_tasks = 0
         tab_a = types.SimpleNamespace(_on_file_batch_op_finished=lambda *args: None,
-                                      main_window=types.SimpleNamespace(_file_task_panel=panel))
+                                      main_window=types.SimpleNamespace(_file_task_service=panel.service))
         tab_a._running_file_tasks = lambda: FileExplorerTab._running_file_tasks(tab_a)
         tab_b = types.SimpleNamespace(_on_file_batch_op_finished=lambda *args: None)
         for tab in (tab_a, tab_a, tab_b):
@@ -223,9 +261,9 @@ class PauseThrottleTests(TempDir):
         self.assertEqual(panel.running_records(tab=tab_a), [])
         self.assertEqual(len(panel.running_records(tab=tab_b)), 1)
         panel.max_running_tasks = 2
-        panel._start_queued_tasks()
+        panel.service._start_waiting()
         self.pump_until(lambda: not panel.has_running_tasks())
-        self.assertTrue(all(record['tab'] is None for record in panel.records))
+        self.assertTrue(all(record['tab_ref'] is None for record in panel.records))
         self.assertFalse(FileExplorerTab.cancel_current_file_batch_op(host))
 
 
@@ -309,7 +347,7 @@ class JournalTests(TempDir):
         self.pump_until(lambda: not panel.has_running_tasks())
         entry = panel.journal.latest()
         self.assertEqual(entry.kind, 'copy')
-        host = types.SimpleNamespace(get_file_task_panel=lambda: panel, show_file_tasks=Mock())
+        host = types.SimpleNamespace(get_file_task_service=lambda: panel.service, show_file_tasks=Mock())
         with patch.object(mainwindow, '_confirm_file_preview', return_value=True), \
                 patch('send2trash.send2trash', side_effect=self.fake_send2trash):
             mainwindow.MainWindow.undo_last_file_operation(host)
@@ -342,7 +380,7 @@ class JournalTests(TempDir):
             self.pump_until(lambda: not panel.has_running_tasks())
         entry = panel.journal.latest()
         self.assertEqual(len(entry.replaced), 1)
-        host = types.SimpleNamespace(get_file_task_panel=lambda: panel, show_file_tasks=Mock())
+        host = types.SimpleNamespace(get_file_task_service=lambda: panel.service, show_file_tasks=Mock())
         with patch.object(mainwindow, '_confirm_file_preview', return_value=True), \
                 patch.object(undo_journal, 'restore_recycled', side_effect=fake_restore):
             mainwindow.MainWindow.undo_last_file_operation(host)

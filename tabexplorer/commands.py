@@ -1,8 +1,9 @@
 """VS Code 式快速输入：查找并执行现有功能、快速打开标签/书签/常用目录、选择颜色主题。
 
-只复用已有的界面动作，不复制执行逻辑：命令来自菜单与工具栏按钮，快速打开的条目和执行函数由主窗口提供。"""
+菜单、工具栏和快捷键共享窗口命令；快速打开的条目由主窗口提供。"""
 
 import re
+from dataclasses import dataclass
 
 from PyQt5.QtCore import QEvent, QEventLoop, QPointF, QRectF, QSize, Qt, QTimer
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath
@@ -31,6 +32,161 @@ QTreeWidget { background: transparent; border: none; outline: 0; }
 QTreeWidget::item, QTreeWidget::item:selected, QTreeWidget::item:hover { background: transparent; border: none; }
 QLabel { color: @fg-muted; background: transparent; padding: 0px 4px 2px 4px; }
 """
+
+
+@dataclass(frozen=True)
+class WindowCommand:
+    id: str
+    label: str
+    method: str
+    button: str = ''
+    experimental: bool = False
+    args: tuple = ()
+    kwargs: tuple = ()
+
+
+WINDOW_COMMANDS = (
+    WindowCommand('new_tab', '新建标签页', 'add_new_tab', 'add_tab_button'),
+    WindowCommand('reopen_tab', '恢复关闭的标签页', 'reopen_closed_tab', 'reopen_tab_button'),
+    WindowCommand('search', '搜索当前文件夹', 'show_search_dialog', 'search_button'),
+    WindowCommand('go_back', '后退', 'go_back_current_tab', 'back_button'),
+    WindowCommand('go_forward', '前进', 'go_forward_current_tab', 'forward_button'),
+    WindowCommand('split_view', '分屏对比', 'toggle_split_view', 'split_view_btn'),
+    WindowCommand('insert_group_bookmark', '插入分组', 'insert_tab_group_marker', 'insert_group_btn'),
+    WindowCommand('bookmarks', '书签管理', 'show_bookmark_manager_dialog', 'bookmark_button'),
+    WindowCommand('cmd', '打开命令提示符', 'open_cmd_current_tab', 'cmd_button'),
+    WindowCommand('powershell', '打开 PowerShell', 'open_powershell_current_tab', 'powershell_button'),
+    WindowCommand('git_bash', '打开 Git Bash', 'open_git_bash_current_tab', 'git_bash_button'),
+    WindowCommand('git_log', '打开 TortoiseGit 日志', 'open_tortoisegit_log_current_tab', 'git_log_button'),
+    WindowCommand('git_commit', '打开 TortoiseGit 提交', 'open_tortoisegit_commit_current_tab', 'git_commit_button'),
+    WindowCommand('calculator', '计算器', 'open_calculator', 'calculator_button'),
+    WindowCommand('settings', '设置', 'show_settings_menu', 'settings_button'),
+    WindowCommand('assistant', 'AI 助手面板', 'toggle_chat_panel', 'ai_chat_btn', True),
+    WindowCommand('duplicate_tab', '复制当前标签页', 'duplicate_current_tab'),
+    WindowCommand('close_tab', '关闭当前标签页', 'close_current_tab'),
+    WindowCommand('next_tab', '下一个标签', '_cycle_main_tab', args=(1,)),
+    WindowCommand('prev_tab', '上一个标签', '_cycle_main_tab', args=(-1,)),
+    WindowCommand('switch_tab_number', '', '_select_tab_by_number'),
+    WindowCommand('focus_address_bar', '聚焦地址栏', 'focus_active_address_bar'),
+    WindowCommand('switch_pane', '切换活动分屏面板', 'switch_active_pane'),
+    WindowCommand('swap_split_panes', '交换左右分屏', 'swap_split_panes'),
+    WindowCommand('create_new_file', '在当前目录新建文件...', 'create_new_file_in_current_dir'),
+    WindowCommand('create_new_folder', '在当前目录新建文件夹...', 'create_new_folder_in_current_dir'),
+    WindowCommand('command_palette', '查找功能', 'show_command_palette'),
+    WindowCommand('quick_open', '快速打开...', 'show_quick_open'),
+    WindowCommand('color_theme', '颜色主题...', 'show_color_theme_picker'),
+    WindowCommand('quick_find_current_dir', '检索当前目录文件夹/文件名', 'quick_find_in_current_directory'),
+    WindowCommand('frequent_dirs', '常用目录...', 'show_frequent_dirs'),
+    WindowCommand('go_up', '返回上级目录', 'go_up_current_tab'),
+    WindowCommand('refresh', '刷新当前路径', 'refresh_current_tab'),
+    WindowCommand('add_bookmark', '添加当前路径到书签', 'add_current_tab_bookmark'),
+    WindowCommand('quick_copy', '快速复制选中项（后台）', 'quick_copy_selected_items_for_background_paste'),
+    WindowCommand('quick_paste', '快速粘贴到当前目录（后台）', 'quick_paste_to_current_directory'),
+    WindowCommand('quick_delete', '强制删除', 'quick_delete_selected_items'),
+    WindowCommand('swap_filenames', '互换两个文件的名称（保留扩展名）', 'swap_selected_filenames'),
+    WindowCommand('copy_to_other_pane', '复制选中项到另一侧', 'copy_selection_to_other_pane'),
+    WindowCommand('move_to_other_pane', '移动选中项到另一侧', 'move_selection_to_other_pane'),
+    WindowCommand('undo_file_op', '撤销上次文件操作', 'undo_last_file_operation'),
+    WindowCommand('folder_size', '计算选中文件夹大小', 'calculate_selected_folder_size'),
+    WindowCommand('cancel_file_op', '取消后台复制/删除', 'quick_cancel_background_file_operation'),
+    WindowCommand('copy_filename', '复制选中文件名（含后缀）', 'copy_selected_filename', kwargs=(('mode', 'filename'),)),
+    WindowCommand('copy_filepath', '复制文件路径\\文件名', 'copy_selected_filename', kwargs=(('mode', 'path'),)),
+    WindowCommand('screenshot', '屏幕截图', 'start_screenshot'),
+    WindowCommand('preview', '', '_preview_selection'),
+    WindowCommand('file_tasks', '文件任务', 'show_file_tasks'),
+    WindowCommand('toggle_file_tasks', '文件任务', 'toggle_file_tasks'),
+    WindowCommand('file_recovery', '文件操作恢复摘要', 'show_file_recovery_summary'),
+    WindowCommand('directory_compare', '目录差异比较...', 'show_directory_compare'),
+    WindowCommand('batch_rename', '批量重命名...', 'preview_batch_rename'),
+    WindowCommand('basket_add', '添加选中项到收集篮', 'add_selection_to_basket'),
+    WindowCommand('basket', '文件收集篮', 'show_file_basket'),
+    WindowCommand('bookmark_bar', '显示书签栏', 'toggle_bookmark_bar'),
+    WindowCommand('sync_browse', '分屏同步浏览', 'toggle_sync_browse'),
+    WindowCommand('workspace', '工作区', 'manage_named_workspaces'),
+    WindowCommand('undo_workspace', '撤销工作区切换', 'undo_workspace_switch'),
+    WindowCommand('configure_external_tools', '配置外部工具...', 'configure_external_tools'),
+    WindowCommand('launch_external_tool', '', '_launch_registered_external_tool'),
+    WindowCommand('pin_title_tool', '', 'toggle_title_tool'),
+    WindowCommand('device_manager', '打开设备管理器', '_open_windows_tool', args=('devmgmt.msc',)),
+    WindowCommand('system_properties', '打开高级系统设置', '_open_windows_tool', args=('SystemPropertiesAdvanced.exe',)),
+    WindowCommand('screenshot_history', '截图历史图库', 'show_screenshot_history'),
+    WindowCommand('permanent_delete', '永久删除选中项...', 'permanently_delete_selected'),
+    WindowCommand('export_diagnostics', '导出崩溃诊断包...', 'export_diagnostics'),
+    WindowCommand('check_updates', '检查更新...', 'check_for_updates', kwargs=(('manual', True),)),
+    WindowCommand('about', '关于 TabEx...', 'show_about'),
+    WindowCommand('pin_tab', '固定标签', 'pin_tab'),
+    WindowCommand('unpin_tab', '取消固定', 'unpin_tab'),
+    WindowCommand('bookmark_tab', '添加书签', 'add_tab_bookmark'),
+    WindowCommand('open_bookmark', '', 'open_bookmark_node'),
+    WindowCommand('delete_bookmark', '🗑️ 删除书签', 'confirm_delete_bookmark'),
+    WindowCommand('rename_bookmark_group', '重命名分组', 'rename_group_bookmark'),
+    WindowCommand('toggle_bookmark_group', '', 'toggle_group_collapsed'),
+    WindowCommand('close_bookmark_group_tabs', '关闭该分组标签页', 'close_group_tabs'),
+    WindowCommand('keep_bookmark_group_tabs', '仅保留当前分组标签页', 'keep_only_current_group_tabs'),
+    WindowCommand('tab_auto_refresh', '', 'toggle_tab_auto_refresh'),
+    WindowCommand('copy_tab_path', '复制路径', 'copy_tab_path'),
+    WindowCommand('copy_tab_folder_name', '复制文件夹名', 'copy_tab_folder_name'),
+    WindowCommand('terminal_at_path', '在此处打开终端', 'open_terminal_at_path'),
+    WindowCommand('duplicate_target_tab', '复制标签', 'duplicate_tab'),
+    WindowCommand('move_target_tab', '', 'move_tab_to_other_group'),
+    WindowCommand('rename_tab_group', '命名分组...', 'rename_tab_group'),
+    WindowCommand('fold_tab_group', '', 'set_tab_group_collapsed'),
+    WindowCommand('ungroup_tab', '取消分组', 'ungroup_tab_group'),
+    WindowCommand('close_tab_group', '关闭该分组', 'close_tab_group'),
+    WindowCommand('close_other_tabs', '关闭其他标签', 'close_other_tabs'),
+    WindowCommand('close_tabs_to_right', '关闭右侧标签', 'close_tabs_to_right'),
+)
+
+
+COMMANDS_BY_ID = {command.id: command for command in WINDOW_COMMANDS}
+COMMANDS_BY_BUTTON = {command.button: command for command in WINDOW_COMMANDS if command.button}
+
+
+def execute_window_command(window, command_id, *args):
+    command = COMMANDS_BY_ID[command_id]
+    return getattr(window, command.method)(*command.args, *args, **dict(command.kwargs))
+
+
+def bind_command_action(window, action, command_id, *args, use_checked=False):
+    action.setProperty('command_id', command_id)
+    action.triggered.connect(lambda checked=False: execute_window_command(
+        window, command_id, *args, *((checked,) if use_checked else ())))
+    return action
+
+
+def add_command_action(window, menu, command_id, *args, label=None, show_hotkey=True, use_checked=False):
+    from .hotkeys import _HOTKEY_ENABLE_KEYS, _hotkey_hint
+    text = tr(COMMANDS_BY_ID[command_id].label) if label is None else label
+    has_hotkey = show_hotkey and command_id in _HOTKEY_ENABLE_KEYS
+    action = menu.addAction(_hotkey_hint(window.config, text, command_id) if has_hotkey else text)
+    if has_hotkey:
+        action.setProperty('command_label', text)
+    return bind_command_action(window, action, command_id, *args, use_checked=use_checked)
+
+
+def action_command_key(action, label):
+    return action.property('command_key') or action.property('command_id') or command_key(label)
+
+
+def refresh_menu_hotkeys(window, menu):
+    from .hotkeys import _hotkey_hint
+    for action in menu.actions():
+        submenu = action.menu()
+        if submenu is not None:
+            refresh_menu_hotkeys(window, submenu)
+        elif (label := action.property('command_label')) is not None:
+            action.setText(_hotkey_hint(window.config, label, action.property('command_id')))
+
+
+def bind_command_button(window, button, command_id):
+    button.clicked.connect(lambda _checked=False: execute_window_command(window, command_id))
+
+
+def bind_window_button(window, name, button=None):
+    command = COMMANDS_BY_BUTTON[name]
+    if button is None:
+        button = getattr(window, name)
+    bind_command_button(window, button, command.id)
 
 
 def menu_commands(menu, prefix=''):
@@ -352,7 +508,9 @@ class CommandPalette(QDialog):
             name, keys = split_hotkey(label)
             match = fuzzy_match(query, name, ' '.join((label, action.toolTip() or '', keys)))
             if match is not None:
-                found.append((rank_of.get(command_key(label)), match[0], order, label, name, keys, match[1], action))
+                key = action_command_key(action, label)
+                found.append((rank_of.get(key, rank_of.get(command_key(label))), match[0], order, label, name, keys,
+                              match[1], action))
         recent = sorted((entry for entry in found if entry[0] is not None), key=lambda entry: entry[0])
         others = [entry for entry in found if entry[0] is None]
         if query.strip():

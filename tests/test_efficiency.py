@@ -240,7 +240,7 @@ class CompareAndBasketTests(QtTests):
         self.owner.config = {}
         self.owner.get_active_pane = lambda: types.SimpleNamespace(current_path=str(self.target))
         self.panel = FileTaskPanel(self.owner)
-        self.owner.get_file_task_panel = lambda: self.panel
+        self.owner.get_file_task_service = lambda: self.panel.service
         self.owner.show_file_tasks = Mock()
         self.owner.add_paths_to_basket = Mock()
         self.addCleanup(self.owner.deleteLater)
@@ -271,17 +271,16 @@ class CompareAndBasketTests(QtTests):
         dialog.difference_filter.setCurrentIndex(dialog.difference_filter.findData('other'))
         self.assertFalse(rows[2].isHidden())
 
-    def test_task_panel_prunes_oldest_finished_records_only(self):
-        self.panel.max_finished_records = 2
-        records = []
-        for index, done in enumerate((True, True, False, True)):
-            row = QTreeWidgetItem([str(index)])
-            self.panel.table.addTopLevelItem(row)
-            records.append({'row': row, 'done': done, 'worker': None})
-        self.panel.records = list(records)
-        self.panel._prune_finished_records(keep=records[3])
-        self.assertEqual(self.panel.records, [records[1], records[2], records[3]])
-        self.assertEqual(self.panel.table.topLevelItemCount(), 3)
+    def test_task_service_prunes_oldest_finished_records(self):
+        service = self.panel.service
+        service.max_finished_records = 2
+        keys = []
+        for _ in range(3):
+            service.start_task('copy', [str(self.left / 'same.txt')], str(self.target))
+            keys.append(service.records[-1]['id'])
+            self.wait_for(lambda: not service.has_running_tasks())
+        self.assertEqual([record['id'] for record in service.records], keys[1:])
+        self.assertEqual(self.panel.table.topLevelItemCount(), 2)
 
     def test_comparison_roots_stay_bound_through_confirmation_and_restart(self):
         d = DirectoryCompareDialog(self.owner, str(self.left), str(self.right))

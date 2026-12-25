@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (
 )
 
 from . import theme as _theme
+from .commands import bind_command_button, bind_window_button
 from .constants import ENABLE_AI_MCP
 from .hotkeys import _toolbar_hotkey_tooltip
 from .i18n import tr
@@ -234,14 +235,14 @@ class TitlebarMixin:
         self.git_log_button = QPushButton("🐢")
         self.git_log_button.setToolTip(tr("打开 TortoiseGit 日志"))
         self.git_log_button.setFixedSize(btn_size, btn_size)
-        self.git_log_button.clicked.connect(self.open_tortoisegit_log_current_tab)
+        bind_window_button(self, 'git_log_button')
         titlebar_layout.addWidget(self.git_log_button)
         
         # Git Commit 按钮
         self.git_commit_button = QPushButton("📤")
         self.git_commit_button.setToolTip(tr("打开 TortoiseGit 提交窗口"))
         self.git_commit_button.setFixedSize(btn_size, btn_size)
-        self.git_commit_button.clicked.connect(self.open_tortoisegit_commit_current_tab)
+        bind_window_button(self, 'git_commit_button')
         titlebar_layout.addWidget(self.git_commit_button)
 
         # Git 与终端/工具按钮组之间的分隔线
@@ -257,25 +258,25 @@ class TitlebarMixin:
         self.cmd_button = QPushButton("CMD")
         self.cmd_button.setToolTip(tr("在当前标签页路径打开 cmd"))
         self.cmd_button.setFixedSize(btn_size, btn_size)
-        self.cmd_button.clicked.connect(self.open_cmd_current_tab)
+        bind_window_button(self, 'cmd_button')
         titlebar_layout.addWidget(self.cmd_button)
 
         self.powershell_button = QPushButton("PS")
         self.powershell_button.setToolTip(tr("在当前标签页路径打开 PowerShell"))
         self.powershell_button.setFixedSize(btn_size, btn_size)
-        self.powershell_button.clicked.connect(self.open_powershell_current_tab)
+        bind_window_button(self, 'powershell_button')
         titlebar_layout.addWidget(self.powershell_button)
 
         self.git_bash_button = QPushButton("GB")
         self.git_bash_button.setToolTip(tr("在当前标签页路径打开 Git Bash"))
         self.git_bash_button.setFixedSize(btn_size, btn_size)
-        self.git_bash_button.clicked.connect(self.open_git_bash_current_tab)
+        bind_window_button(self, 'git_bash_button')
         titlebar_layout.addWidget(self.git_bash_button)
 
         self.calculator_button = QPushButton("CAL")
         self.calculator_button.setToolTip(tr("打开计算器"))
         self.calculator_button.setFixedSize(btn_size, btn_size)
-        self.calculator_button.clicked.connect(self.open_calculator)
+        bind_window_button(self, 'calculator_button')
         titlebar_layout.addWidget(self.calculator_button)
 
         
@@ -293,7 +294,7 @@ class TitlebarMixin:
         self.back_button = QPushButton("◀")
         self.back_button.setToolTip(_toolbar_hotkey_tooltip(self, 'back_button'))
         self.back_button.setFixedSize(btn_size, btn_size)
-        self.back_button.clicked.connect(self.go_back_current_tab)
+        bind_window_button(self, 'back_button')
         self.back_button.setEnabled(False)
         titlebar_layout.addWidget(self.back_button)
         
@@ -301,7 +302,7 @@ class TitlebarMixin:
         self.forward_button = QPushButton("▶")
         self.forward_button.setToolTip(_toolbar_hotkey_tooltip(self, 'forward_button'))
         self.forward_button.setFixedSize(btn_size, btn_size)
-        self.forward_button.clicked.connect(self.go_forward_current_tab)
+        bind_window_button(self, 'forward_button')
         self.forward_button.setEnabled(False)
         titlebar_layout.addWidget(self.forward_button)
         
@@ -309,14 +310,14 @@ class TitlebarMixin:
         self.add_tab_button = QPushButton("+")
         self.add_tab_button.setToolTip(_toolbar_hotkey_tooltip(self, 'add_tab_button'))
         self.add_tab_button.setFixedSize(btn_size, btn_size)
-        self.add_tab_button.clicked.connect(self.add_new_tab)
+        bind_window_button(self, 'add_tab_button')
         titlebar_layout.addWidget(self.add_tab_button)
         
         # 恢复标签页按钮
         self.reopen_tab_button = QPushButton("↺")
         self.reopen_tab_button.setToolTip(_toolbar_hotkey_tooltip(self, 'reopen_tab_button'))
         self.reopen_tab_button.setFixedSize(btn_size, btn_size)
-        self.reopen_tab_button.clicked.connect(self.reopen_closed_tab)
+        bind_window_button(self, 'reopen_tab_button')
         self.reopen_tab_button.setEnabled(False)
         titlebar_layout.addWidget(self.reopen_tab_button)
 
@@ -335,7 +336,7 @@ class TitlebarMixin:
         self.search_button = QPushButton("⌕")
         self.search_button.setToolTip(_toolbar_hotkey_tooltip(self, 'search_button'))
         self.search_button.setFixedSize(btn_size, btn_size)
-        self.search_button.clicked.connect(self.show_search_dialog)
+        bind_window_button(self, 'search_button')
         titlebar_layout.addWidget(self.search_button)
 
         self.workspace_tools_button = QToolButton(self)
@@ -360,7 +361,7 @@ class TitlebarMixin:
         self.file_tasks_button = QToolButton(self)
         self.file_tasks_button.setFixedSize(int(64 * self.dpi_scale), btn_size)
         self.file_tasks_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.file_tasks_button.clicked.connect(self.toggle_file_tasks)
+        bind_command_button(self, self.file_tasks_button, 'toggle_file_tasks')
         titlebar_layout.addWidget(self.file_tasks_button)
         self._update_task_indicator()
 
@@ -368,7 +369,7 @@ class TitlebarMixin:
         self.insert_group_btn = QPushButton("☰")
         self.insert_group_btn.setToolTip(_toolbar_hotkey_tooltip(self, 'insert_group_btn'))
         self.insert_group_btn.setFixedSize(btn_size, btn_size)
-        self.insert_group_btn.clicked.connect(self.insert_tab_group_marker)
+        bind_window_button(self, 'insert_group_btn')
         titlebar_layout.addWidget(self.insert_group_btn)
         
         # 分屏对比按钮（切换右侧第二个独立浏览面板）
@@ -376,13 +377,13 @@ class TitlebarMixin:
         self.split_view_btn.setToolTip(_toolbar_hotkey_tooltip(self, 'split_view_btn'))
         self.split_view_btn.setFixedSize(btn_size, btn_size)
         self.split_view_btn.setCheckable(True)
-        self.split_view_btn.clicked.connect(self.toggle_split_view)
+        bind_window_button(self, 'split_view_btn')
         titlebar_layout.addWidget(self.split_view_btn)
         
         # 书签管理按钮
         bookmark_btn = QPushButton("★")
         bookmark_btn.setToolTip(tr("书签管理"))
-        bookmark_btn.clicked.connect(self.show_bookmark_manager_dialog)
+        bind_window_button(self, 'bookmark_button', bookmark_btn)
         titlebar_layout.addWidget(bookmark_btn)
 
         # 系统设置与 AI 分隔线
@@ -397,14 +398,14 @@ class TitlebarMixin:
         # 设置按钮
         settings_btn = QPushButton("⚙")
         settings_btn.setToolTip(tr("设置"))
-        settings_btn.clicked.connect(self.show_settings_menu)
+        bind_window_button(self, 'settings_button', settings_btn)
         titlebar_layout.addWidget(settings_btn)
 
         # AI 助手面板切换按钮
         self.ai_chat_btn = QPushButton("🤖")
         self.ai_chat_btn.setToolTip(tr("AI 助手面板"))
         self.ai_chat_btn.setCheckable(True)
-        self.ai_chat_btn.clicked.connect(self.toggle_chat_panel)
+        bind_window_button(self, 'ai_chat_btn')
         # 初始化时同步按钮状态
         chat_config = self.config.get("ai_chat", {})
         panel_visible = chat_config.get("panel_visible", False)

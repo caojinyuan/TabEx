@@ -20,11 +20,10 @@ from PyQt5.QtWidgets import (
 
 from . import theme as _theme
 from .i18n import tr
-from .debuglog import _diagnostic_event
 from .system import format_file_size
 from .widgets import show_toast
-from .search import _search_cache, _SearchCancelled, _SearchResultQueue
-from .undo_journal import UndoJournal
+from .search import _SearchCancelled, _SearchResultQueue
+from .file_task_service import FileTaskService
 
 
 
@@ -874,20 +873,16 @@ class FileBatchOpWorker(QThread):
 class FileTaskPanel(QDialog):
     tasks_changed = pyqtSignal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, service=None):
         super().__init__(parent)
         self._owner = parent
         self.setWindowTitle(tr("文件任务"))
         self.resize(960, 420)
         if '_theme' in globals():
             _theme.bind_style(self, _theme.DIALOG_CSS)
-        self.records = []
-        self.max_running_tasks = 2
-        self.max_finished_records = 50
-        self.journal = UndoJournal()
-        self._recovery_store = None
-        self._recovery_rows = {}
-        self.speed_limit = 0  # 字节/秒，0 = 不限；应用到所有复制/移动任务
+        self.service = service if service is not None else FileTaskService(worker_factory=FileBatchOpWorker)
+        self.journal = self.service.journal
+        self._rows = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
@@ -953,7 +948,61 @@ class FileTaskPanel(QDialog):
         QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self.toggle_pause_selected)
         QShortcut(QKeySequence(Qt.Key_Delete), self.table, activated=self.cancel_selected)
         QShortcut(QKeySequence(Qt.Key_Return), self.table, activated=self.open_selected_location)
+        self.service.changed.connect(self._sync_records)
+        if service is None:
+            self.service.finished.connect(self._notify_task_result)
+        self._sync_records()
+
+    @property
+    def records(self):
+        return self.service.records
+
+    def row_for(self, record):
+        return self._rows.get(record['id'])
+
+    def _sync_records(self):
+        self._sync_speed_limit()
+        active = {record['id'] for record in self.records}
+        for key in self._rows.keys() - active:
+            row = self._rows.pop(key)
+            self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(row))
+        for record in self.records:
+            row = self.row_for(record)
+            if row is None:
+                op = record['op']
+                names = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'shell_delete': '回收站',
+                         'permanent_delete': '永久删除', 'force_delete': '强制删除', 'restore': '撤销', 'rename': '重命名'}
+                name = '撤销' if record['undo'] else names.get(op, op)
+                paths = record['paths'] + ([record['destination']] if record['destination'] else [])
+                location = record['destination'] or next(iter(paths), '')
+                row = QTreeWidgetItem([tr(name), location, '', ''])
+                row.setData(0, Qt.UserRole, record['id'])
+                row.setToolTip(1, '\n'.join(paths))
+                self._rows[record['id']] = row
+                self.table.addTopLevelItem(row)
+            if record['completed']:
+                summary = record['summary']
+                icon = {'已取消': QStyle.SP_BrowserStop, '全部成功': QStyle.SP_DialogApplyButton}.get(
+                    record['result_state'], QStyle.SP_MessageBoxWarning)
+                row.setText(2, summary)
+                row.setIcon(2, self.style().standardIcon(icon))
+                row.setText(3, record['final_progress'])
+                row.setToolTip(2, '\n'.join([summary, *record['errors']]))
+            else:
+                worker = record['worker']
+                state = ('取消中' if worker._cancel_requested else '已暂停' if worker.paused
+                         else '运行中' if record['started'] else '排队中')
+                row.setText(2, tr(state))
+        if self.table.currentItem() is None and self.table.topLevelItemCount():
+            self.table.setCurrentItem(self.table.topLevelItem(0))
+        if self.service.has_running_tasks():
+            if not self.timer.isActive():
+                self.timer.start()
+            self.refresh_progress()
+        else:
+            self.timer.stop()
         self._update_controls()
+        self.tasks_changed.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1016,78 +1065,56 @@ class FileTaskPanel(QDialog):
         if path and owner is not None and hasattr(owner, 'add_new_tab'):
             owner.add_new_tab(path)
 
+    @property
+    def max_running_tasks(self):
+        return self.service.max_running
+
+    @max_running_tasks.setter
+    def max_running_tasks(self, value):
+        self.service.max_running = value
+
     def task_counts(self):
-        running = sum(not record['done'] for record in self.records)
-        failed = sum(bool(record['failed'] or record['errors']) and not record.get('cancelled', False)
-                     for record in self.records)
-        return running, failed
+        return self.service.counts()
 
     def task_item_counts(self):
-        return (sum(record.get('ok_count', 0) for record in self.records),
-                sum(record.get('fail_count', 0) for record in self.records))
+        return self.service.item_counts()
 
     def set_speed_limit(self, bytes_per_s, persist=True):
-        self.speed_limit = max(0, int(bytes_per_s or 0))
+        self.service.set_speed_limit(bytes_per_s)
+        limit = self.service.speed_limit
         owner = self._owner
         config = getattr(owner, 'config', None)
-        if persist and isinstance(config, dict) and config.get('file_op_speed_limit') != self.speed_limit:
-            config['file_op_speed_limit'] = self.speed_limit
+        if persist and isinstance(config, dict) and config.get('file_op_speed_limit') != limit:
+            config['file_op_speed_limit'] = limit
             if hasattr(owner, 'save_config'):
                 owner.save_config()
-        index = self.speed_combo.findData(self.speed_limit)
+        self._sync_speed_limit()
+
+    def _sync_speed_limit(self):
+        index = self.speed_combo.findData(self.service.speed_limit)
         if index >= 0 and index != self.speed_combo.currentIndex():
             self.speed_combo.blockSignals(True)
             self.speed_combo.setCurrentIndex(index)
             self.speed_combo.blockSignals(False)
-        for record in self.records:
-            if record['worker'] is not None:
-                record['worker'].max_bytes_per_s = self.speed_limit
+
 
     def toggle_pause_selected(self):
         record = self.selected_record()
         worker = record['worker'] if record else None
         if worker is None or record.get('completed'):
             return
-        if worker.paused:
-            worker.resume()
-            record['row'].setText(2, tr("运行中") if record.get('started', True) else tr("排队中"))
-        else:
-            worker.pause()
-            record['row'].setText(2, tr("已暂停"))
-        self._update_controls()
-        self.tasks_changed.emit()
+        self.service.pause_records([record], not worker.paused)
 
     def pause_all(self, paused=True):
-        for record in self.records:
-            worker = record['worker']
-            if worker is None or record.get('completed'):
-                continue
-            (worker.pause if paused else worker.resume)()
-            record['row'].setText(2, tr("已暂停") if paused else tr("运行中"))
-        self._update_controls()
-        self.tasks_changed.emit()
+        self.service.pause_records(self.records, paused)
 
     def attach_recovery_store(self, store):
-        self._recovery_store = store
-        self._recovery_rows = store.read({})
-        for entry in self._recovery_rows.values():
-            if not isinstance(entry, dict) or entry.get('state') not in ('queued', 'running'):
-                continue
-            entry['state'] = 'interrupted'
-        self._save_recovery_rows()
-
-    def _save_recovery_rows(self):
-        if self._recovery_store is not None:
-            finished = [key for key, value in self._recovery_rows.items()
-                        if not isinstance(value, dict) or value.get('state') not in ('queued', 'running')]
-            for key in finished[:-50]:
-                self._recovery_rows.pop(key, None)
-            self._recovery_store.save(self._recovery_rows)
+        self.service.attach_recovery_store(store)
 
     def show_recovery_summary(self):
         from PyQt5.QtWidgets import QMessageBox
         lines = []
-        for entry in reversed(list(self._recovery_rows.values())):
+        for entry in reversed(list(self.service.recovery_rows.values())):
             if not isinstance(entry, dict) or entry.get('state') not in ('interrupted', 'incomplete', 'done'):
                 continue
             if entry['state'] == 'interrupted':
@@ -1116,221 +1143,40 @@ class FileTaskPanel(QDialog):
         box.deleteLater()
 
     def start_undo(self, entry, action, payload):
-        if any(record.get('undo_id') == entry.id and not record['done'] for record in self.records):
-            return
-        options = {'undo': True, 'undo_guard': (entry, action, payload)}
-        if action == 'rename':
-            return self.start_task('rename', list(payload), rename_plan=payload, restore_after=entry.replaced, **options)
-        if action == 'recycle' and payload:
-            return self.start_task('delete', payload, restore_after=entry.replaced, **options)
-        targets = payload if action == 'restore' else entry.replaced
-        return self.start_task('restore', [path for path, _ in targets], restore_targets=targets, **options)
+        return self.service.start_undo(entry, action, payload)
 
-    def start_task(self, op_type, paths, destination=None, max_workers=0, tab=None, rename_plan=None,
-                   conflict_actions=None, resume_state=None, undo=False, restore_targets=None,
-                   restore_after=None, record_undo=True, undo_guard=None):
-        worker = FileBatchOpWorker(op_type, paths, destination, self, max_workers=max_workers, resume_state=resume_state)
-        worker.rename_plan = dict(rename_plan or {})
-        worker.conflict_actions = dict(conflict_actions or {})
-        worker.restore_targets = list(restore_targets or ())
-        worker.restore_after = list(restore_after or ())
-        worker.undo_guard = undo_guard
-        worker.max_bytes_per_s = self.speed_limit
-        operation_name = {'copy': '复制', 'move': '移动', 'delete': '回收站', 'shell_delete': '回收站', 'permanent_delete': '永久删除',
-                          'force_delete': '强制删除', 'restore': '撤销',
-                          'rename': '撤销' if undo else '重命名'}
-        if undo:
-            operation_name.update({'move': '撤销', 'delete': '撤销'})
-        location = destination or (paths[0] if paths else '')
-        row = QTreeWidgetItem([tr(operation_name.get(op_type, op_type)), location, tr("运行中"), ''])
-        row.setToolTip(1, '\n'.join(paths) + ('\n' + destination if destination else ''))
-        record = {'worker': worker, 'row': row, 'op': op_type, 'paths': list(paths),
-                  'destination': destination, 'max_workers': max_workers, 'errors': [],
-              'failed': [], 'done': False, 'completed': False, 'cancelled': False,
-              'rename_plan': worker.rename_plan, 'conflict_actions': worker.conflict_actions,
-              'retry_paths': [], 'resume_state': worker.copy_state, 'started': False,
-              'moved': [], 'undo': bool(undo), 'record_undo': bool(record_undo) and not undo,
-              'tab': tab, 'undo_id': undo_guard[0].id if undo_guard else None}
-        if self._recovery_store is not None:
-            record['recovery_id'] = key = uuid.uuid4().hex
-            self._recovery_rows[key] = {'operation': op_type, 'destination': destination,
-                                        'paths': list(paths), 'state': 'queued'}
-            self._save_recovery_rows()
-        row.setData(0, Qt.UserRole, len(self.records))
-        self.records.append(record)
-        self.table.addTopLevelItem(row)
-        self.table.setCurrentItem(row)
-        _diagnostic_event('file_task_start', f'operation={op_type} items={len(paths)}')
-        worker.completed.connect(self.task_completed)
-        worker.finished.connect(self.thread_finished)
-        if tab is not None:
-            worker.completed.connect(tab._on_file_batch_op_finished)
-        self.timer.start()
-        row.setText(2, tr("排队中"))
-        self._start_queued_tasks()
-        self._update_controls()
-        self.tasks_changed.emit()
+    def start_task(self, *args, **kwargs):
+        worker = self.service.start_task(*args, **kwargs)
+        self.select_record(self.records[-1])
         return worker
 
-    def _start_queued_tasks(self):
-        active = sum(record.get('started', True) and not record['done'] for record in self.records)
-        for record in self.records:
-            if active >= self.max_running_tasks:
-                break
-            if not record['done'] and not record.get('started', True):
-                record['started'] = True
-                record['row'].setText(2, tr("运行中"))
-                if record.get('recovery_id'):
-                    self._recovery_rows[record['recovery_id']]['state'] = 'running'
-                    self._save_recovery_rows()
-                record['worker'].start()
-                active += 1
-
-    def task_completed(self, op_type, ok_count, fail_count, errors):
-        from PyQt5.QtWidgets import QStyle
-        _search_cache.clear()
-        _diagnostic_event('file_task_complete', f'operation={op_type} ok={ok_count} failed={fail_count}')
-        worker = self.sender()
-        record = next((entry for entry in self.records if entry['worker'] is worker), None)
-        if record is None:
-            return
-        record['errors'] = list(errors)
-        record['ok_count'] = ok_count
-        record['fail_count'] = fail_count
-        record['failed'] = list(worker.failed_paths)
-        record['retry_paths'] = list(worker.retry_paths)
-        record['moved'] = [] if record.get('undo') else list(getattr(worker, 'moved', ()))
-        record['completed'] = True
-        self._journal_task(record, worker)
-        if getattr(worker, 'undo_guard', None):
-            entry, action, payload = worker.undo_guard
-            completed = set(worker._completed_sources)
-            restored = set(getattr(worker, 'restored_after', ()))
-            if action == 'recycle':
-                completed.update(item['path'] for item in entry.items if item['path'] not in payload)
-                if not payload:
-                    restored.update(completed)
-            self.journal.settle(entry, completed, restored)
-            record['retry_paths'] = []  # Retry via the reduced journal entry, with fresh validation.
-        record['cancelled'] = worker.cancelled
-        if worker.cancelled:
-            state, icon = tr('已取消'), QStyle.SP_BrowserStop
-        elif fail_count or errors:
-            state = tr('部分失败') if ok_count else tr('失败')
-            icon = QStyle.SP_MessageBoxWarning
-        else:
-            state, icon = tr('全部成功'), QStyle.SP_DialogApplyButton
-        summary = tr("{}：成功 {} 项，失败 {} 项").format(state, ok_count, fail_count)
-        if getattr(worker, 'skipped_count', 0):
-            summary += tr("，跳过 {} 项").format(worker.skipped_count)
-        if getattr(worker, 'reboot_paths', None):
-            summary += tr("，{} 个被占用的项目将在重启后删除").format(len(worker.reboot_paths))
-        record['summary'] = summary
-        if record.get('recovery_id'):
-            saved = self._recovery_rows[record['recovery_id']]
-            saved.update(state='incomplete' if errors or fail_count or worker.cancelled else 'done',
-                         summary=summary, remaining=list(worker.retry_paths),
-                         completed=sorted(worker._completed_sources),
-                         replaced=[path for path, _ in worker.replaced])
-            self._save_recovery_rows()
-        record['row'].setText(2, summary)
-        record['row'].setIcon(2, self.style().standardIcon(icon))
-        record['row'].setText(3, format_file_size(worker.bytes_done) if op_type == 'copy' else str(worker.done_units))
-        record['row'].setToolTip(2, summary + ('\n' + '\n'.join(errors) if errors else ''))
-        self._update_controls()
-        self.tasks_changed.emit()
-
-    def thread_finished(self):
-        worker = self.sender()
-        finished_record = None
-        for record in self.records:
-            if record['worker'] is worker:
-                record['done'] = True
-                record['worker'] = None
-                record['tab'] = None
-                finished_record = record
-                break
-        worker.deleteLater()
-        self._prune_finished_records(keep=finished_record)
-        self._start_queued_tasks()
-        if not self.has_running_tasks():
-            self.timer.stop()
-        self._update_controls()
-        self.tasks_changed.emit()
-        if finished_record is not None:
-            self._notify_task_result(finished_record)
-
-    def _prune_finished_records(self, keep=None):
-        """长时间运行时已完成任务（含完整路径列表、错误与续传状态）会无限累积，只保留最近若干条。"""
-        finished = [record for record in self.records if record['done']]
-        excess = len(finished) - self.max_finished_records
-        for record in [record for record in finished if record is not keep][:max(0, excess)]:
-            self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(record['row']))
-            self.records.remove(record)
+    def select_record(self, record):
+        row = self.row_for(record)
+        if row is not None:
+            self.table.setCurrentItem(row)
 
     def _notify_task_result(self, record):
-        owner = self._owner
-        if owner is None or self.isVisible():
+        if self._owner is None or self.isVisible():
             return
 
         def show_record():
-            if record in self.records:
-                self.table.setCurrentItem(record['row'])
-                if hasattr(owner, 'show_file_tasks'):
-                    owner.show_file_tasks()
-                else:
-                    self.show()
-                    self.raise_()
+            self.select_record(record)
+            if hasattr(self._owner, 'show_file_tasks'):
+                self._owner.show_file_tasks()
+            else:
+                self.show()
+                self.raise_()
 
-        if record['errors'] or record['cancelled']:
-            show_toast(owner, tr('文件任务'), record.get('summary', ''), level='warning',
-                       action_text=tr('查看任务') if record['cancelled'] else tr('查看失败项 / 重试'),
-                       action=show_record)
-        elif record.get('undo_entry') and hasattr(owner, 'undo_last_file_operation'):
-            entry_id = record['undo_entry']
-            show_toast(owner, tr('文件任务'), record.get('summary', ''), level='success',
-                       action_text=tr('撤销'), action=lambda: owner.undo_last_file_operation(entry_id))
-        else:
-            path = record['destination'] or (os.path.dirname(record['paths'][0]) if record['paths'] else '')
-            action = (lambda: owner.add_new_tab(path)) if path and hasattr(owner, 'add_new_tab') else show_record
-            show_toast(owner, tr('文件任务'), record.get('summary', ''), level='success',
-                       action_text=tr('打开位置') if path and hasattr(owner, 'add_new_tab') else tr('查看任务'),
-                       action=action)
-
-    def _journal_task(self, record, worker):
-        """把完成的任务登记到统一撤销记录。"""
-        op = record['op']
-        if op == 'permanent_delete' or op == 'force_delete':
-            self.journal.discard_paths(list(getattr(worker, '_completed_sources', ())))
-            return
-        if not record.get('record_undo'):
-            return
-        entry = None
-        replaced = list(getattr(worker, 'replaced', ()))
-        if op == 'copy':
-            entry = self.journal.record_copy(list(worker.created), replaced=replaced)
-        elif op in ('move', 'rename'):
-            entry = self.journal.record_moves(list(worker.moved), kind=op, replaced=replaced)
-        elif op in ('delete', 'shell_delete'):
-            if worker.recycled:
-                entry = self.journal.record('recycle', [{'path': path, 'since': since}
-                                                        for path, since in worker.recycled])
-        record['undo_entry'] = entry.id if entry is not None else None
+        notify_file_task_result(self._owner, record, show_record)
 
     def has_running_tasks(self):
-        return any(not entry['done'] for entry in self.records)
+        return self.service.has_running_tasks()
 
     def running_records(self, tab=None):
-        """仍在运行或排队、且尚未请求取消的任务；指定 tab 时只返回该标签发起的任务。"""
-        return [entry for entry in self.records
-                if not entry['done'] and entry['worker'] is not None and not entry.get('completed')
-                and not entry['worker']._cancel_requested and (tab is None or entry.get('tab') is tab)]
+        return self.service.running_records(tab)
 
     def cancel_records(self, records):
-        for record in records:
-            self.table.setCurrentItem(record['row'])
-            self.cancel_selected()
-        return bool(records)
+        return self.service.cancel_records(records)
 
     def last_undoable_record(self):
         """兼容旧接口：最近一次仍可撤销的重命名/移动任务。"""
@@ -1342,10 +1188,9 @@ class FileTaskPanel(QDialog):
     def refresh_progress(self):
         for record in self.records:
             worker = record['worker']
-            if worker is None or record['done'] or not record.get('started', True):
+            if worker is None or record['completed'] or not record['started']:
                 continue
-            if worker.paused:
-                record['row'].setText(2, tr("已暂停"))
+            row = self.row_for(record)
             if worker.op_type in ('copy', 'move') and worker.bytes_total:
                 elapsed = max(0.1, worker.active_seconds())
                 speed = worker.bytes_done / elapsed
@@ -1355,25 +1200,21 @@ class FileTaskPanel(QDialog):
                     remaining = max(0, worker.bytes_total - worker.bytes_done)
                     if speed > 0 and remaining and elapsed > 1.5:
                         text += "  " + tr("剩余 {}").format(_format_duration(remaining / speed))
-                record['row'].setText(3, text)
+                row.setText(3, text)
             else:
-                record['row'].setText(3, f"{worker.done_units} / {worker.total_units}")
+                row.setText(3, f"{worker.done_units} / {worker.total_units}")
 
     def selected_record(self):
         row = self.table.currentItem()
-        return next((entry for entry in self.records if entry['row'] is row), None)
+        key = row.data(0, Qt.UserRole) if row is not None else None
+        return next((entry for entry in self.records if entry['id'] == key), None)
 
     def cancel_selected(self):
         record = self.selected_record()
-        if record and record['worker'] and not record.get('completed'):
-            record['worker'].request_cancel()
-            record['row'].setText(2, tr("取消中"))
-            if record['op'] == 'shell_delete' and record.get('started'):
+        if record:
+            shell_delete = record['op'] == 'shell_delete' and record['started']
+            if self.service.cancel_records([record]) and shell_delete:
                 show_toast(self, tr("提示"), tr("请在系统删除进度窗口暂停或取消当前项目"), level="info")
-            if not record.get('started', True):
-                record['started'] = True
-                record['worker'].start()
-            self._update_controls()
 
     def retry_selected(self):
         record = self.selected_record()
@@ -1386,9 +1227,8 @@ class FileTaskPanel(QDialog):
         if QMessageBox.question(self, tr("继续剩余项"), '\n'.join(remaining),
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        self.start_task(record['op'], remaining, record['destination'], record['max_workers'],
-                rename_plan=record['rename_plan'], conflict_actions=record.get('conflict_actions'),
-                resume_state=record.get('resume_state'))
+        if self.service.retry(record) is not None:
+            self.select_record(self.records[-1])
 
     def show_errors(self):
         record = self.selected_record()
@@ -1396,18 +1236,29 @@ class FileTaskPanel(QDialog):
             from PyQt5.QtWidgets import QMessageBox
             box = QMessageBox(self)
             box.setWindowTitle(tr("任务详情"))
-            box.setText(record['row'].text(2))
+            box.setText(record.get('summary', ''))
             box.setDetailedText('\n'.join(record['errors']) or tr("无错误"))
             box.exec_()
             box.deleteLater()
 
     def clear_completed(self):
-        for record in list(self.records):
-            if record['done']:
-                self.table.takeTopLevelItem(self.table.indexOfTopLevelItem(record['row']))
-                self.records.remove(record)
-        self._update_controls()
-        self.tasks_changed.emit()
+        self.service.clear_completed()
+
+
+def notify_file_task_result(owner, record, show_record):
+    if record['errors'] or record['cancelled']:
+        show_toast(owner, tr('文件任务'), record.get('summary', ''), level='warning',
+                   action_text=tr('查看任务') if record['cancelled'] else tr('查看失败项 / 重试'), action=show_record)
+    elif record.get('undo_entry') and hasattr(owner, 'undo_last_file_operation'):
+        entry_id = record['undo_entry']
+        show_toast(owner, tr('文件任务'), record.get('summary', ''), level='success',
+                   action_text=tr('撤销'), action=lambda: owner.undo_last_file_operation(entry_id))
+    else:
+        path = record['destination'] or (os.path.dirname(record['paths'][0]) if record['paths'] else '')
+        can_open = path and hasattr(owner, 'add_new_tab')
+        show_toast(owner, tr('文件任务'), record.get('summary', ''), level='success',
+                   action_text=tr('打开位置') if can_open else tr('查看任务'),
+                   action=(lambda: owner.add_new_tab(path)) if can_open else show_record)
 
 
 def _format_duration(seconds):
@@ -1706,7 +1557,7 @@ def _start_compare_copies(owner, copies, replaced=()):
         return os.path.normcase(os.path.normpath(path))
 
     approved = {key(path) for path in replaced}
-    panel = owner.get_file_task_panel()
+    panel = owner.get_file_task_service()
     workers = int(getattr(owner, 'config', {}).get('file_op_max_workers', 0) or 0)
     started = 0
     for destination, sources in copies.items():

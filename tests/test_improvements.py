@@ -330,7 +330,7 @@ class MoveAndUndoTests(TempDirTestCase):
         import types
         from unittest.mock import Mock
         from tabexplorer.mainwindow import MainWindow
-        host = types.SimpleNamespace(get_file_task_panel=lambda: panel, show_file_tasks=Mock())
+        host = types.SimpleNamespace(get_file_task_service=lambda: panel.service, show_file_tasks=Mock())
         return lambda entry_id=None: MainWindow.undo_last_file_operation(host, entry_id)
 
     def test_undo_restores_last_move_once_and_refuses_when_files_changed(self):

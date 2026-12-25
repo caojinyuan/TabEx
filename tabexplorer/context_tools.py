@@ -241,7 +241,7 @@ def _external_tool_icon(resolved):
     return None
 
 
-def populate_tools_menu(menu, tools, context, owner):
+def populate_tools_menu(menu, tools, context, owner, *, bind_action=None):
     menu.clear()
     for tool in tools:
         action = menu.addAction(str(tool.get('name', tr("外部工具"))))
@@ -257,8 +257,11 @@ def populate_tools_menu(menu, tools, context, owner):
                 action.setToolTip(error + '\n' + tr("请在配置外部工具中检测或重新选择程序"))
             elif resolved:
                 action.setToolTip(resolved + '\n' + action.toolTip())
-            action.triggered.connect(
-                lambda checked=False, selected=tool: launch_context_tool(owner, selected, context))
+            if bind_action is not None:
+                bind_action(action, tool, context)
+            else:
+                action.triggered.connect(
+                    lambda checked=False, selected=tool: launch_context_tool(owner, selected, context))
         except ValueError as error:
             action.setEnabled(False)
             action.setProperty('unavailable_reason', str(error))

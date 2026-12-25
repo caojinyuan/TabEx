@@ -250,6 +250,32 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertNotIn((True, False, 0x31), combos)
         self.assertIn((False, False, 0x74), combos)
 
+    def test_shortcut_footer_scrolls_with_list(self):
+        from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea
+        dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        dialog.settings_tabs.setCurrentWidget(dialog._hotkey_group.parentWidget())
+        dialog.show()
+        QApplication.processEvents()
+        scroll = dialog._hotkey_group.findChild(QScrollArea)
+        switch = dialog.hotkey_switch_tab_number
+        tip = next(label for label in dialog._hotkey_group.findChildren(QLabel) if label.wordWrap())
+        reset = next(button for button in dialog._hotkey_group.findChildren(QPushButton)
+                     if button.text() == self.module.tr('恢复默认按键'))
+        footer = (switch, tip, reset)
+        for widget in footer:
+            self.assertTrue(scroll.widget().isAncestorOf(widget))
+            self.assertTrue(widget.visibleRegion().isEmpty())
+        def top(widget):
+            return widget.mapTo(scroll.widget(), widget.rect().topLeft()).y()
+        self.assertLess(max(map(top, dialog.hotkey_edits.values())), top(switch))
+        self.assertLess(top(switch), top(tip))
+        self.assertLess(top(tip), top(reset))
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        QApplication.processEvents()
+        for widget in footer:
+            self.assertFalse(widget.visibleRegion().isEmpty())
+
     def test_settings_dialog_blocks_conflicts_and_restores_defaults(self):
         """设置窗口录入重复按键时拒绝保存，恢复默认后可保存；不写入实际配置。"""
         from PyQt5.QtGui import QKeySequence

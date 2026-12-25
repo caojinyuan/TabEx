@@ -88,6 +88,7 @@ class EditorTests(unittest.TestCase):
             self.assertEqual(button.text(), '')
             self.assertFalse(button.icon().isNull())
             self.assertTrue(button.accessibleName())
+            self.assertFalse(button.isHidden())
 
     def test_icons_are_cached_and_unknown_names_are_rejected(self):
         self.assertIs(icons.make_icon('rect'), icons.make_icon('rect'))

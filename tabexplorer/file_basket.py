@@ -219,6 +219,6 @@ class FileBasketDialog(QDialog):
         if QMessageBox.question(self, tr("文件收集篮"), text,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        owner.get_file_task_panel().start_task(
+        owner.get_file_task_service().start_task(
             'copy', paths, destination, max_workers=owner.config.get('file_op_max_workers', 0))
         owner.show_file_tasks()
