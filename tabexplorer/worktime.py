@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from . import worktime_holidays
 from .json_store import JsonFileStore, atomic_write_bytes
 from .paths import get_app_base_dir, get_app_config_path, get_app_data_path
 
@@ -34,8 +35,9 @@ DEFAULT_RULES = {
 }
 
 ACTIVE, DONE, SHORT, CORE, WEEKEND, INCOMPLETE = 'active', 'done', 'short', 'core', 'weekend', 'incomplete'
-OFF, ABSENT = 'off', 'absent'  # 休假 / 节假日；工作日全天没有记录
-WORK = 'work'  # 当天类型：调休上班的周末
+OFF, HOLIDAY, ABSENT = 'off', 'holiday', 'absent'  # 个人休假；法定节假日；工作日全天没有记录
+WORK = 'work'  # 当天类型：上班；其余类型为 OFF、HOLIDAY、WEEKEND
+LEAVE_UNIT = 60  # 请假以 1 小时为单位，不足按 1 小时算
 
 
 def beijing_now():
@@ -144,25 +146,26 @@ class DayRecord:
     required_minutes: int
     late_minutes: int  # 晚于核心时间开始
     early_minutes: int  # 早于可下班时间离开
-    leave_minutes: int  # 需请假：工时缺口与核心时间缺勤取较大者，均不含午休
+    missing_minutes: int  # 实际缺勤：工时缺口与核心时间缺勤取较大者，均不含午休
+    leave_minutes: int  # 需请假：实际缺勤按请假单位向上取整，不超过一整天
     manual: bool
     note: str
-    kind: str
+    type: str
 
     @property
     def workday(self):
-        return is_workday(self.day, self.kind)
+        return self.type == WORK
 
     def status(self, now):
         if not self.workday:
-            return OFF if self.kind == OFF else WEEKEND
+            return self.type
         if self.day == work_date(now):
             return DONE if _minute(now) >= self.leave_at else ACTIVE
         if self.last <= self.first:
             return INCOMPLETE
         if self.worked_minutes < self.required_minutes:
             return SHORT
-        return CORE if self.leave_minutes else DONE
+        return CORE if self.missing_minutes else DONE
 
 
 @dataclass(frozen=True)
@@ -175,11 +178,20 @@ class Issue:
     handled: bool
 
 
-def is_workday(day, kind):
-    return kind == WORK or (kind != OFF and day.weekday() < 5)
+def day_type(day, kind, holiday):
+    """当天类型：手动设置优先，其次是节假日安排，最后按星期。"""
+    if kind:
+        return kind
+    if holiday is not None:
+        return HOLIDAY if holiday.off else WORK
+    return WORK if day.weekday() < 5 else WEEKEND
 
 
-def build_record(day, entry, rules):
+def round_leave(minutes, work_minutes):
+    return min(work_minutes, -(-minutes // LEAVE_UNIT) * LEAVE_UNIT)
+
+
+def build_record(day, entry, rules, holiday=None):
     """从保存的条目生成 DayRecord；没有可用的首次时间时返回 None。"""
     if not isinstance(entry, dict):
         return None
@@ -194,16 +206,18 @@ def build_record(day, entry, rules):
     worked = net_minutes(start, end, day, rules)
     missed_core = (net_minutes(core_start, min(start, core_end), day, rules)
                    + net_minutes(max(end, core_start), core_end, day, rules))
+    missing = min(rules['work_minutes'], max(rules['work_minutes'] - worked, missed_core, 0))
     return DayRecord(
         day=day, first=first, last=last, leave_at=leave_at,
         worked_minutes=worked,
         required_minutes=rules['work_minutes'],
         late_minutes=max(0, int((start - core_start).total_seconds() // 60)),
         early_minutes=max(0, int((leave_at - end).total_seconds() // 60)),
-        leave_minutes=min(rules['work_minutes'], max(rules['work_minutes'] - worked, missed_core, 0)),
+        missing_minutes=missing,
+        leave_minutes=round_leave(missing, rules['work_minutes']),
         manual=bool(manual_first or manual_last),
         note=entry.get('note') if isinstance(entry.get('note'), str) else '',
-        kind=entry_kind(entry),
+        type=day_type(day, entry_kind(entry), holiday),
     )
 
 
@@ -215,7 +229,8 @@ def entry_kind(entry):
 class WorkTimeData:
     """worktime.json 的内容。"""
 
-    def __init__(self, raw=None):
+    def __init__(self, raw=None, holidays=None):
+        self.holidays = holidays or worktime_holidays.HolidayCalendar()
         raw = raw if isinstance(raw, dict) else {}
         self.raw = raw
         self._since = None  # since() 的缓存，条目变化时清除
@@ -264,7 +279,11 @@ class WorkTimeData:
         return min((day for day, _entry in self._days()), default=None)
 
     def kind(self, day):
+        """手动设置的类型（WORK / OFF），未设置时为空字符串。"""
         return entry_kind(self.raw['days'].get(day.isoformat()))
+
+    def day_type(self, day):
+        return day_type(day, self.kind(day), self.holidays.get(day))
 
     def handled(self, day):
         entry = self.raw['days'].get(day.isoformat())
@@ -275,11 +294,14 @@ class WorkTimeData:
         record = self.record(day)
         if record is not None:
             return record.status(now)
-        if self.kind(day) == OFF:
+        type_, since = self.day_type(day), self.since()
+        if type_ == OFF:
             return OFF
-        since = self.since()
-        absent = since is not None and since <= day < work_date(now) and is_workday(day, self.kind(day))
-        return ABSENT if absent else ''
+        if since is None or day < since:
+            return ''
+        if type_ == HOLIDAY:
+            return HOLIDAY
+        return ABSENT if type_ == WORK and day < work_date(now) else ''
 
     def issues(self, start, now, include_handled=False):
         """从 start 到昨天需要处理的日期：工时不足、迟到早退、缺少离开时间和全天没有记录。"""
@@ -302,7 +324,7 @@ class WorkTimeData:
         return self.issues(previous.replace(day=1), now)
 
     def group_issues(self, issues):
-        """把中间没有出勤的连续缺勤日合并为一组，跨周末也算连续。"""
+        """把中间没有出勤的连续缺勤日合并为一组，跨周末和节假日也算连续。"""
         groups = []
         for issue in issues:
             last = groups[-1][-1] if groups else None
@@ -310,7 +332,7 @@ class WorkTimeData:
             if joined:
                 day = last.day + timedelta(days=1)
                 while day < issue.day and joined:
-                    joined = not is_workday(day, self.kind(day))
+                    joined = self.day_type(day) != WORK
                     day += timedelta(days=1)
             if joined:
                 groups[-1].append(issue)
@@ -331,7 +353,7 @@ class WorkTimeData:
                 del self.raw['days'][day.isoformat()]
 
     def record(self, day):
-        return build_record(day, self.raw['days'].get(day.isoformat()), self.rules)
+        return build_record(day, self.raw['days'].get(day.isoformat()), self.rules, self.holidays.get(day))
 
     def month(self, year, month):
         """该月全部记录，新的在前。"""
@@ -381,7 +403,7 @@ class WorkTimeData:
 
 
 def summarize(records, now):
-    """月度汇总；周末、休假与进行中的今天不计入达标判断。"""
+    """月度汇总；周末、节假日、休假与进行中的今天不计入达标判断。"""
     today = work_date(now)
     finished = [record for record in records if record.day != today and record.status(now) in (DONE, SHORT, CORE)]
     extra = [record for record in records if record.day != today and not record.workday]
@@ -412,6 +434,7 @@ class WorkTimeStore:
 
     def __init__(self, path=None):
         self.path = path or get_app_config_path(DATA_FILE)
+        self.holiday_path = os.path.join(os.path.dirname(self.path), worktime_holidays.FILE_NAME)
 
     @contextmanager
     def _locked(self, timeout=3.0):
@@ -441,7 +464,7 @@ class WorkTimeStore:
             store = JsonFileStore(self.path, dict)
             data = store.read({})
             if not store.write_blocked:
-                return store, WorkTimeData(data)
+                return store, WorkTimeData(data, worktime_holidays.load(self.holiday_path))
             time.sleep(0.05 * (attempt + 1))
         raise OSError(store.last_error)
 
@@ -470,12 +493,16 @@ class WorkTimeStore:
         return self.update(lambda data: any([data.observe(moment) for moment in moments]))
 
     def signature(self):
-        """文件变化标记，用于低成本轮询。"""
+        """记录和节假日文件的变化标记，用于低成本轮询；没有记录文件时为 None。"""
         try:
             info = os.stat(self.path)
-            return info.st_mtime_ns, info.st_size
         except OSError:
             return None
+        try:
+            holidays = os.stat(self.holiday_path).st_mtime_ns
+        except OSError:
+            holidays = 0
+        return info.st_mtime_ns, info.st_size, holidays
 
 
 def earliest_logon_today(now):

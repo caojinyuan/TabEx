@@ -49,9 +49,10 @@ class WorkTimeMixin:
                 debug_print(f'[WorkTime] cannot read records: {error}')
         data, now = self._worktime_data, worktime.beijing_now()
         record = data.record(worktime.work_date(now)) if data is not None and data.enabled else None
-        if record is None:
+        if record is None or not record.workday:
             self.worktime_button.setText(tr('工时记录'))
-            self.worktime_button.setToolTip(tr('点击打开工时记录'))
+            self.worktime_button.setToolTip('\n'.join(filter(None, (
+                today_summary(data, now) if record is not None else '', tr('点击打开工时记录')))))
             return
         done = record.status(now) == worktime.DONE
         self.worktime_button.setText(

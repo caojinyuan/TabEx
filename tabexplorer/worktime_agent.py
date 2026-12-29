@@ -4,6 +4,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import sys
+import threading
 import time
 from datetime import timedelta
 
@@ -11,7 +12,7 @@ from PyQt5.QtCore import QPointF, Qt, QTimer
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from . import i18n, worktime, worktime_report
+from . import i18n, worktime, worktime_holidays, worktime_report
 from .debuglog import debug_print
 from .i18n import tr
 from .paths import get_app_config_path
@@ -92,11 +93,13 @@ class WorkTimeAgent(QWidget):
     """隐藏的顶层窗口：接收会话锁定 / 解锁和关机消息，合并写入工时记录。"""
 
     def __init__(self, store=None, clock=worktime.beijing_now, last_input=last_input_time, locked=session_locked,
-                 logon=worktime.earliest_logon_today, busy=screen_busy):
+                 logon=worktime.earliest_logon_today, busy=screen_busy,
+                 update_holidays=worktime_holidays.update):
         super().__init__()
         self.setWindowTitle(worktime.agent_title())
         self.store = store or worktime.WorkTimeStore()
         self._clock, self._last_input, self._query_locked, self._busy = clock, last_input, locked, busy
+        self._update_holidays, self._holidays_tried = update_holidays, None
         self._pending = {}
         self._saved = None
         self._signature = None
@@ -214,6 +217,17 @@ class WorkTimeAgent(QWidget):
         self.refresh()
         self._notify()
         self._check_attendance()
+        self._check_holidays()
+
+    def _check_holidays(self):
+        """每周查询一次节假日安排；下载在后台线程进行，文件更新后由 _reload 读入。失败时 6 小时后重试。"""
+        now = self._clock()
+        if ((self._holidays_tried is not None and now - self._holidays_tried < timedelta(hours=6))
+                or not worktime_holidays.update_due(self.store.holiday_path, now)):
+            return
+        self._holidays_tried = now
+        threading.Thread(target=self._update_holidays, args=(self.store.holiday_path, now),
+                         name='worktime-holidays', daemon=True).start()
 
     def _reload(self):
         signature = self.store.signature()

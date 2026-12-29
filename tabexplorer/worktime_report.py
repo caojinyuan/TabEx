@@ -15,9 +15,9 @@ _WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日
 
 _HTML_STYLE = """
 :root { color-scheme: light dark; --bg: #fff; --fg: #24292f; --muted: #6b7280; --line: #e5e7eb; --card: #f7f8fa;
-  --done: #15803d; --short: #dc2626; --core: #b45309; --active: #2563eb; }
+  --done: #15803d; --short: #dc2626; --core: #b45309; --active: #2563eb; --holiday: #be185d; }
 @media (prefers-color-scheme: dark) { :root { --bg: #1f1f1f; --fg: #e5e7eb; --muted: #9ca3af; --line: #3a3a3a;
-  --card: #292929; --done: #4ade80; --short: #f87171; --core: #fbbf24; --active: #60a5fa; } }
+  --card: #292929; --done: #4ade80; --short: #f87171; --core: #fbbf24; --active: #60a5fa; --holiday: #f472b6; } }
 body { max-width: 860px; margin: 32px auto; padding: 0 16px; background: var(--bg); color: var(--fg);
   font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
 h1 { font-size: 22px; margin: 0; }
@@ -28,6 +28,7 @@ th { background: var(--card); color: var(--muted); font-weight: 600; }
 th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
 .done { color: var(--done); } .short { color: var(--short); } .active { color: var(--active); }
 .core, .incomplete, .absent { color: var(--core); } .weekend, .off { color: var(--muted); }
+.holiday { color: var(--holiday); }
 """
 
 
@@ -67,8 +68,26 @@ def status_labels():
     return {
         worktime.ACTIVE: tr('进行中'), worktime.DONE: tr('达标'), worktime.SHORT: tr('工时不足'),
         worktime.CORE: tr('核心时间不足'), worktime.WEEKEND: tr('周末'), worktime.INCOMPLETE: tr('缺少离开时间'),
-        worktime.OFF: tr('休假'), worktime.ABSENT: tr('无记录'),
+        worktime.OFF: tr('休假'), worktime.HOLIDAY: tr('节假日'), worktime.ABSENT: tr('无记录'),
     }
+
+
+def day_type_text(data, day):
+    """当天类型的说明，例如“节假日 · 元旦”“调休上班”。"""
+    kind, holiday = data.day_type(day), data.holidays.get(day)
+    if kind == worktime.HOLIDAY:
+        return f"{tr('节假日')} · {tr(holiday.name)}"
+    if kind == worktime.WORK:
+        return tr('调休上班') if day.weekday() >= 5 else tr('工作日')
+    return status_labels()[kind]
+
+
+def leave_text(issue):
+    """需请假时长；与实际缺勤不同时一并说明。"""
+    text = tr('需请假 {}').format(duration_text(issue.leave_minutes))
+    if issue.record is not None and issue.record.missing_minutes != issue.leave_minutes:
+        text += tr('（实际缺 {}）').format(duration_text(issue.record.missing_minutes))
+    return text
 
 
 STATUS_COLUMN = 5  # headers() 中“状态”的位置
@@ -90,13 +109,17 @@ def _cells(data, day, record, status, now):
         leave = duration_text(record.leave_minutes) if status in (worktime.SHORT, worktime.CORE) else ''
     entry = data.raw['days'].get(day.isoformat())
     note = entry.get('note') if isinstance(entry, dict) and isinstance(entry.get('note'), str) else ''
+    kind, holiday = data.day_type(day), data.holidays.get(day)
+    special = (tr(holiday.name) if kind == worktime.HOLIDAY
+               else tr('调休上班') if kind == worktime.WORK and day.weekday() >= 5 else '')
     return (*times, status_labels()[status], leave, ' · '.join(filter(None, (
+        special,
         tr('已手动修改') if record is not None and record.manual else '',
         tr('已处理') if data.handled(day) and leave else '', note))))
 
 
 def month_rows(data, year, month, now):
-    """该月需要显示的每一天，新的在前：有记录、休假，或开始记录后全天没有记录的工作日。"""
+    """该月需要显示的每一天，新的在前：有记录、休假、节假日，或开始记录后全天没有记录的工作日。"""
     first = date(year, month, 1)
     day = min((first + timedelta(days=32)).replace(day=1) - timedelta(days=1), worktime.work_date(now))
     rows = []
@@ -163,6 +186,9 @@ def today_summary(data, now):
     record = data.record(worktime.work_date(now)) if data.enabled else None
     if record is None:
         return tr('今天还没有记录')
+    if not record.workday:
+        return tr('今天是{}，{} 开始使用电脑').format(
+            day_type_text(data, record.day), clock_text(record.first, record.day))
     text = tr('{} 上班 · {} 可下班').format(
         clock_text(record.first, record.day), clock_text(record.leave_at, record.day))
     minutes = remaining_minutes(record, now)

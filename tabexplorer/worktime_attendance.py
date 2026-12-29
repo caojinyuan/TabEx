@@ -12,7 +12,7 @@ from . import worktime
 from .debuglog import debug_print
 from .i18n import tr
 from .worktime_dialog import _CSS
-from .worktime_report import duration_text, issue_reasons, weekday_text
+from .worktime_report import duration_text, issue_reasons, leave_text, weekday_text
 
 
 class AttendanceDialog(QDialog):
@@ -88,7 +88,7 @@ class AttendanceDialog(QDialog):
         self.all_button.setVisible(bool(issues))
         if issues:
             self.title.setText(tr('有 {} 天考勤需要处理').format(len(issues)))
-            self.hint.setText(tr('检查范围为本月和上月，请假时长不含午休。填写考勤系统后点“已处理”，未处理的会在下个工作日上班时再次提醒。'))
+            self.hint.setText(tr('检查范围为本月和上月，请假不足 1 小时按 1 小时算。填写考勤系统后点“已处理”，未处理的会在下个工作日上班时再次提醒。'))
         else:
             self.title.setText(tr('考勤正常'))
             self.hint.setText(tr('本月和上月没有需要处理的日期。'))
@@ -116,7 +116,8 @@ class AttendanceDialog(QDialog):
         absent = first.record is None
         if first.leave_minutes:
             total = duration_text(sum(issue.leave_minutes for issue in group))
-            leave = QLabel((tr('节假日请标为休假；如需请假，共 {}') if absent else tr('需请假 {}')).format(total), card)
+            leave = QLabel(tr('需请假 {}；已经请过假的，点“标为休假”').format(total) if absent
+                           else leave_text(first), card)
             leave.setObjectName('tabexMutedLabel' if absent else '')
             if not absent:
                 _theme.bind_style(leave, 'QLabel { color: #DC2626; font-weight: 600; }')

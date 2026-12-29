@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtWidgets import QApplication
 
-from tabexplorer import i18n, worktime, worktime_report
+from tabexplorer import i18n, worktime, worktime_holidays, worktime_report
 from tabexplorer.worktime import ACTIVE, BEIJING, CORE, DONE, INCOMPLETE, SHORT, WEEKEND
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,10 +95,11 @@ class WorkTimeRuleTests(StoreCase):
         for first, last, worked, leave in (
                 ('08:30', '12:00', 210, 270), ('08:30', '12:10', 210, 270), ('13:00', '18:00', 300, 180),
                 ('10:15', '18:45', 480, 45), ('10:15', '18:00', 435, 45), ('07:00', '15:45', 495, 15),
-                ('08:30', '17:00', 480, 0)):
+                ('08:30', '17:00', 480, 0), ('08:30', '08:40', 10, 470)):
             with self.subTest(first=first, last=last):
                 record = self.record(first, last)
-                self.assertEqual((record.worked_minutes, record.leave_minutes), (worked, leave))
+                self.assertEqual((record.worked_minutes, record.missing_minutes), (worked, leave))
+                self.assertEqual(record.leave_minutes, {270: 300, 180: 180, 45: 60, 15: 60, 0: 0, 470: 480}[leave])
         self.assertEqual(self.record('13:00').leave_at, moment('21:00'))
         self.assertEqual(self.record('12:10').leave_at, moment('20:30'))
 
@@ -142,6 +143,37 @@ class WorkTimeRuleTests(StoreCase):
         self.assertEqual(data.pending_issues(moment('09:00')), [])
         data.mark([saturday], kind=worktime.WORK)
         self.assertEqual(data.pending_issues(moment('09:00'))[0].leave_minutes, 120)
+
+    def test_holidays_and_swapped_workdays_are_recognized(self):
+        data = worktime.WorkTimeData()
+        for text, kind in (('2026-10-01', worktime.HOLIDAY), ('2026-10-03', worktime.HOLIDAY),
+                           ('2026-10-10', worktime.WORK), ('2026-10-11', WEEKEND), ('2026-10-12', worktime.WORK),
+                           ('2027-01-01', worktime.HOLIDAY), ('2027-01-31', worktime.WORK),
+                           ('2027-02-14', worktime.WORK), ('2035-10-01', worktime.WORK)):
+            with self.subTest(day=text):
+                self.assertEqual(data.day_type(date.fromisoformat(text)), kind)
+        data.mark([date(2026, 10, 1)], kind=worktime.WORK)
+        self.assertEqual(data.day_type(date(2026, 10, 1)), worktime.WORK)
+
+    def test_holidays_are_not_absences_but_missed_swapped_workday_is(self):
+        data = worktime.WorkTimeData()
+        for day in (date(2026, 9, 30), date(2026, 10, 2), date(2026, 10, 8), date(2026, 10, 9)):
+            data.observe(moment('08:30', day))
+            data.observe(moment('17:30', day))
+        now = moment('08:35', date(2026, 10, 12))
+        self.assertEqual([issue.day for issue in data.pending_issues(now)], [date(2026, 10, 10)])
+        rows = {row.day.day: row for row in worktime_report.month_rows(data, 2026, 10, now)}
+        self.assertEqual((rows[1].status, rows[1].cells[-1]), (worktime.HOLIDAY, '国庆节'))
+        self.assertEqual((rows[2].status, rows[2].cells[1]), (worktime.HOLIDAY, '—'))
+        self.assertNotIn(11, rows)
+
+    def test_leave_text_states_rounded_and_actual_time(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('08:30'))
+        data.observe(moment('15:41'))
+        text = worktime_report.leave_text(data.pending_issues(moment('09:00', MONDAY + timedelta(days=1)))[0])
+        self.assertIn('2 小时', text)
+        self.assertIn('1 小时 19 分', text)
 
     def test_attendance_url_accepts_only_web_addresses(self):
         for text, expected in (('hr.example.com/a', 'http://hr.example.com/a'), ('https://hr', 'https://hr'),
@@ -235,6 +267,39 @@ class WorkTimeReportTests(StoreCase):
         self.assertFalse((self.root / '工时记录').exists())
 
 
+class HolidayUpdateTests(StoreCase):
+    @staticmethod
+    def items(year):
+        return [(f'{year}-10-0{number}', '国庆节', True) for number in range(1, 8)]
+
+    def test_download_adds_new_year_and_is_reloaded(self):
+        self.store.observe([moment('08:30')])
+        signature, now = self.store.signature(), moment('09:00', date(2027, 11, 20))
+        self.assertTrue(worktime_holidays.update_due(self.store.holiday_path, now))
+        asked = []
+        self.assertTrue(worktime_holidays.update(
+            self.store.holiday_path, now, lambda year: asked.append(year) or self.items(year)))
+        self.assertEqual(asked, [2027, 2028])
+        self.assertNotEqual(self.store.signature(), signature)
+        self.assertEqual(self.store.load().day_type(date(2028, 10, 2)), worktime.HOLIDAY)
+        self.assertFalse(worktime_holidays.update_due(self.store.holiday_path, now + timedelta(days=6)))
+        self.assertTrue(worktime_holidays.update_due(self.store.holiday_path, now + timedelta(days=7)))
+
+    def test_failed_unpublished_or_invalid_data_keeps_existing_schedule(self):
+        path, now = self.store.holiday_path, moment('09:00', date(2027, 11, 20))
+        worktime_holidays.update(path, now, self.items)
+        content = Path(path).read_bytes()
+        self.assertFalse(worktime_holidays.update(path, now, Mock(side_effect=OSError('offline'))))
+        self.assertEqual(Path(path).read_bytes(), content)
+        for bad in (None, [], [('2028-01-01', '元旦', True)], self.items(2028) + [('2028-10-10', '国庆节', False)],
+                    self.items(2030)):
+            with self.subTest(bad=bad):
+                self.assertTrue(worktime_holidays.update(path, now, lambda _year, bad=bad: bad))
+                self.assertIn(2028, worktime_holidays.load(path).years)
+        Path(path).write_text('{broken', encoding='utf-8')
+        self.assertEqual(self.store.load().day_type(date(2027, 1, 1)), worktime.HOLIDAY)
+
+
 class QtCase(StoreCase):
     @classmethod
     def setUpClass(cls):
@@ -247,13 +312,31 @@ class QtCase(StoreCase):
 
 
 class WorkTimeAgentTests(QtCase):
+    def setUp(self):
+        super().setUp()
+        self.update_holidays = Mock()
+
+    def test_holiday_update_is_requested_when_due_and_not_repeated(self):
+        agent = self.agent(moment('08:30'))
+        for text in ('08:31', '08:32', '14:32'):
+            self.now = self.input = moment(text)
+            agent.tick()
+            time.sleep(0.05)
+        self.assertEqual(self.update_holidays.call_count, 2)
+        worktime_holidays.update(self.store.holiday_path, self.now, lambda _year: None)
+        self.now = self.input = moment('22:00')
+        agent.tick()
+        time.sleep(0.05)
+        self.assertEqual(self.update_holidays.call_count, 2)
+
     def agent(self, now, last_input=None, locked=False, logon=None):
         from tabexplorer.worktime_agent import WorkTimeAgent
         self.store.update(lambda data: data.raw.update(enabled=True))
         self.now, self.input, self.is_locked = now, last_input or now, locked
         with patch('tabexplorer.worktime_agent.QSystemTrayIcon.show'):
             agent = WorkTimeAgent(self.store, clock=lambda: self.now, last_input=lambda: self.input,
-                                  locked=lambda: self.is_locked, logon=lambda _now: logon, busy=lambda: False)
+                                  locked=lambda: self.is_locked, logon=lambda _now: logon, busy=lambda: False,
+                                  update_holidays=self.update_holidays)
         agent.tray = Mock()
         self.addCleanup(agent.deleteLater)
         self.addCleanup(agent.timer.stop)
@@ -460,7 +543,7 @@ class WorkTimeDialogTests(QtCase):
         self.assertEqual({key: label.text() for key, label in dialog.metrics.items()},
                          {'first': '08:31', 'leave': '17:01', 'remaining': '2 小时 1 分'})
         self.assertTrue(dialog.welcome.isHidden())
-        self.assertFalse(dialog.next_button.isEnabled())
+        self.assertTrue(dialog.next_button.isEnabled())
         dialog.move_month(-1)
         item = dialog.table.topLevelItem(0)
         self.assertEqual([item.text(column) for column in range(6)],
@@ -485,6 +568,25 @@ class WorkTimeDialogTests(QtCase):
         dialog.calendar.setSelectedDate(QDate(2026, 11, 30))
         self.assertEqual(dialog.month_label.text(), '2026-11')
         self.assertEqual(dialog.details[0][1].text(), '08:30')
+
+    def test_upcoming_holidays_can_be_viewed_and_leave_planned(self):
+        from PyQt5.QtCore import QDate
+        self.store.observe([moment('08:30')])
+        dialog = self.dialog(moment('15:00'))
+        dialog.move_month(1)
+        self.assertEqual(dialog.month_label.text(), '2027-01')
+        self.assertIn('元旦', dialog.detail_type.text())
+        self.assertFalse(dialog.detail_button.isEnabled())
+        self.assertFalse(dialog.month_button.isEnabled())
+        dialog.calendar.setSelectedDate(QDate(2027, 1, 31))
+        self.assertEqual(dialog.detail_type.text(), '调休上班')
+        with patch('tabexplorer.worktime_dialog.DayEditor') as editor:
+            dialog.edit_day(date(2027, 1, 31))
+        editor.assert_not_called()
+        dialog.calendar.setSelectedDate(QDate(2027, 1, 4))
+        dialog.off_button.click()
+        self.assertEqual(self.store.load().day_type(date(2027, 1, 4)), worktime.OFF)
+        self.assertEqual(dialog.month_label.text(), '2027-01')
 
     def test_settings_keep_default_folder_relative_to_program(self):
         from tabexplorer.worktime_dialog import WorkTimeSettingsDialog

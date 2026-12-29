@@ -7,7 +7,7 @@ import os
 from datetime import date
 
 from PyQt5.QtCore import QDate, QLocale, QRectF, Qt, QTime, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QPainter, QPen, QTextCharFormat
+from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont, QPainter, QPen, QTextCharFormat
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
     QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
@@ -21,7 +21,7 @@ from . import worktime, worktime_report
 from .debuglog import debug_print
 from .i18n import tr
 from .worktime_report import (
-    STATUS_COLUMN, clock_text, duration_text, headers, month_rows, remaining_minutes, rule_text, status_labels,
+    STATUS_COLUMN, clock_text, day_type_text, duration_text, headers, month_rows, remaining_minutes, rule_text, status_labels,
     summary_text, weekday_text,
 )
 
@@ -34,6 +34,7 @@ QProgressBar#worktimeProgress::chunk { background: @button-bg; border-radius: 3p
 QPushButton#worktimeView { padding: 5px 12px; }
 QPushButton#worktimeView:checked { background: @button-bg; color: @button-fg; border-color: @button-bg; }
 QPushButton#worktimeMore { padding-right: 26px; }
+QPushButton#tabexPrimaryBtn:disabled { background: @palette-button; color: @fg-disabled; border-color: @chrome-border; }
 QPushButton#worktimeMore::menu-indicator { image: url(@ui-chevron-down-url); width: 9px; height: 9px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 9px; }
 QTimeEdit, QDateEdit {
@@ -52,7 +53,8 @@ QDateEdit::drop-down { width: 22px; border: none; background: transparent; }
 def _status_color(status):
     if status in (worktime.ACTIVE, worktime.WEEKEND, worktime.OFF):
         return _theme.color('link-fg' if status == worktime.ACTIVE else 'fg-muted')
-    return _theme.fg({worktime.DONE: '#15803D', worktime.SHORT: '#DC2626'}.get(status, '#B45309'))
+    return _theme.fg({worktime.DONE: '#15803D', worktime.SHORT: '#DC2626',
+                      worktime.HOLIDAY: '#BE185D'}.get(status, '#B45309'))
 
 
 def open_month_report(parent, store, month, now):
@@ -93,8 +95,8 @@ class DayEditor(QDialog):
         self.date_edit.setEnabled(day is None)
         form.addRow(tr('日期'), self.date_edit)
         self.kind_combo = QComboBox(self)
-        for text, kind in ((tr('自动（周一至周五上班）'), ''), (tr('上班（含调休）'), worktime.WORK),
-                           (tr('休假 / 节假日'), worktime.OFF)):
+        for text, kind in ((tr('自动（按节假日安排）'), ''), (tr('上班（含调休）'), worktime.WORK),
+                           (tr('休假'), worktime.OFF)):
             self.kind_combo.addItem(text, kind)
         form.addRow(tr('当天类型'), self.kind_combo)
 
@@ -320,11 +322,12 @@ class WorkTimeSettingsDialog(QDialog):
 
 
 class WorkCalendar(QCalendarWidget):
-    """每格显示当天工时，颜色表示状态。"""
+    """每格显示当天工时，颜色表示状态；底色区分周末和节假日，角标“休 / 班”表示放假和调休上班。"""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.rows = {}
+        self.data = worktime.WorkTimeData()
         self.now = worktime.beijing_now()
         self.setNavigationBarVisible(False)
         self.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
@@ -332,8 +335,9 @@ class WorkCalendar(QCalendarWidget):
         self.setLocale(QLocale(QLocale.English if i18n._app_language == 'en' else QLocale.Chinese))
         self.setFirstDayOfWeek(Qt.Monday)  # setLocale 会重置每周首日，必须放在其后
 
-    def show_rows(self, rows, now):
+    def show_rows(self, rows, now, data):
         self.rows = {row.day: row for row in rows}
+        self.data = data
         self.now = now
         for weekday in range(1, 8):
             text = QTextCharFormat()
@@ -351,28 +355,54 @@ class WorkCalendar(QCalendarWidget):
         in_month = (day.year, day.month) == (self.yearShown(), self.monthShown())
         row = self.rows.get(day) if in_month else None
         today = day == worktime.work_date(self.now)
+        kind, holiday = self.data.day_type(day), self.data.holidays.get(day)
+        if not in_month:
+            painter.setOpacity(0.4)
+        if kind in (worktime.WEEKEND, worktime.HOLIDAY):
+            tint = QColor(_status_color(kind))
+            tint.setAlpha(34)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(tint)
+            painter.drawRoundedRect(area, 6, 6)
         if in_month and value == self.selectedDate():
             painter.setPen(QPen(_theme.qcolor('focus-border'), 1.6))
             painter.setBrush(_theme.qcolor('list-hover-bg'))
             painter.drawRoundedRect(area, 6, 6)
-        elif row is not None:
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(_theme.qcolor('surface-card'))
-            painter.drawRoundedRect(area, 6, 6)
-        font = painter.font()
+        base = painter.font()
+        if kind == worktime.HOLIDAY or (kind == worktime.WORK and day.weekday() >= 5):
+            badge = QFont(base)
+            badge.setBold(True)
+            badge.setPointSizeF(base.pointSizeF() * 0.78)
+            painter.setFont(badge)
+            painter.setPen(QColor(_status_color(worktime.HOLIDAY if kind == worktime.HOLIDAY else worktime.ACTIVE)))
+            painter.drawText(area.adjusted(0, 2, -5, 0), Qt.AlignRight | Qt.AlignTop,
+                             tr('休') if kind == worktime.HOLIDAY else tr('班'))
+        font = QFont(base)
         font.setBold(today)
         painter.setFont(font)
-        enabled = in_month and value <= self.maximumDate()
-        painter.setPen(_theme.qcolor('link-fg' if today and in_month else 'fg' if enabled else 'fg-disabled'))
+        if today:
+            painter.setPen(_theme.qcolor('link-fg'))
+        else:
+            painter.setPen(QColor(_status_color(kind)) if kind in (worktime.WEEKEND, worktime.HOLIDAY)
+                           else _theme.qcolor('fg'))
         half = area.height() / 2
         painter.drawText(area.adjusted(0, 1, 0, -half), Qt.AlignCenter, str(day.day))
-        if row is not None:
+        if row is None and kind in (worktime.HOLIDAY, worktime.OFF):
+            font.setBold(False)
+            font.setPointSizeF(font.pointSizeF() * 0.9)
+            painter.setFont(font)
+            painter.setPen(QColor(_status_color(kind)))
+            painter.drawText(area.adjusted(0, half - 1, 0, -1), Qt.AlignCenter,
+                             tr(holiday.name) if kind == worktime.HOLIDAY else status_labels()[kind])
+        elif row is not None:
             record, status = row.record, row.status
             font.setBold(False)
             font.setPointSizeF(font.pointSizeF() * 0.9)
             painter.setFont(font)
             painter.setPen(QColor(_status_color(status)))
-            if record is None or status == worktime.OFF:
+            if record is None and status == worktime.HOLIDAY:
+                text = tr(holiday.name)
+            elif record is None or status == worktime.OFF:
                 text = status_labels()[status]
             elif today or record.last <= record.first:
                 text = record.first.strftime('%H:%M')
@@ -520,7 +550,14 @@ class WorkTimeDialog(QDialog):
         self.calendar.selectionChanged.connect(self._fill_detail)
         self.calendar.currentPageChanged.connect(self._calendar_page_changed)
         self.calendar.activated.connect(lambda value: self.edit_day(value.toPyDate()))
-        row.addWidget(self.calendar, 1)
+        column = QVBoxLayout()
+        column.setSpacing(6)
+        column.addWidget(self.calendar, 1)
+        self.legend = QLabel(page)
+        self.legend.setTextFormat(Qt.RichText)
+        self.legend.setObjectName('tabexMutedLabel')
+        column.addWidget(self.legend)
+        row.addLayout(column, 1)
         card = QFrame(page)
         card.setObjectName('tabexCard')
         card.setFixedWidth(230)
@@ -529,7 +566,12 @@ class WorkTimeDialog(QDialog):
         box.setSpacing(10)
         self.detail_title = QLabel(card)
         self.detail_title.setObjectName('worktimeTitle')
-        box.addWidget(self.detail_title)
+        self.detail_type = QLabel(card)
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(self.detail_title)
+        heading.addWidget(self.detail_type)
+        box.addLayout(heading)
         form = QFormLayout()
         form.setHorizontalSpacing(14)
         form.setVerticalSpacing(8)
@@ -658,16 +700,22 @@ class WorkTimeDialog(QDialog):
             self.today_status.setText('')
             self.rule_label.setText(rule)
             return
-        minutes = remaining_minutes(record, now)
+        status = record.status(now)
+        self.today_status.setText(status_labels()[status])
+        self.today_status.setStyleSheet(f'color: {_status_color(status)}; font-weight: 600;')
         self.metrics['first'].setText(clock_text(record.first, record.day))
+        if not record.workday:
+            self.metrics['leave'].setText('—')
+            self.metrics['remaining'].setText('—')
+            self.progress.setValue(0)
+            self.rule_label.setText(day_type_text(data, record.day))
+            return
+        minutes = remaining_minutes(record, now)
         self.metrics['leave'].setText(clock_text(record.leave_at, record.day))
         self.metrics['remaining'].setText(duration_text(minutes) if minutes else tr('可以下班了'))
         total = max(1.0, (record.leave_at - record.first).total_seconds())
         self.progress.setValue(int(1000 * min(1.0, max(0.0, (now - record.first).total_seconds() / total))))
-        status = record.status(now)
-        self.today_status.setText(status_labels()[status])
-        self.today_status.setStyleSheet(f'color: {_status_color(status)}; font-weight: 600;')
-        if record.late_minutes and record.workday:
+        if record.late_minutes:
             rule = tr('今天到岗晚于核心时间 {}。').format(data.rules['core_start']) + ' ' + rule
         self.rule_label.setText(rule)
 
@@ -677,15 +725,30 @@ class WorkTimeDialog(QDialog):
     def _fill_history(self, now):
         rows = self._rows(now)
         self._fill_table(rows)
-        self.calendar.setMaximumDate(QDate(self._today.year, self._today.month, self._today.day))
-        self.calendar.show_rows(rows, now)
+        self.calendar.setMaximumDate(self._last_date())
+        self.calendar.show_rows(rows, now, self.data)
         year, month = self._month
+        self._fill_legend(year)
         self.month_label.setText(f'{year}-{month:02d}')
-        self.next_button.setEnabled(self._month < (self._today.year, self._today.month))
+        self.next_button.setEnabled(self._month < (self._last_date().year(), 12))
+        self.month_button.setEnabled(self._month <= (self._today.year, self._today.month))
         self.summary_label.setText(summary_text(rows, now))
         pending = len(self.data.pending_issues(now))
         self.check_button.setText(tr('考勤检查 ({})').format(pending) if pending else tr('考勤检查'))
         self._fill_detail()
+
+    def _last_date(self):
+        """日历可翻到已公布放假安排的最后一年，便于提前查看假期和标记休假。"""
+        return QDate(max(self._today.year, self.data.holidays.last_year), 12, 31)
+
+    def _fill_legend(self, year):
+        def item(mark, status, text):
+            return f'<span style="color: {_status_color(status)}">{mark}</span>&nbsp;{text}'
+        parts = [item('■', worktime.WEEKEND, tr('周末')), item('■', worktime.HOLIDAY, tr('节假日')),
+                 item(f"<b>{tr('班')}</b>", worktime.ACTIVE, tr('调休上班'))]
+        if year not in self.data.holidays.years:
+            parts.append(tr('没有 {} 年的放假安排').format(year))
+        self.legend.setText('&nbsp;&nbsp;&nbsp;&nbsp;'.join(parts))
 
     def _fill_table(self, rows):
         item = self.table.currentItem()
@@ -705,6 +768,9 @@ class WorkTimeDialog(QDialog):
         day, now = self.calendar.selectedDate().toPyDate(), self._clock()
         row = next((item for item in month_rows(self.data, day.year, day.month, now) if item.day == day), None)
         self.detail_title.setText(f'{day:%m-%d} {weekday_text(day)}')
+        kind = self.data.day_type(day)
+        self.detail_type.setText(day_type_text(self.data, day))
+        self.detail_type.setStyleSheet(f"color: {_status_color(kind) if kind != worktime.WORK else _theme.color('fg-muted')};")
         cells = row.cells if row is not None else ('',) * len(self.details)
         for (title, value), text in zip(self.details, cells):
             shown = bool(text) and (row.record is not None or text != '—')
@@ -715,10 +781,11 @@ class WorkTimeDialog(QDialog):
             self.details[STATUS_COLUMN - 1][1].setStyleSheet(
                 f'color: {_status_color(row.status)}; font-weight: 600;')
         self.detail_empty.setVisible(row is None)
+        self.detail_button.setEnabled(day <= self._today)
         self.detail_button.setText(tr('修改...') if row is not None and row.record is not None else tr('补记...'))
         off = self.data.kind(day) == worktime.OFF
         self.off_button.setText(tr('取消休假') if off else tr('标为休假'))
-        self.off_button.setVisible(off or worktime.is_workday(day, self.data.kind(day)))
+        self.off_button.setVisible(off or kind == worktime.WORK)
         self._update_buttons()
 
     def toggle_off(self):
@@ -734,7 +801,7 @@ class WorkTimeDialog(QDialog):
     def _select_day(self, day):
         """在日历中选中某天并翻到所在月份，不触发翻页回调。"""
         blocked = self.calendar.blockSignals(True)
-        self.calendar.setMaximumDate(QDate(self._today.year, self._today.month, self._today.day))
+        self.calendar.setMaximumDate(self._last_date())
         self.calendar.setSelectedDate(QDate(day.year, day.month, day.day))
         self.calendar.setCurrentPage(day.year, day.month)
         self.calendar.blockSignals(blocked)
@@ -813,6 +880,8 @@ class WorkTimeDialog(QDialog):
             self.edit_day(day)
 
     def edit_day(self, day):
+        if day is not None and day > self._today:
+            return  # 还没到的日期只能标记休假
         dialog = DayEditor(self, self.data, self._clock(), day)
         try:
             if dialog.exec_() == QDialog.Accepted:

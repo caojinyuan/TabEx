@@ -9,7 +9,7 @@ import os
 from . import worktime
 from .i18n import tr
 from .worktime_report import (
-    clock_text, duration_text, html_page, html_table, issue_reasons, month_rows, report_folder, rule_text,
+    duration_text, html_page, html_table, issue_reasons, leave_text, month_rows, report_folder, rule_text,
     status_labels, weekday_text, write_if_changed,
 )
 
@@ -22,10 +22,10 @@ _STYLE = """
 svg { width: 100%; height: auto; display: block; }
 svg text { fill: var(--muted); font-size: 11px; } svg .value { fill: var(--fg); font-size: 10px; }
 svg .grid { stroke: var(--line); } svg .target { stroke: var(--active); stroke-dasharray: 5 4; }
-svg .free { fill: var(--card); } svg .band { fill: var(--active); opacity: .1; }
+svg .free { fill: var(--card); } svg .free.holiday { fill: var(--holiday); opacity: .12; } svg .band { fill: var(--active); opacity: .1; }
 svg .bar.done { fill: var(--done); } svg .bar.short { fill: var(--short); } svg .bar.core { fill: var(--core); }
 svg .bar.active { fill: var(--active); } svg .bar.incomplete { fill: var(--core); }
-svg .bar.weekend, svg .bar.off { fill: var(--muted); }
+svg .bar.weekend, svg .bar.off { fill: var(--muted); } svg .bar.holiday, svg text.holiday { fill: var(--holiday); }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 12px; margin: 6px 0; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
 ul { margin: 6px 0; padding-left: 20px; }
@@ -56,9 +56,12 @@ class _Chart:
         ratio = (min(self.high, max(self.low, value)) - self.low) / (self.high - self.low)
         return self.top + (self.bottom - self.top) * (ratio if self.downward else 1 - ratio)
 
-    def background(self, free_days):
-        for day in free_days:
-            self.parts.append(f'<rect class="free" x="{self.x(day):.1f}" y="{self.top}" width="{self.step:.1f}" '
+    def background(self, data):
+        for number in range(1, self.days + 1):
+            day, kind = number, data.day_type(date(self.year, self.month, number))
+            if kind == worktime.WORK:
+                continue
+            self.parts.append(f'<rect class="free {kind}" x="{self.x(day):.1f}" y="{self.top}" width="{self.step:.1f}" '
                               f'height="{self.bottom - self.top}"/>')
 
     def axis(self, values, label):
@@ -85,11 +88,6 @@ class _Chart:
                 + ''.join(self.parts) + '</svg>')
 
 
-def _free_days(data, year, month):
-    days = (date(year, month, number) for number in range(1, monthrange(year, month)[1] + 1))
-    return [day.day for day in days if not worktime.is_workday(day, data.kind(day))]
-
-
 def _title(row):
     return f'{row.day:%m-%d} {weekday_text(row.day)}  ' + ' / '.join(text for text in row.cells if text and text != '—')
 
@@ -99,15 +97,16 @@ def _hours_chart(data, year, month, rows, now):
     finished = [row for row in rows if row.record is not None and row.cells[3] != '—']
     high = max(10, math.ceil(max([target + 1] + [row.record.worked_minutes / 60 for row in finished])))
     chart = _Chart(year, month, 230, 0, high)
-    chart.background(_free_days(data, year, month))
+    chart.background(data)
     chart.axis(range(0, high + 1, 2), lambda value: f'{value}h')
     for row in finished:
         hours = row.record.worked_minutes / 60
         chart.bar(row.day.day, 0, hours, row.status, _title(row))
         chart.text(row.day.day, chart.y(hours) - 4, f'{hours:.1f}', 'value')
+    marks = {worktime.OFF: tr('假'), worktime.HOLIDAY: tr('休'), worktime.ABSENT: tr('无')}
     for row in rows:
         if row.record is None:
-            chart.text(row.day.day, chart.bottom - 6, tr('休') if row.status == worktime.OFF else tr('无'))
+            chart.text(row.day.day, chart.bottom - 6, marks[row.status], row.status)
     y = chart.y(target)
     chart.parts.append(f'<line class="target" x1="{_LEFT}" x2="{_WIDTH - _RIGHT}" y1="{y:.1f}" y2="{y:.1f}"/>')
     return chart.render(tr('每日工时'))
@@ -122,7 +121,7 @@ def _times_chart(data, year, month, rows, now):
     low = min([8] + [math.floor(start) for _row, start, _end in shown])
     high = max([20] + [math.ceil(end) for _row, _start, end in shown])
     chart = _Chart(year, month, 260, low, high, downward=True)
-    chart.background(_free_days(data, year, month))
+    chart.background(data)
     day = date(year, month, 1)
     top, bottom = (chart.y(_hours(worktime.at(day, data.rules[key]), day)) for key in ('core_start', 'core_end'))
     chart.parts.append(f'<rect class="band" x="{_LEFT}" y="{top:.1f}" width="{_WIDTH - _LEFT - _RIGHT}" '
@@ -135,7 +134,8 @@ def _times_chart(data, year, month, rows, now):
 
 def _legend(statuses):
     colors = {worktime.DONE: 'done', worktime.SHORT: 'short', worktime.CORE: 'core', worktime.INCOMPLETE: 'core',
-              worktime.ACTIVE: 'active', worktime.WEEKEND: 'muted', worktime.OFF: 'muted'}
+              worktime.ACTIVE: 'active', worktime.WEEKEND: 'muted', worktime.OFF: 'muted',
+              worktime.HOLIDAY: 'holiday'}
     labels = status_labels()
     return '<div class="legend">' + ''.join(
         f'<span><i style="background: var(--{color})"></i>{html.escape(labels[status])}</span>'
@@ -175,7 +175,7 @@ def render_month(data, year, month, now):
         for issue in issues:
             text = f'{issue.day:%m-%d} {weekday_text(issue.day)}  ' + '；'.join(issue_reasons(issue, data.rules))
             if issue.leave_minutes and issue.record is not None:
-                text += ' · ' + tr('需请假 {}').format(duration_text(issue.leave_minutes))
+                text += ' · ' + leave_text(issue)
             if issue.handled:
                 text += ' · ' + tr('已处理')
             body.append(f'<li>{escape(text)}</li>')
