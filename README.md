@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.60-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.61-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件�
 
 TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上，提供现代化的 Chrome 两层材质界面与高效的日常文件工作流。
 
-> **v4.60 更新亮点**：标题栏的 CMD / PowerShell / Git Bash / 计算器恢复为四个独立按钮，一键打开，不再收进下拉菜单。
+> **v4.61 更新亮点**：新增**工时记录**——自动记下每天第一次解锁电脑的时间并算出几点可以下班，重启不会重置，满足工时弹窗提醒，可用日历查询并自动保存为 HTML / TXT，附图表月报和考勤检查（点左上角时钟按钮，默认关闭）。
+>
+> **v4.60**：标题栏的 CMD / PowerShell / Git Bash / 计算器恢复为四个独立按钮，一键打开，不再收进下拉菜单。
 >
 > **v4.59**：移除从未跑通的 GitHub Actions（CI 与发布校验），推送不再产生失败邮件，完整测试由本机 `3_release.bat` 执行；发布工具改为先建草稿、附件传完再正式发布。
 >
@@ -165,7 +167,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | **分屏与导航** | 对称双工作台分屏（`F3` / `F6`）、一键交换左右分屏、同步浏览、目录差异比较；面包屑支持 `›` 同级下拉、中键新标签打开、`Ctrl+L` / `Alt+D` 聚焦补全、一键返回上级与复制路径 |
 | **极速搜索与定位** | 内置 Everything CLI（毫秒级文件名搜索）与 ripgrep（流式内容搜索、行预览、工程忽略规则、常用搜索预设与结果即时过滤）；`Ctrl+P` 快速打开、`Ctrl+G` 当前目录定位、`Ctrl+J` 常用目录 |
 | **文件与开发效率** | 多线程后台复制/删除与任务面板（暂停 / 限速 / 剩余时间）、同名冲突对比与替换、统一撤销与撤销历史、批量重命名（正则/模板/一键预设）、快速新建文件/文件夹、两文件互换名称（`Alt+A`）、跨侧复制/移动与撤销、文件夹大小统计、文件收集篮与 SHA-256 校验 |
-| **预览、截图与工具** | 空格键快速预览（代码高亮、Markdown、图片、压缩包、BIN/S19/HEX 固件，按需安装 PDF/Office）；全局截图（标注/长截图/贴图/历史图库/按需离线 OCR）；内置终端/Git 摘要/TortoiseGit/外部工具；点击顶部内存/CPU 查看 Top 8 进程 |
+| **预览、截图与工具** | 空格键快速预览（代码高亮、Markdown、图片、压缩包、BIN/S19/HEX 固件，按需安装 PDF/Office）；全局截图（标注/长截图/贴图/历史图库/按需离线 OCR）；内置终端/Git 摘要/TortoiseGit/外部工具；点击顶部内存/CPU 查看 Top 8 进程；[工时记录](docs/DESIGN.md#worktime)（自动计算下班时间、按月查询） |
 
 > 详细用法与高级选项（如按需组件、可选工具、网络断线提示、崩溃诊断包等）请查阅 [设计文档与详细手册](docs/DESIGN.md#usage)。
 
@@ -225,7 +227,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 
 ## 配置、日志与文档
 
-- **配置目录**：`TabEx_config/`（`config.json`、`bookmarks.json`、`frequent_dirs.json`、截图历史），默认位于程序同级目录；通过「工具 → 关于 TabEx」查看实际路径。
+- **配置目录**：`TabEx_config/`（`config.json`、`bookmarks.json`、`frequent_dirs.json`、`worktime.json`、截图历史），默认位于程序同级目录；通过「工具 → 关于 TabEx」查看实际路径。
 - **日志与诊断**：`TabEx_logs/`，遇到异常可通过「工具 → 导出崩溃诊断包...」导出脱敏包后前往 [Issues](https://github.com/caojinyuan/TabEx/issues) 反馈。
 - **更多文档**：[功能演示维护指南](docs/FEATURE_DEMOS.md) · [详细用法与架构设计](docs/DESIGN.md) · [发布流程与签名](docs/RELEASING.md) · [更新记录](docs/DESIGN.md#changes)
 

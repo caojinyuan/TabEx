@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.60-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.61-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -20,7 +20,9 @@ Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spaceba
 
 TabEx preserves the **native Windows Explorer file view and context-menu ecosystem** while adding a Chrome-inspired two-layer surface UI and fast everyday file workflows.
 
-> **What's new in v4.60**: the CMD / PowerShell / Git Bash / Calculator title-bar buttons are back as four separate one-click buttons instead of a drop-down menu.
+> **What's new in v4.61**: **Work Hours** — records the first unlock of each day, shows and reminds you when you can leave, survives restarts, and keeps a calendar history saved as HTML / TXT, with a charted monthly report and attendance check (clock button at the top left, off by default).
+>
+> **v4.60**: the CMD / PowerShell / Git Bash / Calculator title-bar buttons are back as four separate one-click buttons instead of a drop-down menu.
 >
 > **v4.59**: removed the GitHub Actions workflows (CI and release verification) that never passed, so pushes no longer trigger failure emails; full testing runs locally via `3_release.bat`. The release tool now creates a draft and publishes it only after all assets are uploaded.
 >
@@ -165,7 +167,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | **Split View & Navigation** | Symmetric dual-pane split (`F3` / `F6`), one-click pane swap, sync navigation, directory compare; breadcrumb bar with `›` sibling dropdowns, middle-click open in new tab, `Ctrl+L` / `Alt+D` focus with autocomplete, inline Up & Copy buttons |
 | **Fast Search & Jump** | Built-in Everything CLI (millisecond filename search) and ripgrep (streaming content search, line preview, `.gitignore` project scope, presets, and live result filter); `Ctrl+P` Quick Open, `Ctrl+G` current-folder locate, `Ctrl+J` frequent folders |
 | **File Workflows** | Multithreaded background copy/delete with Task Panel (pause / speed limit / time remaining), conflict comparison & replace, unified undo with history, Batch Rename (regex/templates/preset chips), Quick New File & New Folder, swap two filenames (`Alt+A`), cross-pane copy/move & undo, background folder size, File Basket & SHA-256 verification |
-| **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal, Git status & TortoiseGit shortcuts; clickable top RAM/CPU chip showing Top 8 processes |
+| **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal, Git status & TortoiseGit shortcuts; clickable top RAM/CPU chip showing Top 8 processes; [Work Hours](docs/DESIGN.md#worktime) (automatic leave time, monthly history) |
 
 > For detailed instructions, optional components, network disconnect banners, and crash diagnostic bundles, see the [Design & Detailed Guide](docs/DESIGN.md#usage).
 
@@ -225,7 +227,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 
 ## Configuration, Logs & Docs
 
-- **Config directory**: `TabEx_config/` (`config.json`, `bookmarks.json`, `frequent_dirs.json`, screenshot history) next to the app; check exact paths via **Tools → About TabEx**.
+- **Config directory**: `TabEx_config/` (`config.json`, `bookmarks.json`, `frequent_dirs.json`, `worktime.json`, screenshot history) next to the app; check exact paths via **Tools → About TabEx**.
 - **Logs & diagnostics**: `TabEx_logs/`. For issues or slowness, export a redacted bundle via **Tools → Export crash diagnostics…** and open an [Issue](https://github.com/caojinyuan/TabEx/issues).
 - **More docs**: [Demo & Maintenance Guide](docs/FEATURE_DEMOS.md) · [Detailed Usage & Architecture](docs/DESIGN.md) · [Releasing & Signing](docs/RELEASING.md) · [Changelog](docs/DESIGN.md#changes)
 

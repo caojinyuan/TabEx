@@ -332,6 +332,9 @@ def apply_main(argv):
         log('previous instance did not exit in time')
         _write_status(target, {'ok': False, 'error': 'previous instance did not exit'})
         return 3
+    # 工时记录进程也从安装目录运行，不退出会占用 TabEx_internal；替换完成后重新启动。
+    from . import worktime
+    agent_running = worktime.stop_agent(os.environ.get('TABEX_DATA_DIR') or target)
     try:
         from .constants import APP_VERSION
         apply_update(staged, target, log)
@@ -340,6 +343,11 @@ def apply_main(argv):
     except Exception as error:
         status = {'ok': False, 'error': f'{type(error).__name__}: {error}'}
     _write_status(target, status)
+    if agent_running:
+        try:
+            worktime.launch_agent([os.path.join(target, 'TabEx.exe'), worktime.AGENT_ARGUMENT])
+        except OSError as error:
+            log(f'work-hours recorder restart failed: {error!r}')
     if not options.no_restart:
         executable = os.path.join(target, 'TabEx.exe')
         try:

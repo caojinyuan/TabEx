@@ -331,6 +331,7 @@ class SessionRestoreWorkTests(unittest.TestCase):
         stack.enter_context(patch.object(BookmarkManager, 'save_bookmarks', return_value=True))
         stack.enter_context(patch.object(MainWindow, '_start_shortcut_listener'))
         stack.enter_context(patch.object(MainWindow, '_repair_startup_shortcut'))
+        stack.enter_context(patch.object(MainWindow, '_start_worktime'))
         stack.enter_context(patch('tabexplorer.navigation.ASYNC_LOAD_ENABLED', False))
         stack.enter_context(patch.object(FileExplorerTab, '_request_dir_snapshot'))
         self.browse = stack.enter_context(patch.object(IExplorerBrowserWidget, '_navigate', autospec=True))

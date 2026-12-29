@@ -1,0 +1,267 @@
+"""工时记录的文字描述，以及自动保存到本地的 HTML / TXT 文件；不依赖 Qt。"""
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+import html
+import os
+import unicodedata
+
+from . import worktime
+from .i18n import tr
+from .json_store import atomic_write_bytes
+
+HTML_FILE, TXT_FILE = '工时记录.html', '工时记录.txt'
+_WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
+
+_HTML_STYLE = """
+:root { color-scheme: light dark; --bg: #fff; --fg: #24292f; --muted: #6b7280; --line: #e5e7eb; --card: #f7f8fa;
+  --done: #15803d; --short: #dc2626; --core: #b45309; --active: #2563eb; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1f1f1f; --fg: #e5e7eb; --muted: #9ca3af; --line: #3a3a3a;
+  --card: #292929; --done: #4ade80; --short: #f87171; --core: #fbbf24; --active: #60a5fa; } }
+body { max-width: 860px; margin: 32px auto; padding: 0 16px; background: var(--bg); color: var(--fg);
+  font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 28px 0 0; }
+p { margin: 4px 0 10px; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { background: var(--card); color: var(--muted); font-weight: 600; }
+th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.done { color: var(--done); } .short { color: var(--short); } .active { color: var(--active); }
+.core, .incomplete, .absent { color: var(--core); } .weekend, .off { color: var(--muted); }
+"""
+
+
+@dataclass(frozen=True)
+class DayRow:
+    """表格中的一天；cells 与 headers()[1:] 对应。"""
+
+    day: date
+    record: worktime.DayRecord
+    status: str
+    cells: tuple
+
+
+def duration_text(minutes):
+    if minutes < 60:
+        return tr('{} 分钟').format(minutes)
+    if minutes % 60 == 0:
+        return tr('{} 小时').format(minutes // 60)
+    return tr('{} 小时 {} 分').format(minutes // 60, minutes % 60)
+
+
+def weekday_text(day):
+    return tr(_WEEKDAYS[day.weekday()])
+
+
+def clock_text(moment, day):
+    """HH:MM；过零点的时刻注明次日。"""
+    text = moment.strftime('%H:%M')
+    return tr('次日 {}').format(text) if moment.date() > day else text
+
+
+def remaining_minutes(record, now):
+    return max(0, int((record.leave_at - now.replace(second=0, microsecond=0)).total_seconds() // 60))
+
+
+def status_labels():
+    return {
+        worktime.ACTIVE: tr('进行中'), worktime.DONE: tr('达标'), worktime.SHORT: tr('工时不足'),
+        worktime.CORE: tr('核心时间不足'), worktime.WEEKEND: tr('周末'), worktime.INCOMPLETE: tr('缺少离开时间'),
+        worktime.OFF: tr('休假'), worktime.ABSENT: tr('无记录'),
+    }
+
+
+STATUS_COLUMN = 5  # headers() 中“状态”的位置
+
+
+def headers():
+    return [tr('日期'), tr('上班'), tr('可下班'), tr('离开'), tr('工时'), tr('状态'), tr('需请假'), tr('备注')]
+
+
+def _cells(data, day, record, status, now):
+    if record is None:
+        times = ('—',) * 4
+        leave = duration_text(data.rules['work_minutes']) if status == worktime.ABSENT else ''
+    else:
+        ongoing = day == worktime.work_date(now) or record.last <= record.first
+        times = (clock_text(record.first, day), clock_text(record.leave_at, day) if record.workday else '—',
+                 '—' if ongoing else clock_text(record.last, day),
+                 '—' if ongoing else duration_text(record.worked_minutes))
+        leave = duration_text(record.leave_minutes) if status in (worktime.SHORT, worktime.CORE) else ''
+    entry = data.raw['days'].get(day.isoformat())
+    note = entry.get('note') if isinstance(entry, dict) and isinstance(entry.get('note'), str) else ''
+    return (*times, status_labels()[status], leave, ' · '.join(filter(None, (
+        tr('已手动修改') if record is not None and record.manual else '',
+        tr('已处理') if data.handled(day) and leave else '', note))))
+
+
+def month_rows(data, year, month, now):
+    """该月需要显示的每一天，新的在前：有记录、休假，或开始记录后全天没有记录的工作日。"""
+    first = date(year, month, 1)
+    day = min((first + timedelta(days=32)).replace(day=1) - timedelta(days=1), worktime.work_date(now))
+    rows = []
+    while day >= first:
+        status = data.day_status(day, now)
+        if status:
+            record = data.record(day)
+            rows.append(DayRow(day, record, status, _cells(data, day, record, status, now)))
+        day -= timedelta(days=1)
+    return rows
+
+
+def all_months(data, now):
+    """[(年, 月, 行)]，新的在前，跳过没有内容的月份。"""
+    today = worktime.work_date(now)
+    earliest = data.earliest_day()
+    result = []
+    year, month = today.year, today.month
+    while earliest is not None and (year, month) >= (earliest.year, earliest.month):
+        rows = month_rows(data, year, month, now)
+        if rows:
+            result.append((year, month, rows))
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+    return result
+
+
+def summary_text(rows, now):
+    summary = worktime.summarize([row.record for row in rows if row.record is not None], now)
+    parts = [tr('记录 {} 天').format(summary['days'])]
+    if summary['average_minutes'] is not None:
+        parts.append(tr('平均 {}').format(duration_text(summary['average_minutes'])))
+    for text, count in ((tr('工时不足 {} 天'), summary['short']), (tr('核心时间不足 {} 天'), summary['core']),
+                        (tr('无记录 {} 天'), sum(row.status == worktime.ABSENT for row in rows))):
+        if count:
+            parts.append(text.format(count))
+    return ' · '.join(parts)
+
+
+def issue_reasons(issue, rules):
+    """说明某天为什么需要处理：迟到、早退或缺少记录。"""
+    record = issue.record
+    if record is None:
+        return [tr('全天没有记录')]
+    if issue.leave_minutes is None:
+        return [tr('缺少离开时间，请核对')]
+    reasons = []
+    if record.late_minutes:
+        reasons.append(tr('迟到 {}：{} 到岗，核心时间 {} 开始').format(
+            duration_text(record.late_minutes), clock_text(record.first, record.day), rules['core_start']))
+    if record.early_minutes:
+        reasons.append(tr('早退 {}：{} 离开，应到 {}').format(
+            duration_text(record.early_minutes), clock_text(record.last, record.day),
+            clock_text(record.leave_at, record.day)))
+    return reasons
+
+
+def rule_text(rules):
+    return tr('满 {} 小时，另加午休 {} 分钟；核心时间 {}–{}。').format(
+        f"{rules['work_minutes'] / 60:g}", rules['lunch_minutes'], rules['core_start'], rules['core_end'])
+
+
+def today_summary(data, now):
+    """一行文字概括今天，用于托盘提示和菜单。"""
+    record = data.record(worktime.work_date(now)) if data.enabled else None
+    if record is None:
+        return tr('今天还没有记录')
+    text = tr('{} 上班 · {} 可下班').format(
+        clock_text(record.first, record.day), clock_text(record.leave_at, record.day))
+    minutes = remaining_minutes(record, now)
+    return f'{text} · ' + (tr('还需 {}').format(duration_text(minutes)) if minutes else tr('可以下班了'))
+
+
+# ==================== 自动保存 ====================
+
+def report_folder(store, data):
+    return data.export['folder'] or default_folder(store)
+
+
+def default_folder(store):
+    return os.path.join(os.path.dirname(os.path.abspath(store.path)), '工时记录')
+
+
+def html_table(rows):
+    escape = html.escape
+    lines = ['<table><thead><tr>', *(f'<th>{escape(text)}</th>' for text in headers()), '</tr></thead><tbody>']
+    for row in rows:
+        lines.append(f'<tr><td>{row.day:%m-%d} {escape(weekday_text(row.day))}</td>')
+        for index, text in enumerate(row.cells, 1):
+            style = f' class="{row.status}"' if index == STATUS_COLUMN else ''
+            lines.append(f'<td{style}>{escape(text)}</td>')
+        lines.append('</tr>')
+    lines.append('</tbody></table>')
+    return ''.join(lines)
+
+
+def html_page(title, body, style=''):
+    return ('<!DOCTYPE html>\n<html><head><meta charset="utf-8">\n'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+            f'<title>{html.escape(title)}</title><style>{_HTML_STYLE}{style}</style></head><body>\n'
+            f'<h1>{html.escape(title)}</h1>\n' + '\n'.join(body) + '\n</body></html>\n')
+
+
+def render_html(data, now):
+    body = [f'<p>{html.escape(rule_text(data.rules))}</p>']
+    for year, month, rows in all_months(data, now):
+        body.append(f'<h2>{year}-{month:02d}</h2><p>{html.escape(summary_text(rows, now))}</p>')
+        body.append(html_table(rows))
+    return html_page(tr('工时记录'), body)
+
+
+def _pad(text, width):
+    """中文按两个字符宽度对齐。"""
+    return text + ' ' * max(0, width - _width(text))
+
+
+def _width(text):
+    return sum(2 if unicodedata.east_asian_width(char) in 'WF' else 1 for char in text)
+
+
+def render_txt(data, now):
+    lines = [tr('工时记录'), rule_text(data.rules)]
+    for year, month, rows in all_months(data, now):
+        table = [headers()] + [[f'{row.day:%m-%d} {weekday_text(row.day)}', *row.cells] for row in rows]
+        widths = [max(_width(line[index]) for line in table) for index in range(len(table[0]))]
+        lines += ['', f'[{year}-{month:02d}] {summary_text(rows, now)}']
+        lines += ['  '.join(_pad(text, width) for text, width in zip(line, widths)).rstrip() for line in table]
+    return '\r\n'.join(lines) + '\r\n'
+
+
+def csv_rows(rows, now):
+    """CSV 用完整日期和十进制小时，便于在表格软件中计算。"""
+    today = worktime.work_date(now)
+    for row in reversed(rows):
+        record = row.record
+        ended = record is not None and row.day != today and record.last > record.first
+        cells = ['' if text == '—' else text for text in row.cells]
+        cells[2] = record.last.strftime('%Y-%m-%d %H:%M') if ended else ''
+        cells[3] = f'{record.worked_minutes / 60:.2f}' if ended else ''
+        yield [row.day.isoformat(), *cells]
+
+
+def save_reports(store, now):
+    """按设置把全部记录保存为 HTML / TXT；内容没变时不写盘。返回启用的文件路径，失败时抛出 OSError。"""
+    def write(data):
+        targets = [(name, render, encoding) for key, name, render, encoding in (
+            ('html', HTML_FILE, render_html, 'utf-8'), ('txt', TXT_FILE, render_txt, 'utf-8-sig')) if data.export[key]]
+        if not targets:
+            return []
+        folder = report_folder(store, data)
+        os.makedirs(folder, exist_ok=True)
+        paths = []
+        for name, render, encoding in targets:
+            path = os.path.join(folder, name)
+            write_if_changed(path, render(data, now).encode(encoding))
+            paths.append(path)
+        return paths
+
+    return store.inspect(write)
+
+
+def write_if_changed(path, content):
+    try:
+        with open(path, 'rb') as source:
+            if source.read() == content:
+                return
+    except FileNotFoundError:
+        pass
+    atomic_write_bytes(path, content)

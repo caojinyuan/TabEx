@@ -595,10 +595,11 @@ def read_shortcut_target(shortcut_path):
         return ''
 
 
-def write_startup_shortcut(exe_path, shortcut_path=None):
+def write_startup_shortcut(exe_path, shortcut_path=None, arguments=''):
     from win32com.client import Dispatch
     shortcut = Dispatch('WScript.Shell').CreateShortCut(shortcut_path or get_startup_shortcut_path())
     shortcut.Targetpath = exe_path
+    shortcut.Arguments = arguments
     shortcut.WorkingDirectory = os.path.dirname(exe_path)
     shortcut.IconLocation = exe_path
     shortcut.save()

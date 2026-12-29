@@ -86,6 +86,53 @@ def promote_files(candidate, output, backup):
         raise
 
 
+def _running_program_pids(executable, output):
+    """Processes started from the program being replaced, except the recorder that is paused automatically."""
+    import win32process
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tabexplorer import worktime
+    wanted = os.path.normcase(os.path.abspath(executable))
+    agent = worktime.find_agent(output)
+    ignored = {os.getpid(), worktime.window_pid(agent) if agent else 0}
+    return [pid for pid in win32process.EnumProcesses()
+            if pid not in ignored and os.path.normcase(worktime.process_path(pid)) == wanted]
+
+
+def wait_until_closed(executable, output, timeout=300):
+    """Ask for TabEx to be closed before its files are replaced; continue as soon as it exits."""
+    pids = _running_program_pids(executable, output)
+    if not pids:
+        return
+    print(f'\n*** TabEx is running (PID {", ".join(map(str, pids))}). Close all TabEx windows; '
+          f'the build continues automatically (waiting up to {timeout} s). ***\n', flush=True)
+    deadline = time.monotonic() + timeout
+    while pids and time.monotonic() < deadline:
+        time.sleep(1)
+        pids = _running_program_pids(executable, output)
+    if pids:
+        raise RuntimeError(f'TabEx is still running (PID {", ".join(map(str, pids))}). '
+                           'Close all TabEx windows and build again; the existing program was not changed.')
+    print('TabEx closed; continuing.', flush=True)
+
+
+@contextmanager
+def _worktime_agent_paused(output):
+    """The work-hours recorder runs from the installed files; pause it while they are replaced."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from tabexplorer import worktime
+    executable = Path(output) / 'TabEx.exe'
+    running = worktime.agent_executable(output)
+    paused = (bool(running) and os.path.normcase(running) == os.path.normcase(executable)
+              and worktime.stop_agent(output))
+    try:
+        yield
+    finally:
+        if paused:
+            worktime.launch_agent([str(executable), worktime.AGENT_ARGUMENT])
+
+
 def create_archive(directory, archive, name):
     """Zip a folder so that extracting it recreates a folder called name (distribution package)."""
     directory = Path(directory)
@@ -191,6 +238,8 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
         output = Path(output).resolve() if output else root
     run = run or subprocess.run
     verify = verify or validate
+    installed = output if onefile else output / 'TabEx.exe'
+    wait_until_closed(installed, output)
     python = [sys.executable, '-X', 'utf8']
     if install:
         run(python + ['-m', 'pip', 'install', '-r', str(root / 'requirements' / 'requirements-build.txt')],
@@ -246,13 +295,15 @@ def build(root=ROOT, install=True, output=None, run=None, verify=None, onefile=F
             component_output = root / 'artifacts' / 'optional-components'
             component_output.mkdir(parents=True, exist_ok=True)
             promote_files(component_candidates, component_output, stage / 'previous-components')
+        wait_until_closed(installed, output)  # it may have been opened again while building
         if onefile:
             output.parent.mkdir(parents=True, exist_ok=True)
             os.replace(executable, output)
         else:
             output.mkdir(parents=True, exist_ok=True)
             os.replace(candidate_archive, candidate / 'TabEx.zip')
-            promote_files(candidate, output, stage / 'previous')
+            with _worktime_agent_paused(output):
+                promote_files(candidate, output, stage / 'previous')
     return output
 
 

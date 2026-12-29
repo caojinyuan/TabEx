@@ -1,0 +1,73 @@
+"""主窗口中的工时入口：标题栏“可下班”提示与工时记录窗口。"""
+
+import threading
+
+from PyQt5.QtCore import QTimer
+
+from . import worktime
+from .debuglog import debug_print
+from .i18n import tr
+from .worktime_report import clock_text, today_summary
+
+
+class WorkTimeMixin:
+    """由 MainWindow 继承；记录由独立的后台进程完成，这里只读取和展示。"""
+
+    def _start_worktime(self):
+        self._worktime_store = worktime.WorkTimeStore()
+        self._worktime_data = None
+        self._worktime_signature = None
+        self._worktime_timer = QTimer(self)
+        self._worktime_timer.timeout.connect(self._update_worktime_button)
+        self._worktime_timer.start(15000)
+        self._update_worktime_button()
+        if self._worktime_data is not None and self._worktime_data.enabled:
+            # 查找进程、读取快捷方式可能较慢，放到后台线程；COM 需在该线程单独初始化
+            threading.Thread(target=self._ensure_worktime_agent, name='worktime-agent', daemon=True).start()
+
+    @staticmethod
+    def _ensure_worktime_agent():
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+            try:
+                worktime.ensure_running()
+            finally:
+                pythoncom.CoUninitialize()
+        except Exception as error:
+            debug_print(f'[WorkTime] cannot start agent: {error}')
+
+    def _update_worktime_button(self):
+        signature = self._worktime_store.signature()
+        if signature is None:
+            self._worktime_data = None
+        elif signature != self._worktime_signature or self._worktime_data is None:
+            try:
+                self._worktime_data = self._worktime_store.load()
+                self._worktime_signature = signature
+            except OSError as error:
+                debug_print(f'[WorkTime] cannot read records: {error}')
+        data, now = self._worktime_data, worktime.beijing_now()
+        record = data.record(worktime.work_date(now)) if data is not None and data.enabled else None
+        if record is None:
+            self.worktime_button.setText(tr('工时记录'))
+            self.worktime_button.setToolTip(tr('点击打开工时记录'))
+            return
+        done = record.status(now) == worktime.DONE
+        self.worktime_button.setText(
+            tr('可以下班了') if done else tr('可下班 {}').format(clock_text(record.leave_at, record.day)))
+        self.worktime_button.setToolTip(f"{today_summary(data, now)}\n{tr('点击打开工时记录')}")
+
+    def open_worktime_month(self):
+        from .worktime_dialog import open_month_report
+        now = worktime.beijing_now()
+        today = worktime.work_date(now)
+        open_month_report(self, worktime.WorkTimeStore(), (today.year, today.month), now)
+
+    def show_worktime(self):
+        from .worktime_dialog import WorkTimeDialog
+        dialog = getattr(self, '_worktime_dialog', None)
+        if dialog is None:
+            dialog = self._worktime_dialog = WorkTimeDialog(self)
+            dialog.changed.connect(self._update_worktime_button)
+        dialog.present()

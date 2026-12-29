@@ -79,6 +79,7 @@ from .ai_mixin import AssistantMixin
 from .settings import SettingsDialog
 from .persistence import ConfigStore, SessionController
 from .screenshot import ScreenshotController
+from .worktime_mixin import WorkTimeMixin
 
 if HAS_PYWIN:
     import win32con
@@ -137,7 +138,7 @@ def _request_live_tab_selection(window, tab, on_success):
         selected(tab._get_selected_paths())
 
 
-class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
+class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, WorkTimeMixin):
     def _is_control_panel_path_for_monitor(self, path):
         """判断路径是否为控制面板或其子目录（供Explorer Monitor用）"""
         if not path:
@@ -4121,6 +4122,10 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         _set_action_icon(cfg_ext_action, 'menu-sliders', QStyle.SP_FileDialogInfoView)
         self.external_tools_menu.aboutToShow.connect(self._rebuild_external_tools_menu)
         menu.addSection(tr('系统'))
+        worktime_action = menu.addAction(tr('工时记录...'), lambda: self.show_worktime())
+        _set_action_icon(worktime_action, 'menu-worktime', QStyle.SP_FileDialogInfoView)
+        month_report_action = menu.addAction(tr('工时月报...'), lambda: self.open_worktime_month())
+        _set_action_icon(month_report_action, 'menu-month-report', QStyle.SP_FileDialogDetailedView)
         devmgmt_action = menu.addAction(
             tr('打开设备管理器'),
             lambda: self._open_windows_tool('devmgmt.msc', tr('设备管理器')))
@@ -6589,6 +6594,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
         _StartupTimer.singleShot(5000, self._repair_startup_shortcut)
         if hasattr(self, '_ensure_preview_host'):
             _StartupTimer.singleShot(3000, self._ensure_preview_host)
+        if hasattr(self, '_start_worktime'):
+            _StartupTimer.singleShot(1500, self._start_worktime)
         MainWindow._mark_startup_phase(self, 'session_restored')
         debug_print("[Performance] Delayed initialization completed")
     
@@ -7056,6 +7063,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin):
             '_resource_usage_timer',
             '_config_save_timer',
             '_diagnostic_timer',
+            '_worktime_timer',
         ):
             timer = getattr(self, timer_name, None)
             if timer:

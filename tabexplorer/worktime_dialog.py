@@ -1,0 +1,945 @@
+"""工时记录窗口：今天的下班时间、日历与列表查询、手动修正、规则和保存设置，以及下班提醒弹窗。
+
+TabEx 主窗口和托盘进程共用。
+"""
+
+import os
+from datetime import date
+
+from PyQt5.QtCore import QDate, QLocale, QRectF, Qt, QTime, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QPainter, QPen, QTextCharFormat
+from PyQt5.QtWidgets import (
+    QApplication, QButtonGroup, QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox,
+    QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu,
+    QMessageBox, QProgressBar, QPushButton, QSpinBox, QStackedWidget, QTimeEdit, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from . import i18n
+from . import theme as _theme
+from . import worktime, worktime_report
+from .debuglog import debug_print
+from .i18n import tr
+from .worktime_report import (
+    STATUS_COLUMN, clock_text, duration_text, headers, month_rows, remaining_minutes, rule_text, status_labels,
+    summary_text, weekday_text,
+)
+
+_CSS = _theme.DIALOG_CSS + """
+QLabel#worktimeValue { color: @fg; font-size: 19pt; font-weight: 600; }
+QLabel#worktimeAccent { color: @link-fg; font-size: 19pt; font-weight: 600; }
+QLabel#worktimeTitle { color: @fg; font-size: 11pt; font-weight: 600; }
+QProgressBar#worktimeProgress { background: @chrome-border; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }
+QProgressBar#worktimeProgress::chunk { background: @button-bg; border-radius: 3px; }
+QPushButton#worktimeView { padding: 5px 12px; }
+QPushButton#worktimeView:checked { background: @button-bg; color: @button-fg; border-color: @button-bg; }
+QPushButton#worktimeMore { padding-right: 26px; }
+QPushButton#worktimeMore::menu-indicator { image: url(@ui-chevron-down-url); width: 9px; height: 9px;
+    subcontrol-origin: padding; subcontrol-position: center right; right: 9px; }
+QTimeEdit, QDateEdit {
+    background-color: @input-bg; color: @input-fg; border: 1px solid @input-border; border-radius: 6px;
+    padding: 4px 10px; min-height: 20px;
+}
+QTimeEdit:focus, QDateEdit:focus { border: 1.5px solid @focus-border; }
+QTimeEdit:disabled { color: @fg-disabled; }
+QTimeEdit::up-button, QTimeEdit::down-button { width: 18px; border: none; background: transparent; }
+QTimeEdit::up-arrow { image: url(@ui-chevron-up-url); width: 9px; height: 9px; }
+QTimeEdit::down-arrow, QDateEdit::down-arrow { image: url(@ui-chevron-down-url); width: 9px; height: 9px; }
+QDateEdit::drop-down { width: 22px; border: none; background: transparent; }
+"""
+
+
+def _status_color(status):
+    if status in (worktime.ACTIVE, worktime.WEEKEND, worktime.OFF):
+        return _theme.color('link-fg' if status == worktime.ACTIVE else 'fg-muted')
+    return _theme.fg({worktime.DONE: '#15803D', worktime.SHORT: '#DC2626'}.get(status, '#B45309'))
+
+
+def open_month_report(parent, store, month, now):
+    """生成某月月报并用默认浏览器打开。"""
+    from .worktime_month import save_month
+    try:
+        path = save_month(store, *month, now)
+    except OSError as error:
+        debug_print(f'[WorkTime] month report failed: {error}')
+        QMessageBox.warning(parent, tr('工时月报'), tr('无法生成月报：{}').format(error))
+        return False
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+class DayEditor(QDialog):
+    """补记或修正某一天。自动记录保留，修正可随时撤回。"""
+
+    def __init__(self, parent, data, now, day=None):
+        super().__init__(parent)
+        self.data, self.now, self.day = data, now, day
+        self.setWindowTitle(tr('修改记录') if day is not None and data.record(day) else tr('补记'))
+        self.setMinimumWidth(380)
+        _theme.bind_style(self, _CSS)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+        form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        layout.addLayout(form)
+
+        today = worktime.work_date(now)
+        shown = day or today
+        self.date_edit = QDateEdit(QDate(shown.year, shown.month, shown.day), self)
+        self.date_edit.setDisplayFormat('yyyy-MM-dd')
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setMaximumDate(QDate(today.year, today.month, today.day))
+        self.date_edit.setEnabled(day is None)
+        form.addRow(tr('日期'), self.date_edit)
+        self.kind_combo = QComboBox(self)
+        for text, kind in ((tr('自动（周一至周五上班）'), ''), (tr('上班（含调休）'), worktime.WORK),
+                           (tr('休假 / 节假日'), worktime.OFF)):
+            self.kind_combo.addItem(text, kind)
+        form.addRow(tr('当天类型'), self.kind_combo)
+
+        self.first_edit = QTimeEdit(QTime(8, 30), self)
+        self.first_edit.setDisplayFormat('HH:mm')
+        self.first_edit.setMinimumTime(QTime(worktime.DAY_START_HOUR, 0))
+        form.addRow(tr('上班时间'), self.first_edit)
+        self.last_check = QCheckBox(tr('手动填写'), self)
+        self.last_edit = QTimeEdit(QTime(17, 0), self)
+        self.last_edit.setDisplayFormat('HH:mm')
+        self.last_edit.setToolTip(tr('03:00 之前按次日凌晨计算'))
+        last_row = QHBoxLayout()
+        last_row.addWidget(self.last_edit, 1)
+        last_row.addWidget(self.last_check)
+        form.addRow(tr('离开时间'), last_row)
+        self.note_edit = QLineEdit(self)
+        self.note_edit.setMaxLength(200)
+        self.note_edit.setPlaceholderText(tr('例如：外出、请假半天'))
+        form.addRow(tr('备注'), self.note_edit)
+
+        self.error_label = QLabel(self)
+        self.error_label.setWordWrap(True)
+        _theme.bind_style(self.error_label, 'QLabel { color: #DC2626; }')
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel, self)
+        buttons.button(QDialogButtonBox.Save).setDefault(True)
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        self.restore_button = QPushButton(tr('恢复自动记录'), self)
+        self.restore_button.setAutoDefault(False)
+        self.restore_button.clicked.connect(self._restore)
+        buttons.addButton(self.restore_button, QDialogButtonBox.ResetRole)
+        layout.addWidget(buttons)
+
+        self.last_check.toggled.connect(self._update_fields)
+        self.kind_combo.currentIndexChanged.connect(self._update_fields)
+        self.date_edit.dateChanged.connect(self._load_day)
+        self.values = None
+        self._load_day()
+
+    def _selected_day(self):
+        return self.date_edit.date().toPyDate()
+
+    def _load_day(self):
+        day = self._selected_day()
+        record = self.data.record(day)
+        automatic_first, automatic_last = self.data.automatic(day)
+        entry = self.data.raw['days'].get(day.isoformat())
+        manual_last = isinstance(entry, dict) and 'manual_last' in entry
+        if record is not None:
+            self.first_edit.setTime(QTime(record.first.hour, record.first.minute))
+            self.last_edit.setTime(QTime(record.last.hour, record.last.minute))
+        self.note_edit.setText(entry.get('note', '') if isinstance(entry, dict) else '')
+        self.kind_combo.setCurrentIndex(self.kind_combo.findData(self.data.kind(day)))
+        self.last_check.setChecked(manual_last or (automatic_last is None and day != worktime.work_date(self.now)))
+        self._update_fields()
+        self.restore_button.setVisible(bool(record and record.manual and automatic_first))
+
+    def _update_fields(self, *_args):
+        """休假当天不需要填写时间；已有的时间记录会保留。"""
+        working = self.kind_combo.currentData() != worktime.OFF
+        self.first_edit.setEnabled(working)
+        self.last_check.setEnabled(working)
+        self.last_edit.setEnabled(working and self.last_check.isChecked())
+
+    def _fail(self, message):
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def _save(self):
+        day = self._selected_day()
+        kind, note = self.kind_combo.currentData(), self.note_edit.text().strip()
+        if kind == worktime.OFF:
+            self.values = day, *self.data.manual(day), note, kind
+            self.accept()
+            return
+        automatic_first, _automatic_last = self.data.automatic(day)
+        first = worktime.at(day, self.first_edit.time().toString('HH:mm'))
+        last = worktime.at(day, self.last_edit.time().toString('HH:mm')) if self.last_check.isChecked() else None
+        if first > self.now or (last is not None and last > self.now):
+            return self._fail(tr('时间不能晚于现在。'))
+        if last is not None and last <= first:
+            return self._fail(tr('离开时间必须晚于上班时间。'))
+        if automatic_first is not None and first == automatic_first.replace(second=0, microsecond=0):
+            first = None
+        self.values = day, first, last, note, kind
+        self.accept()
+
+    def _restore(self):
+        self.values = (self._selected_day(), None, None, self.note_edit.text().strip(),
+                       self.kind_combo.currentData())
+        self.accept()
+
+
+class WorkTimeSettingsDialog(QDialog):
+    """工时规则与自动保存位置。"""
+
+    def __init__(self, parent, data, default_folder):
+        super().__init__(parent)
+        rules, export = data.rules, data.export
+        self._default_folder = default_folder
+        self.setWindowTitle(tr('工时设置'))
+        self.setMinimumWidth(500)
+        _theme.bind_style(self, _CSS)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 12, 18, 16)
+        layout.setSpacing(12)
+
+        group = QGroupBox(tr('工时规则'), self)
+        form = QFormLayout(group)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        self.work_spin = QDoubleSpinBox(self)
+        self.work_spin.setRange(0.5, 16)
+        self.work_spin.setSingleStep(0.5)
+        self.work_spin.setDecimals(1)
+        self.work_spin.setSuffix(tr(' 小时'))
+        self.work_spin.setValue(rules['work_minutes'] / 60)
+        form.addRow(tr('每天工时'), self.work_spin)
+        self.lunch_spin = QSpinBox(self)
+        self.lunch_spin.setRange(0, 240)
+        self.lunch_spin.setSingleStep(5)
+        self.lunch_spin.setSuffix(tr(' 分钟'))
+        self.lunch_spin.setValue(rules['lunch_minutes'])
+        self.lunch_edit = QTimeEdit(QTime.fromString(rules['lunch_start'], 'HH:mm'), self)
+        self.lunch_edit.setDisplayFormat('HH:mm')
+        self.lunch_edit.setAccessibleName(tr('午休开始'))
+        lunch = QHBoxLayout()
+        lunch.addWidget(self.lunch_edit, 1)
+        lunch.addWidget(self.lunch_spin, 1)
+        form.addRow(tr('午休时间'), lunch)
+        core = QHBoxLayout()
+        self.start_edit, self.end_edit = QTimeEdit(self), QTimeEdit(self)
+        for edit, key in ((self.start_edit, 'core_start'), (self.end_edit, 'core_end')):
+            edit.setDisplayFormat('HH:mm')
+            edit.setTime(QTime.fromString(rules[key], 'HH:mm'))
+        core.addWidget(self.start_edit, 1)
+        core.addWidget(QLabel('–', self))
+        core.addWidget(self.end_edit, 1)
+        form.addRow(tr('核心时间'), core)
+        self.notify_check = QCheckBox(tr('工时满足后弹窗提醒'), self)
+        self.notify_check.setChecked(rules['notify'])
+        form.addRow('', self.notify_check)
+        self.check_check = QCheckBox(tr('上班时检查考勤，工时不足或迟到早退就提醒'), self)
+        self.check_check.setChecked(rules['check'])
+        form.addRow('', self.check_check)
+        self.url_edit = QLineEdit(data.attendance_url, self)
+        self.url_edit.setPlaceholderText('http://')
+        form.addRow(tr('考勤系统网址'), self.url_edit)
+        hint = QLabel(tr('修改后，历史记录也会按新规则重新计算。'), self)
+        hint.setObjectName('tabexMutedLabel')
+        hint.setWordWrap(True)
+        form.addRow('', hint)
+        layout.addWidget(group)
+
+        group = QGroupBox(tr('自动保存到本地'), self)
+        box = QVBoxLayout(group)
+        box.setSpacing(10)
+        formats = QHBoxLayout()
+        self.html_check = QCheckBox(tr('HTML 网页'), self)
+        self.html_check.setChecked(export['html'])
+        self.txt_check = QCheckBox(tr('TXT 文本'), self)
+        self.txt_check.setChecked(export['txt'])
+        formats.addWidget(self.html_check)
+        formats.addSpacing(16)
+        formats.addWidget(self.txt_check)
+        formats.addStretch(1)
+        box.addLayout(formats)
+        row = QHBoxLayout()
+        self.folder_edit = QLineEdit(export['folder'] or default_folder, self)
+        self.folder_edit.setAccessibleName(tr('保存位置'))
+        browse = QPushButton(tr('浏览...'), self)
+        browse.setAutoDefault(False)
+        browse.clicked.connect(self._browse)
+        row.addWidget(self.folder_edit, 1)
+        row.addWidget(browse)
+        box.addLayout(row)
+        hint = QLabel(tr('记录变化时自动更新，包含全部历史。更改位置后，原位置的文件会保留。'), self)
+        hint.setObjectName('tabexMutedLabel')
+        hint.setWordWrap(True)
+        box.addWidget(hint)
+        layout.addWidget(group)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel, self)
+        self.buttons.button(QDialogButtonBox.Save).setDefault(True)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        for signal in (self.start_edit.timeChanged, self.end_edit.timeChanged, self.folder_edit.textChanged,
+                       self.url_edit.textChanged):
+            signal.connect(self._validate)
+
+    def _browse(self):
+        folder = QFileDialog.getExistingDirectory(self, tr('保存位置'), self.folder_edit.text())
+        if folder:
+            self.folder_edit.setText(os.path.normpath(folder))
+
+    def _validate(self):
+        folder = self.folder_edit.text().strip()
+        self.buttons.button(QDialogButtonBox.Save).setEnabled(
+            self.start_edit.time() < self.end_edit.time() and (not folder or os.path.isabs(folder))
+            and (not self.url_edit.text().strip() or bool(self.attendance_url())))
+
+    def attendance_url(self):
+        return worktime.normalize_url(self.url_edit.text())
+
+    def rules(self):
+        return worktime.normalize_rules({
+            'work_minutes': round(self.work_spin.value() * 60), 'lunch_minutes': self.lunch_spin.value(),
+            'core_start': self.start_edit.time().toString('HH:mm'), 'core_end': self.end_edit.time().toString('HH:mm'),
+            'notify': self.notify_check.isChecked(), 'check': self.check_check.isChecked(),
+            'lunch_start': self.lunch_edit.time().toString('HH:mm'),
+        })
+
+    def export(self):
+        folder = self.folder_edit.text().strip()
+        folder = os.path.normpath(folder) if folder else ''
+        if os.path.normcase(folder) == os.path.normcase(os.path.normpath(self._default_folder)):
+            folder = ''  # 沿用默认位置，程序移动后仍然有效
+        return {'html': self.html_check.isChecked(), 'txt': self.txt_check.isChecked(), 'folder': folder}
+
+
+class WorkCalendar(QCalendarWidget):
+    """每格显示当天工时，颜色表示状态。"""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = {}
+        self.now = worktime.beijing_now()
+        self.setNavigationBarVisible(False)
+        self.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
+        self.setHorizontalHeaderFormat(QCalendarWidget.ShortDayNames)
+        self.setLocale(QLocale(QLocale.English if i18n._app_language == 'en' else QLocale.Chinese))
+        self.setFirstDayOfWeek(Qt.Monday)  # setLocale 会重置每周首日，必须放在其后
+
+    def show_rows(self, rows, now):
+        self.rows = {row.day: row for row in rows}
+        self.now = now
+        for weekday in range(1, 8):
+            text = QTextCharFormat()
+            text.setForeground(_theme.qcolor('fg-muted'))
+            text.setBackground(_theme.qcolor('surface-card'))
+            self.setWeekdayTextFormat(Qt.DayOfWeek(weekday), text)
+        self.updateCells()
+
+    def paintCell(self, painter, rect, value):
+        day = value.toPyDate()
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.fillRect(rect, _theme.qcolor('editor-bg'))
+        area = QRectF(rect).adjusted(2.5, 2.5, -2.5, -2.5)
+        in_month = (day.year, day.month) == (self.yearShown(), self.monthShown())
+        row = self.rows.get(day) if in_month else None
+        today = day == worktime.work_date(self.now)
+        if in_month and value == self.selectedDate():
+            painter.setPen(QPen(_theme.qcolor('focus-border'), 1.6))
+            painter.setBrush(_theme.qcolor('list-hover-bg'))
+            painter.drawRoundedRect(area, 6, 6)
+        elif row is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(_theme.qcolor('surface-card'))
+            painter.drawRoundedRect(area, 6, 6)
+        font = painter.font()
+        font.setBold(today)
+        painter.setFont(font)
+        enabled = in_month and value <= self.maximumDate()
+        painter.setPen(_theme.qcolor('link-fg' if today and in_month else 'fg' if enabled else 'fg-disabled'))
+        half = area.height() / 2
+        painter.drawText(area.adjusted(0, 1, 0, -half), Qt.AlignCenter, str(day.day))
+        if row is not None:
+            record, status = row.record, row.status
+            font.setBold(False)
+            font.setPointSizeF(font.pointSizeF() * 0.9)
+            painter.setFont(font)
+            painter.setPen(QColor(_status_color(status)))
+            if record is None or status == worktime.OFF:
+                text = status_labels()[status]
+            elif today or record.last <= record.first:
+                text = record.first.strftime('%H:%M')
+            else:
+                text = tr('{} 小时').format(f'{record.worked_minutes / 60:.1f}')
+            painter.drawText(area.adjusted(0, half - 1, 0, -1), Qt.AlignCenter, text)
+        painter.restore()
+
+
+class WorkTimeDialog(QDialog):
+    changed = pyqtSignal()
+
+    def __init__(self, parent, store=None, clock=worktime.beijing_now):
+        super().__init__(parent)
+        self.store = store or worktime.WorkTimeStore()
+        self._clock = clock
+        self._signature = None
+        self._attendance = None
+        self.data = worktime.WorkTimeData()
+        today = worktime.work_date(clock())
+        self._today = today
+        self._month = today.year, today.month
+        self.setWindowTitle(tr('工时记录'))
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinimizeButtonHint)
+        self.resize(780, 660)
+        _theme.bind_style(self, _CSS)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(12)
+        self._build_welcome(layout)
+        self._build_today(layout)
+        self._build_history(layout)
+        self._build_footer(layout)
+        self._select_day(today)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.refresh(force=True)
+
+    # ---------- 布局 ----------
+    def _button(self, text, callback, name=''):
+        button = QPushButton(text, self)
+        button.setAutoDefault(False)
+        if name:
+            button.setObjectName(name)
+        button.clicked.connect(lambda _checked=False: callback())
+        return button
+
+    def _build_welcome(self, layout):
+        self.welcome = QFrame(self)
+        self.welcome.setObjectName('tabexCard')
+        row = QHBoxLayout(self.welcome)
+        row.setContentsMargins(16, 12, 16, 12)
+        row.setSpacing(16)
+        text = QLabel(tr('开启后，每天 03:00 后第一次登录或解锁电脑会记为上班时间，重启不会重置。\n'
+                         '记录程序随 Windows 启动，数据只保存在本机。'), self.welcome)
+        text.setWordWrap(True)
+        row.addWidget(text, 1)
+        self.start_button = self._button(tr('开始记录'), lambda: self.set_enabled(True), 'tabexPrimaryBtn')
+        row.addWidget(self.start_button)
+        layout.addWidget(self.welcome)
+
+    def _build_today(self, layout):
+        card = QFrame(self)
+        card.setObjectName('tabexCard')
+        box = QVBoxLayout(card)
+        box.setContentsMargins(18, 14, 18, 14)
+        box.setSpacing(10)
+        header = QHBoxLayout()
+        self.today_label = QLabel(card)
+        self.today_label.setObjectName('worktimeTitle')
+        self.today_status = QLabel(card)
+        header.addWidget(self.today_label)
+        header.addStretch(1)
+        header.addWidget(self.today_status)
+        box.addLayout(header)
+        metrics = QHBoxLayout()
+        metrics.setSpacing(16)
+        self.metrics = {}
+        for key, caption in (('first', tr('上班时间')), ('leave', tr('可下班时间')), ('remaining', tr('还需'))):
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            title = QLabel(caption, card)
+            title.setObjectName('tabexMutedLabel')
+            value = QLabel('—', card)
+            value.setObjectName('worktimeAccent' if key == 'leave' else 'worktimeValue')
+            column.addWidget(title)
+            column.addWidget(value)
+            metrics.addLayout(column, 1)
+            self.metrics[key] = value
+        box.addLayout(metrics)
+        self.progress = QProgressBar(card)
+        self.progress.setObjectName('worktimeProgress')
+        self.progress.setTextVisible(False)
+        self.progress.setRange(0, 1000)
+        box.addWidget(self.progress)
+        self.rule_label = QLabel(card)
+        self.rule_label.setObjectName('tabexMutedLabel')
+        self.rule_label.setWordWrap(True)
+        box.addWidget(self.rule_label)
+        layout.addWidget(card)
+
+    def _build_history(self, layout):
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        self.previous_button = self._button('‹', lambda: self.move_month(-1))
+        self.previous_button.setToolTip(tr('上个月'))
+        self.next_button = self._button('›', lambda: self.move_month(1))
+        self.next_button.setToolTip(tr('下个月'))
+        for button in (self.previous_button, self.next_button):
+            button.setAccessibleName(button.toolTip())
+            button.setFixedWidth(40)
+        self.month_label = QLabel(self)
+        self.month_label.setObjectName('worktimeTitle')
+        self.month_label.setAlignment(Qt.AlignCenter)
+        self.month_label.setMinimumWidth(90)
+        self.summary_label = QLabel(self)
+        self.summary_label.setObjectName('tabexMutedLabel')
+        header.addWidget(self.previous_button)
+        header.addWidget(self.month_label)
+        header.addWidget(self.next_button)
+        header.addSpacing(8)
+        header.addWidget(self.summary_label)
+        header.addStretch(1)
+        self.views = QStackedWidget(self)
+        group = QButtonGroup(self)
+        self.view_buttons = []
+        for index, text in enumerate((tr('日历'), tr('列表'))):
+            button = self._button(text, lambda index=index: self.show_view(index), 'worktimeView')
+            button.setCheckable(True)
+            button.setChecked(index == 0)
+            group.addButton(button, index)
+            header.addWidget(button)
+            self.view_buttons.append(button)
+        layout.addLayout(header)
+        self.views.addWidget(self._build_calendar())
+        self.views.addWidget(self._build_table())
+        layout.addWidget(self.views, 1)
+
+    def _build_calendar(self):
+        page = QWidget(self)
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        self.calendar = WorkCalendar(page)
+        self.calendar.selectionChanged.connect(self._fill_detail)
+        self.calendar.currentPageChanged.connect(self._calendar_page_changed)
+        self.calendar.activated.connect(lambda value: self.edit_day(value.toPyDate()))
+        row.addWidget(self.calendar, 1)
+        card = QFrame(page)
+        card.setObjectName('tabexCard')
+        card.setFixedWidth(230)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(16, 14, 16, 14)
+        box.setSpacing(10)
+        self.detail_title = QLabel(card)
+        self.detail_title.setObjectName('worktimeTitle')
+        box.addWidget(self.detail_title)
+        form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(8)
+        self.details = []
+        for caption in headers()[1:]:
+            title = QLabel(caption, card)
+            title.setObjectName('tabexMutedLabel')
+            value = QLabel(card)
+            value.setWordWrap(True)
+            value.setTextFormat(Qt.PlainText)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            form.addRow(title, value)
+            self.details.append((title, value))
+        box.addLayout(form)
+        self.detail_empty = QLabel(tr('当天没有记录'), card)
+        self.detail_empty.setObjectName('tabexMutedLabel')
+        box.addWidget(self.detail_empty)
+        box.addStretch(1)
+        self.detail_button = self._button('', lambda: self.edit_day(self._selected_day()))
+        self.off_button = self._button('', self.toggle_off)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(self.detail_button, 1)
+        actions.addWidget(self.off_button, 1)
+        box.addLayout(actions)
+        row.addWidget(card)
+        return page
+
+    def _build_table(self):
+        self.table = QTreeWidget(self)
+        self.table.setHeaderLabels(headers())
+        self.table.setRootIsDecorated(False)
+        self.table.setUniformRowHeights(True)
+        self.table.setAlternatingRowColors(True)
+        view = self.table.header()
+        view.setStretchLastSection(True)
+        view.setSectionResizeMode(QHeaderView.ResizeToContents)
+        view.setSectionResizeMode(len(headers()) - 1, QHeaderView.Stretch)
+        self.table.itemActivated.connect(lambda *_args: self.edit_selected())
+        self.table.itemSelectionChanged.connect(self._update_buttons)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_menu)
+        self.empty_label = QLabel(tr('这个月没有记录'), self.table.viewport())
+        self.empty_label.setObjectName('tabexMutedLabel')
+        self.empty_label.setAlignment(Qt.AlignCenter)
+        empty = QVBoxLayout(self.table.viewport())
+        empty.addWidget(self.empty_label)
+        return self.table
+
+    def _build_footer(self, layout):
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.enabled_check = QCheckBox(tr('开机自动记录'), self)
+        self.enabled_check.clicked.connect(self.set_enabled)
+        footer.addWidget(self.enabled_check)
+        footer.addStretch(1)
+        self.add_button = self._button(tr('补记...'), lambda: self.edit_day(None))
+        self.edit_button = self._button(tr('修改...'), self.edit_selected)
+        self.more_button = QPushButton(tr('更多'), self)
+        self.more_button.setObjectName('worktimeMore')
+        self.more_button.setAutoDefault(False)
+        menu = QMenu(self.more_button)
+        _theme.apply_menu_style(menu)
+        menu.addAction(tr('打开保存位置'), self.open_folder)
+        self.export_action = menu.addAction(tr('导出 CSV...'), self.export)
+        menu.addSeparator()
+        menu.addAction(tr('设置...'), self.edit_settings)
+        self.more_button.setMenu(menu)
+        self.check_button = self._button(tr('考勤检查'), self.show_attendance)
+        self.month_button = self._button(tr('月报'), self.open_month_report, 'tabexPrimaryBtn')
+        self.month_button.setToolTip(tr('在浏览器中打开所选月份的图表和明细'))
+        for button in (self.add_button, self.edit_button, self.more_button, self.check_button, self.month_button):
+            footer.addWidget(button)
+        layout.addLayout(footer)
+
+    # ---------- 刷新 ----------
+    def present(self):
+        self.refresh(force=True)
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        _theme.apply_window_frame(self)
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.timer.start(5000)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
+
+    def refresh(self, force=False):
+        """时间每次都更新；历史只在数据或日期变化时重建，避免打断选择。"""
+        now = self._clock()
+        signature = self.store.signature()
+        today = worktime.work_date(now)
+        if force or signature != self._signature or today != self._today:
+            try:
+                self.data = self.store.load()
+                self._signature = signature
+            except OSError as error:
+                debug_print(f'[WorkTime] cannot read records: {error}')
+                self.rule_label.setText(tr('无法读取工时记录：{}').format(error))
+                return
+            new_day, self._today = today != self._today, today
+            if new_day:
+                self._month = today.year, today.month
+                self._select_day(today)
+            self._fill_history(now)
+        self._fill_today(now)
+
+    def _fill_today(self, now):
+        data = self.data
+        self.welcome.setVisible(not data.enabled)
+        self.enabled_check.setChecked(data.enabled)
+        self.enabled_check.setVisible(data.enabled)
+        self.today_label.setText(tr('今天 {}').format(f'{self._today:%m-%d} {weekday_text(self._today)}'))
+        rule = rule_text(data.rules)
+        record = data.record(self._today)
+        if record is None:
+            for value in self.metrics.values():
+                value.setText('—')
+            self.progress.setValue(0)
+            self.today_status.setText('')
+            self.rule_label.setText(rule)
+            return
+        minutes = remaining_minutes(record, now)
+        self.metrics['first'].setText(clock_text(record.first, record.day))
+        self.metrics['leave'].setText(clock_text(record.leave_at, record.day))
+        self.metrics['remaining'].setText(duration_text(minutes) if minutes else tr('可以下班了'))
+        total = max(1.0, (record.leave_at - record.first).total_seconds())
+        self.progress.setValue(int(1000 * min(1.0, max(0.0, (now - record.first).total_seconds() / total))))
+        status = record.status(now)
+        self.today_status.setText(status_labels()[status])
+        self.today_status.setStyleSheet(f'color: {_status_color(status)}; font-weight: 600;')
+        if record.late_minutes and record.workday:
+            rule = tr('今天到岗晚于核心时间 {}。').format(data.rules['core_start']) + ' ' + rule
+        self.rule_label.setText(rule)
+
+    def _rows(self, now):
+        return month_rows(self.data, *self._month, now)
+
+    def _fill_history(self, now):
+        rows = self._rows(now)
+        self._fill_table(rows)
+        self.calendar.setMaximumDate(QDate(self._today.year, self._today.month, self._today.day))
+        self.calendar.show_rows(rows, now)
+        year, month = self._month
+        self.month_label.setText(f'{year}-{month:02d}')
+        self.next_button.setEnabled(self._month < (self._today.year, self._today.month))
+        self.summary_label.setText(summary_text(rows, now))
+        pending = len(self.data.pending_issues(now))
+        self.check_button.setText(tr('考勤检查 ({})').format(pending) if pending else tr('考勤检查'))
+        self._fill_detail()
+
+    def _fill_table(self, rows):
+        item = self.table.currentItem()
+        selected = item.data(0, Qt.UserRole) if item is not None and item.isSelected() else None
+        self.table.clear()
+        for row in rows:
+            item = QTreeWidgetItem([f'{row.day:%m-%d}  {weekday_text(row.day)}', *row.cells])
+            item.setData(0, Qt.UserRole, row.day.isoformat())
+            item.setForeground(STATUS_COLUMN, QBrush(QColor(_status_color(row.status))))
+            item.setToolTip(len(row.cells), row.cells[-1])
+            self.table.addTopLevelItem(item)
+            if item.data(0, Qt.UserRole) == selected:
+                self.table.setCurrentItem(item)
+        self.empty_label.setVisible(not rows)
+
+    def _fill_detail(self):
+        day, now = self.calendar.selectedDate().toPyDate(), self._clock()
+        row = next((item for item in month_rows(self.data, day.year, day.month, now) if item.day == day), None)
+        self.detail_title.setText(f'{day:%m-%d} {weekday_text(day)}')
+        cells = row.cells if row is not None else ('',) * len(self.details)
+        for (title, value), text in zip(self.details, cells):
+            shown = bool(text) and (row.record is not None or text != '—')
+            value.setText(text)
+            title.setVisible(shown)
+            value.setVisible(shown)
+        if row is not None:
+            self.details[STATUS_COLUMN - 1][1].setStyleSheet(
+                f'color: {_status_color(row.status)}; font-weight: 600;')
+        self.detail_empty.setVisible(row is None)
+        self.detail_button.setText(tr('修改...') if row is not None and row.record is not None else tr('补记...'))
+        off = self.data.kind(day) == worktime.OFF
+        self.off_button.setText(tr('取消休假') if off else tr('标为休假'))
+        self.off_button.setVisible(off or worktime.is_workday(day, self.data.kind(day)))
+        self._update_buttons()
+
+    def toggle_off(self):
+        day = self._selected_day()
+        kind = '' if self.data.kind(day) == worktime.OFF else worktime.OFF
+        self._apply(lambda: self.store.update(lambda data: data.mark([day], kind=kind)))
+
+    def show_view(self, index):
+        self.views.setCurrentIndex(index)
+        self.view_buttons[index].setChecked(True)
+        self._update_buttons()
+
+    def _select_day(self, day):
+        """在日历中选中某天并翻到所在月份，不触发翻页回调。"""
+        blocked = self.calendar.blockSignals(True)
+        self.calendar.setMaximumDate(QDate(self._today.year, self._today.month, self._today.day))
+        self.calendar.setSelectedDate(QDate(day.year, day.month, day.day))
+        self.calendar.setCurrentPage(day.year, day.month)
+        self.calendar.blockSignals(blocked)
+
+    def _show_month(self, year, month):
+        """切换月份：本月选中今天，其他月份选中最近一条记录或 1 日。"""
+        self._month = year, month
+        if self._month == (self._today.year, self._today.month):
+            day = self._today
+        else:
+            rows = self._rows(self._clock())
+            day = rows[0].day if rows else date(year, month, 1)
+        self._select_day(day)
+        self._fill_history(self._clock())
+
+    def move_month(self, step):
+        year, month = self._month
+        index = year * 12 + month - 1 + step
+        self._show_month(index // 12, index % 12 + 1)
+
+    def _calendar_page_changed(self, year, month):
+        """滚轮翻页或点到相邻月份的日期。"""
+        if (year, month) == self._month:
+            return
+        selected = self.calendar.selectedDate()
+        if (selected.year(), selected.month()) == (year, month):
+            self._month = year, month
+            self._fill_history(self._clock())
+        else:
+            self._show_month(year, month)
+
+    def _selected_day(self):
+        if self.views.currentIndex() == 0:
+            return self.calendar.selectedDate().toPyDate()
+        item = self.table.currentItem()
+        return date.fromisoformat(item.data(0, Qt.UserRole)) if item is not None and item.isSelected() else None
+
+    def _update_buttons(self):
+        listing = self.views.currentIndex() == 1
+        self.add_button.setVisible(listing)
+        self.edit_button.setVisible(listing)
+        self.edit_button.setEnabled(listing and self._selected_day() is not None)
+        self.export_action.setEnabled(self.table.topLevelItemCount() > 0)
+
+    # ---------- 操作 ----------
+    def _apply(self, action):
+        """执行会写入数据的操作并刷新；失败时说明原因。"""
+        try:
+            action()
+            succeeded = True
+        except Exception as error:  # COM 快捷方式错误不是 OSError
+            debug_print(f'[WorkTime] action failed: {error}')
+            QMessageBox.warning(self, tr('工时记录'), tr('操作失败：{}').format(error))
+            succeeded = False
+        if succeeded:
+            self._save_reports()
+        self.refresh(force=True)
+        self.changed.emit()
+        return succeeded
+
+    def _save_reports(self):
+        try:
+            worktime_report.save_reports(self.store, self._clock())
+            return True
+        except OSError as error:
+            debug_print(f'[WorkTime] report failed: {error}')
+            QMessageBox.warning(self, tr('工时记录'), tr('记录已保存，但无法写入 HTML / TXT 文件：{}').format(error))
+            return False
+
+    def set_enabled(self, enabled):
+        return self._apply(lambda: worktime.set_enabled(self.store, bool(enabled)))
+
+    def edit_selected(self):
+        day = self._selected_day()
+        if day is not None:
+            self.edit_day(day)
+
+    def edit_day(self, day):
+        dialog = DayEditor(self, self.data, self._clock(), day)
+        try:
+            if dialog.exec_() == QDialog.Accepted:
+                target, first, last, note, kind = dialog.values
+                self._month = target.year, target.month
+                self._select_day(target)
+                self._apply(lambda: self.store.update(lambda data: data.edit(target, first, last, note, kind)))
+        finally:
+            dialog.deleteLater()
+
+    def delete_day(self, day):
+        if QMessageBox.question(self, tr('删除记录'), tr('删除 {} 的工时记录？此操作无法撤销。').format(day.isoformat()),
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._apply(lambda: self.store.update(lambda data: data.raw['days'].pop(day.isoformat(), None)))
+
+    def _show_menu(self, position):
+        day = self._selected_day()
+        if day is None or self.table.itemAt(position) is None:
+            return
+        menu = QMenu(self)
+        _theme.apply_menu_style(menu)
+        menu.addAction(tr('修改...'), lambda: self.edit_day(day))
+        delete = menu.addAction(tr('删除记录'), lambda: self.delete_day(day))
+        delete.setEnabled(day != self._today)  # 今天仍在记录，删除后会立即重新生成
+        menu.exec_(self.table.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
+    def edit_settings(self):
+        dialog = WorkTimeSettingsDialog(self, self.data, worktime_report.default_folder(self.store))
+        try:
+            if dialog.exec_() == QDialog.Accepted:
+                rules, export, url = dialog.rules(), dialog.export(), dialog.attendance_url()
+                self._apply(lambda: self.store.update(
+                    lambda data: data.raw.update(rules=rules, export=export, attendance_url=url)))
+        finally:
+            dialog.deleteLater()
+
+    def open_month_report(self):
+        open_month_report(self, self.store, self._month, self._clock())
+
+    def show_attendance(self):
+        from .worktime_attendance import AttendanceDialog
+        if self._attendance is None:
+            self._attendance = AttendanceDialog(self, self.store, self._clock)
+            self._attendance.changed.connect(lambda: self._apply(lambda: None))
+        self._attendance.present()
+
+    def open_folder(self):
+        if not self._save_reports():
+            return
+        folder = worktime_report.report_folder(self.store, self.data)
+        if not os.path.isdir(folder):
+            QMessageBox.information(self, tr('工时记录'), tr('尚未开启自动保存，请先在“设置”中选择 HTML 或 TXT。'))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def export(self):
+        name = f"{tr('工时记录')}-{self._month[0]}-{self._month[1]:02d}.csv"
+        path, _filter = QFileDialog.getSaveFileName(
+            self, tr('导出 CSV...'), os.path.join(os.path.expanduser('~'), 'Documents', name), 'CSV (*.csv)')
+        if not path:
+            return
+        columns = headers()
+        columns[4] = tr('工时（小时）')
+        try:
+            now = self._clock()
+            worktime.export_csv(path, worktime_report.csv_rows(self._rows(now), now), columns)
+        except OSError as error:
+            QMessageBox.warning(self, tr('工时记录'), tr('导出失败：{}').format(error))
+
+
+class LeaveReminder(QWidget):
+    """屏幕右下角的置顶提醒：保持到用户关闭；不抢输入焦点，避免正在打字时被误关。"""
+
+    opened = pyqtSignal()
+    closed = pyqtSignal()
+
+    def __init__(self, record, rules):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.day = record.day
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setWindowTitle(tr('可以下班了'))
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QFrame(self)
+        card.setObjectName('worktimeReminder')
+        _theme.bind_style(card, _CSS + """
+QFrame#worktimeReminder { background: @editor-bg; border: 1px solid @chrome-border; border-left: 4px solid @button-bg;
+    border-radius: 8px; }
+QLabel#worktimeReminderTitle { color: @fg; font-size: 15pt; font-weight: 600; }
+""")
+        outer.addWidget(card)
+        box = QVBoxLayout(card)
+        box.setContentsMargins(20, 16, 20, 16)
+        box.setSpacing(8)
+        title = QLabel(tr('可以下班了'), card)
+        title.setObjectName('worktimeReminderTitle')
+        box.addWidget(title)
+        self.message = QLabel(tr('今天 {} 上班，已满 {} 小时工时，辛苦了！').format(
+            clock_text(record.first, record.day), f"{rules['work_minutes'] / 60:g}"), card)
+        box.addWidget(self.message)
+        box.addSpacing(6)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.open_button = QPushButton(tr('查看记录'), card)
+        self.open_button.clicked.connect(self._open)
+        self.close_button = QPushButton(tr('知道了'), card)
+        self.close_button.setObjectName('tabexPrimaryBtn')
+        self.close_button.clicked.connect(self.close)
+        row.addWidget(self.open_button)
+        row.addWidget(self.close_button)
+        box.addLayout(row)
+        self.setMinimumWidth(360)
+
+    def _open(self):
+        self.opened.emit()
+        self.close()
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        self.closed.emit()
+
+    def present(self):
+        self.adjustSize()
+        area = QApplication.primaryScreen().availableGeometry()
+        self.move(area.right() - self.width() - 16, area.bottom() - self.height() - 16)
+        self.show()
+        self.raise_()

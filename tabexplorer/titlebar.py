@@ -155,6 +155,25 @@ class TitlebarMixin:
         self.titlebar_drag_space.setFixedWidth(int(26 * self.dpi_scale))
         titlebar_layout.addWidget(self.titlebar_drag_space)
 
+        # 工时按钮固定在左上角，不放进滚动区，窗口变窄时也不会被裁掉
+        from PyQt5.QtWidgets import QStyle
+        self.worktime_button = QToolButton(titlebar)
+        self.worktime_button.setText(tr('工时记录'))
+        self.worktime_button.setToolTip(tr('点击打开工时记录'))
+        self.worktime_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.worktime_button.setFocusPolicy(Qt.NoFocus)
+        self.worktime_button.setCursor(Qt.PointingHandCursor)
+        _set_tool_icon(self.worktime_button, 'menu-worktime', QStyle.SP_FileDialogInfoView,
+                       max(14, int(14 * self.dpi_scale)))
+        _theme.bind_style(
+            self.worktime_button,
+            "QToolButton { color: @titlebar-fg; background: @resource-chip-bg;"
+            " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; border-color: @focus-border; }")
+        self.worktime_button.clicked.connect(lambda: self.show_worktime())
+        titlebar_layout.addWidget(self.worktime_button, 0, Qt.AlignVCenter)
+        titlebar_layout.addSpacing(4)
+
         self.toolbar_scroll = QScrollArea(titlebar)
         self.toolbar_scroll.setFrameShape(QFrame.NoFrame)
         self.toolbar_scroll.setWidgetResizable(True)

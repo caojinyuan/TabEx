@@ -520,7 +520,7 @@ class BuildPipelineTests(unittest.TestCase):
         self.assertTrue(requirements.is_file())
         self.assertFalse((root / 'requirements-build.txt').exists())
         run = Mock(side_effect=subprocess.CalledProcessError(1, 'pip'))
-        with self.assertRaises(subprocess.CalledProcessError):
+        with patch('tools.build_release.wait_until_closed'), self.assertRaises(subprocess.CalledProcessError):
             build(root, run=run)
         run.assert_called_once_with(
             [sys.executable, '-X', 'utf8', '-m', 'pip', 'install', '-r', str(requirements)],
@@ -700,6 +700,34 @@ class BuildPipelineTests(unittest.TestCase):
             self.assertEqual((root / 'TabEx_internal' / 'library.dll').read_bytes(), b'library')
             self.assertFalse((root / 'TabEx_internal' / 'broken.dll').exists())
             self.assertEqual((root / 'TabEx_config' / 'config.json').read_text(encoding='utf-8'), 'mine')
+
+    def test_build_waits_for_running_program_before_doing_any_work(self):
+        """TabEx 开着时先提示关闭；关闭后自动继续，超时则不打包、不改动旧程序。"""
+        import contextlib
+        import io
+        from tools import build_release
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            program = root / 'TabEx.exe'
+            shutil.copy2(Path(os.environ['SystemRoot']) / 'System32' / 'PING.EXE', program)
+            process = subprocess.Popen([str(program), '-n', '3', '127.0.0.1'], stdout=subprocess.DEVNULL)
+            output = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(output):
+                    with self.assertRaisesRegex(RuntimeError, 'still running'):
+                        build_release.wait_until_closed(program, root, timeout=0)
+                    build_release.wait_until_closed(program, root, timeout=30)
+                self.assertIsNotNone(process.poll())
+            finally:
+                process.kill()
+                process.wait()
+            self.assertIn(str(process.pid), output.getvalue())
+            self.assertIn('continuing', output.getvalue())
+            run = Mock()
+            with patch.object(build_release, 'wait_until_closed', side_effect=RuntimeError('still running')), \
+                    self.assertRaisesRegex(RuntimeError, 'still running'):
+                build_release.build(root, run=run)
+            run.assert_not_called()
 
     def test_cleanup_failure_warns_without_hiding_build_result(self):
         import contextlib

@@ -43,7 +43,7 @@ _TOOL_ICON_FILES = {
     'menu-device-manager': 'cpu', 'menu-system-props': 'monitor-cog',
     'menu-screenshot': 'scissors', 'menu-screenshot-history': 'images',
     'menu-permanent-delete': 'trash-2', 'menu-diagnostics': 'bug',
-    'menu-check-updates': 'download', 'menu-about': 'info',
+    'menu-check-updates': 'download', 'menu-about': 'info', 'menu-worktime': 'clock', 'menu-month-report': 'chart-column',
     'bm-folder': 'folder', 'bm-computer': 'monitor',
 }
 _TOOL_ASSET_CACHE = {}
