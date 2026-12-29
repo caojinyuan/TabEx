@@ -93,15 +93,15 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(tr("设置"))
         # 设置为不可调边框的对话框
         self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
-        # 宽度固定，高度按内容自动计算
-        self.setFixedWidth(760)
+        self.setMinimumWidth(580)
+        self.resize(780, 620)
         _theme.bind_style(self, _theme.DIALOG_CSS)
         main_layout = QHBoxLayout(self)
         main_layout.setContentsMargins(16, 14, 16, 14)
         main_layout.setSpacing(12)
 
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
-        from PyQt5.QtWidgets import QFrame, QGridLayout, QScrollArea, QTabWidget, QWidget
+        from PyQt5.QtWidgets import QFrame, QGridLayout, QListWidget, QScrollArea, QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
         self._component_workers = {}
 
@@ -268,7 +268,7 @@ class SettingsDialog(QDialog):
         compact_groupbox(debug_group)
 
         # 文件操作与截图组：并发数、默认限速和截图历史保留天数
-        fileops_group = QGroupBox(tr("文件操作与截图"))
+        fileops_group = QGroupBox(tr("文件操作"))
         fileops_grid = QGridLayout()
         fileops_grid.setHorizontalSpacing(10)
         fileops_grid.setVerticalSpacing(8)
@@ -291,12 +291,23 @@ class SettingsDialog(QDialog):
         self.speed_limit_combo.setCurrentIndex(max(0, index))
         self.speed_limit_combo.setToolTip(tr("限制所有复制/移动任务的总写入速度，立即生效"))
         fileops_grid.addWidget(self.speed_limit_combo, 1, 1)
-        fileops_grid.addWidget(QLabel(tr("截图历史保存天数:")), 2, 0)
-        fileops_grid.addWidget(self.screenshot_retention_spin, 2, 1)
+        screenshot_group = QGroupBox(tr('截图'))
+        screenshot_grid = QGridLayout(screenshot_group)
+        screenshot_grid.addWidget(QLabel(tr('截图历史保存天数:')), 0, 0)
+        screenshot_grid.addWidget(self.screenshot_retention_spin, 0, 1)
+        screenshot_grid.setColumnStretch(2, 1)
+        compact_groupbox(screenshot_group)
         fileops_grid.setColumnStretch(2, 1)
         fileops_group.setLayout(fileops_grid)
         compact_groupbox(fileops_group)
-        advanced_layout.addWidget(fileops_group)
+        file_page = QWidget()
+        file_layout = QVBoxLayout(file_page)
+        file_layout.addWidget(fileops_group)
+        file_layout.addStretch(1)
+        capture_page = QWidget()
+        capture_layout = QVBoxLayout(capture_page)
+        capture_layout.addWidget(screenshot_group)
+        capture_layout.addStretch(1)
         advanced_layout.addWidget(debug_group)
 
         # 标签页设置组
@@ -335,7 +346,10 @@ class SettingsDialog(QDialog):
         tabs_layout.addLayout(hibernate_layout)
         tabs_group.setLayout(tabs_layout)
         compact_groupbox(tabs_group)
-        general_layout.addWidget(tabs_group)
+        browsing_page = QWidget()
+        browsing_layout = QVBoxLayout(browsing_page)
+        browsing_layout.addWidget(tabs_group)
+        browsing_layout.addStretch(1)
 
         # 鼠标手势设置组
         gesture_group = QGroupBox(tr("鼠标手势设置"))
@@ -757,12 +771,15 @@ class SettingsDialog(QDialog):
 
         # 组装分页
         self.settings_tabs.addTab(general_scroll, tr("常规"))
+        self.settings_tabs.addTab(browsing_page, tr('浏览与恢复'))
         self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
         self.settings_tabs.addTab(tools_page, tr("工具集成"))
         if ENABLE_AI_MCP:
             self.settings_tabs.addTab(ai_page, tr("AI 助手"))
             self.settings_tabs.addTab(mcp_page, tr("MCP"))
-        self.settings_tabs.addTab(advanced_page, tr("高级"))
+        self.settings_tabs.addTab(file_page, tr('文件操作'))
+        self.settings_tabs.addTab(capture_page, tr('截图'))
+        self.settings_tabs.addTab(advanced_page, tr('关于与诊断'))
 
         # 创建主垂直布局，放置内容和底部区域
         main_vertical_layout = QVBoxLayout()
@@ -820,7 +837,18 @@ class SettingsDialog(QDialog):
         main_vertical_layout.addLayout(bottom_layout)
         
         # 主布局拼接
-        main_layout.addLayout(main_vertical_layout)
+        self.settings_navigation = QListWidget(self)
+        self.settings_navigation.setAccessibleName(tr('设置'))
+        labels = [self.settings_tabs.tabText(index) for index in range(self.settings_tabs.count())]
+        self.settings_navigation.addItems(labels)
+        self.settings_navigation.setFixedWidth(max(118, max(self.fontMetrics().horizontalAdvance(label)
+                                                            for label in labels) + 30))
+        self.settings_tabs.tabBar().hide()
+        self.settings_navigation.currentRowChanged.connect(self.settings_tabs.setCurrentIndex)
+        self.settings_tabs.currentChanged.connect(self.settings_navigation.setCurrentRow)
+        self.settings_navigation.setCurrentRow(0)
+        main_layout.addWidget(self.settings_navigation)
+        main_layout.addLayout(main_vertical_layout, 1)
 
         self._auto_height_timer = QTimer(self)
         self._auto_height_timer.setSingleShot(True)
@@ -829,11 +857,9 @@ class SettingsDialog(QDialog):
 
     def _apply_auto_height(self):
         from PyQt5.QtWidgets import QApplication
-        self.adjustSize()
-        target_h = self.sizeHint().height()
-        screen_geo = QApplication.primaryScreen().availableGeometry()
-        max_h = int(screen_geo.height() * 0.9)
-        self.setFixedHeight(min(target_h, max_h))
+        screen = self.screen() or QApplication.primaryScreen()
+        screen_geo = screen.availableGeometry()
+        self.resize(min(self.width(), screen_geo.width()), min(self.height(), int(screen_geo.height() * 0.9)))
     
     def _is_auto_startup_enabled(self):
         """检查是否已启用开机启动"""
@@ -933,12 +959,15 @@ class SettingsDialog(QDialog):
 
     def _create_hotkey_group(self, config, compact_widget):
         """每个命令一行：启用开关 + 按键录制框 + 清空按钮；共用开关的命令联动勾选。"""
-        from PyQt5.QtWidgets import QGroupBox, QGridLayout, QKeySequenceEdit, QToolButton, QScrollArea, QWidget
+        from PyQt5.QtWidgets import QGroupBox, QGridLayout, QHBoxLayout, QKeySequenceEdit, QToolButton, QScrollArea, QWidget
         from PyQt5.QtGui import QKeySequence
         group = QGroupBox(tr("快捷键设置"))
         group_layout = QVBoxLayout(group)
         rows_widget = QWidget()
-        grid = QGridLayout(rows_widget)
+        rows_layout = QVBoxLayout(rows_widget)
+        rows_layout.setContentsMargins(0, 0, 4, 0)
+        grid = QGridLayout()
+        rows_layout.addLayout(grid)
         grid.setContentsMargins(0, 0, 4, 0)
         grid.setColumnStretch(1, 1)
         hotkeys = config.get("hotkeys", {})
@@ -979,14 +1008,16 @@ class SettingsDialog(QDialog):
             grid.addWidget(edit, row, 1)
             grid.addWidget(clear, row, 2)
             self.hotkey_edits[command] = edit
-        row = len(HOTKEY_COMMANDS)
         self.hotkey_switch_tab_number = QCheckBox(tr("切换到第 N 个标签（Ctrl+9 为最后一个）"))
         self.hotkey_switch_tab_number.setChecked(hotkeys.get("switch_tab_number", True))
         number_keys = QLabel("Ctrl+1…9")
         for widget in (self.hotkey_switch_tab_number, number_keys):
             compact_widget(widget)
-        grid.addWidget(self.hotkey_switch_tab_number, row, 0)
-        grid.addWidget(number_keys, row, 1)
+        number_row = QHBoxLayout()
+        number_row.addWidget(self.hotkey_switch_tab_number)
+        number_row.addStretch(1)
+        number_row.addWidget(number_keys)
+        rows_layout.addLayout(number_row)
         # 行数较多，放进滚动区，避免设置窗口在 1080p 屏幕上超高
         scroll = QScrollArea(group)
         scroll.setWidgetResizable(True)
@@ -1003,10 +1034,10 @@ class SettingsDialog(QDialog):
             "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
             " padding: 8px 10px; border-radius: 6px; font-size: 8.5pt; }"
         )
-        group_layout.addWidget(tip_label)
-        reset_button = QPushButton(tr("恢复默认按键"), group)
+        rows_layout.addWidget(tip_label)
+        reset_button = QPushButton(tr("恢复默认按键"), rows_widget)
         reset_button.clicked.connect(self._reset_hotkey_bindings)
-        group_layout.addWidget(reset_button, 0, Qt.AlignRight)
+        rows_layout.addWidget(reset_button, 0, Qt.AlignRight)
         self._hotkey_group = group
         return group
 

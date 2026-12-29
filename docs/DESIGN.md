@@ -68,10 +68,31 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 ## 🆕 最近更新
 
-### v4.61 (2026-12-29)
+逐版本变更统一记录在此处；中英文 README 只保留更新记录链接，不重复维护版本历史。
+
+### v4.65 (2026-12-29)
 - **工时记录**：新增「工具 → 工时记录...」。自动记录每天第一次登录 / 解锁和最后一次使用电脑的时间，按工时、午休和核心时间算出可下班时间，满足后弹窗提醒；可在日历或列表中查询、修正，并自动保存为 HTML / TXT；提供图表月报，上班时检查考勤并提示迟到、早退和请假时长；自动识别法定节假日与调休。默认关闭，点「开始记录」后随 Windows 启动。用法见[工时记录](#worktime)。
   - 记录由独立的托盘进程 `TabEx.exe --worktime-agent` 完成，不需要打开 TabEx；应用内更新和本机打包替换文件前会先让它退出，完成后重新启动。
 - **打包前检查 TabEx 是否关闭**：以前 TabEx 开着时要等打包完才报 `Access is denied`；现在一开始就提示关闭，关闭后自动继续。
+
+### v4.64 (2026-12-29)
+- **启动更快**：首帧先用不启用字形回退的单字体，窗口显示后再换回正式界面字体，把 Qt 首次字体回退扫描（约 0.5 s）挪到首帧之后。源码运行时主窗口创建由约 690 ms 降到约 230 ms，首帧由约 1040 ms 降到约 590 ms；切换前后截图逐像素一致。
+- **目录比较**：小文件按实际大小读取，不再每次分配 1 MiB 缓冲；3000 对小文件从约 5.0 s 降到约 2.1 s。
+- **主窗口拆分**：标签分组、左右分屏、命名工作区、资源管理器接管和书签栏从 `mainwindow.py` 拆为独立模块（约 2150 行），行为不变。
+- **性能工具**：新增 `tools/profile_startup.py`（隔离数据目录测启动各阶段）、`tools/bench_hotspots.py`（计算热点基准）和 `tools/check_undefined_names.py`。
+
+### v4.63 (2026-12-25)
+- **标题栏**：恢复 CMD 和 PowerShell 的独立按钮和原图标，不随首选终端设置隐藏。
+- **截图框选**：高亮随光标命中的控件或窗口切换；未命中时以当前屏幕兜底。鼠标移动距离和停顿不再改变选区，拖拽和滚轮切换层级保持原样。
+
+### v4.62 (2026-12-25)
+- **搜索入口去重**：单窗格优先在地址栏旁显示搜索；左右分屏时只在顶栏显示。快捷键和命令面板入口保持不变。
+- **任务行反馈**：运行中直接显示进度条；失败后在对应行中显示首条错误，并提供查看详情和重试失败项的按钮，无需先选中任务。
+
+### v4.61 (2026-12-25)
+- **工作台**：标题栏默认保留首选终端，其他终端和计算器可钉选；地址栏旁增加当前文件夹搜索，分屏显式提示目标路径和操作方向。
+- **文件任务与安全**：底部任务中心可开关，悬停显示逐项统计；任务服务独立于面板，支持恢复摘要。强制删除取消默认绑定且必须确认，目录同步先准备新内容，撤销失败保留未完成项。
+- **设置与命令**：设置按用途分类，快捷键提示和恢复默认按钮位于列表末尾；工具菜单、工具栏、命令面板和可配置快捷键共用命令注册表。
 
 ### v4.60 (2026-12-24)
 - **终端按钮恢复展开**：撤销 v4.55 把 CMD / PowerShell / Git Bash / 计算器合并为一个分体按钮的改动，四个按钮重新直接显示在标题栏，一键打开，不再需要先点箭头展开菜单。各按钮的悬停提示、分屏时“作用于左侧 / 右侧”的说明和功能搜索（`Ctrl+Shift+P`）中的入口与 v4.54 一致；“默认终端”设置恢复为只决定路径栏输入 `terminal` / `term` 时打开的终端。回归测试改为逐个点击四个按钮，并确认它们都没有下拉菜单。
@@ -891,10 +912,13 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
   - `worktime.py`（工时规则、数据与进程控制，不依赖 Qt）、`worktime_agent.py`（托盘记录进程）、`worktime_dialog.py`（工时窗口与提醒弹窗）、`worktime_report.py`（文字描述与 HTML / TXT 保存）、`worktime_month.py`（图表月报）、`worktime_attendance.py`（考勤检查窗口）、`worktime_holidays.py`（节假日与调休）、`worktime_mixin.py`（主窗口入口）
   - `updates.py`（检查更新）、`workers.py`（后台线程）、`search.py`（搜索）、`fileops.py`（文件任务、移动/撤销与目录比较）、`batch_rename.py`（批量重命名规则与预览窗口）
   - `pathbar.py`（面包屑地址栏）、`bookmarks.py`（书签）、`shellview.py`（嵌入资源管理器视图）、`explorer_tab.py`（文件浏览标签页）、`app_icon.py`（应用图标）
-  - `tabbar.py`（标签栏）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）、`mainwindow.py`（主窗口）、`app.py`（启动流程）
+  - `tabbar.py`（标签栏）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）
+  - 主窗口 mixin：`tab_groups.py`（标签分组）、`split_view.py`（左右分屏）、`named_workspaces.py`（命名工作区）、`explorer_monitor.py`（接管外部资源管理器）、`bookmark_bar.py`（书签栏）
+  - `mainwindow.py`（主窗口）、`app.py`（启动流程）
 - `tabexplorer/persistence.py` - 配置存储和会话收集/恢复
 - `tabexplorer/instance.py` - 进程锁和本地实例消息
 - `tabexplorer/runtime_validation.py`、`tools/validate_runtime.py` - 隔离的原生启动与性能趋势验证
+- `tools/profile_startup.py`、`tools/bench_hotspots.py` - 启动各阶段计时与计算热点基准；`tools/check_undefined_names.py` - 检查模块未定义的全局名
 - `tools/build_release.py`、[requirements/requirements-build.txt](../requirements/requirements-build.txt) - 可验证、失败保留旧版本的构建流程
 - `tests/` - 回归测试；`tests/app_modules.py` 汇总各模块供测试读取，`patch_all()` 在所有导入了同一名称的模块中同时替换
 - [requirements/requirements.txt](../requirements/requirements.txt) - Python 运行依赖列表；构建依赖列表通过相对路径引用它

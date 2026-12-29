@@ -134,42 +134,39 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
         self.assertIsNotNone(overlay._toolbar)
 
-    def test_fast_sweep_highlights_the_whole_screen_and_settles_back_to_the_control(self):
+    def test_hover_follows_target_immediately_after_large_mouse_movement(self):
         windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
         children = [QRect(100 + 60, 50 + 60, 80, 40)]
         overlay = self.make_overlay(windows=windows)
-        clock = [100.0]
-        with patch.object(screenshot, '_child_rects', return_value=children), \
-                patch.object(screenshot.time, 'monotonic', side_effect=lambda: clock[0]):
+        with patch.object(screenshot, '_child_rects', return_value=children):
             _send(overlay, QEvent.MouseMove, QPoint(10, 10), Qt.NoButton, Qt.NoButton)
-            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
-            clock[0] += 0.5
+            screen = QRect(0, 0, 400, 300)
+            window = QRect(40, 40, 200, 150)
+            control = QRect(60, 60, 80, 40)
+            self.assertEqual(overlay._display_rect(), screen)
+            _send(overlay, QEvent.MouseMove, QPoint(200, 130), Qt.NoButton, Qt.NoButton)
+            self.assertEqual(overlay._display_rect(), window)
             _send(overlay, QEvent.MouseMove, QPoint(70, 70), Qt.NoButton, Qt.NoButton)
-            self.assertFalse(overlay._fast_sweep)
-            self.assertEqual(overlay._display_rect(), QRect(60, 60, 80, 40))
-            clock[0] += 0.02
-            _send(overlay, QEvent.MouseMove, QPoint(70 + 150, 70 + 100), Qt.NoButton, Qt.NoButton)
-            self.assertTrue(overlay._fast_sweep)
-            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
-            _send(overlay, QEvent.MouseButtonPress, QPoint(220, 170))
-            _send(overlay, QEvent.MouseButtonRelease, QPoint(220, 170), Qt.LeftButton, Qt.NoButton)
-            self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
-            overlay._reset_or_close()
-            overlay._end_fast_sweep()
-            self.assertFalse(overlay._fast_sweep)
-            self.assertEqual(overlay._display_rect(), QRect(60, 60, 80, 40))
+            self.assertEqual(overlay._display_rect(), control)
+            QTest.qWait(210)
+            self.assertEqual(overlay._display_rect(), control)
+            _send(overlay, QEvent.MouseButtonPress, QPoint(70, 70))
+            _send(overlay, QEvent.MouseButtonRelease, QPoint(70, 70), Qt.LeftButton, Qt.NoButton)
+            self.assertEqual(overlay._sel, control)
 
-    def test_slow_movement_never_triggers_the_full_screen_highlight(self):
+    def test_moving_within_a_window_keeps_it_and_leaving_falls_back_to_screen(self):
         windows = [(1, QRect(100 + 40, 50 + 40, 200, 150))]
         overlay = self.make_overlay(windows=windows)
-        clock = [100.0]
-        with patch.object(screenshot, '_child_rects', return_value=[]), \
-                patch.object(screenshot.time, 'monotonic', side_effect=lambda: clock[0]):
-            for x in range(60, 200, 10):
+        with patch.object(screenshot, '_child_rects', return_value=[]):
+            for x in (60, 65, 180, 185):
                 _send(overlay, QEvent.MouseMove, QPoint(x, 70), Qt.NoButton, Qt.NoButton)
-                clock[0] += 0.05
-            self.assertFalse(overlay._fast_sweep)
-            self.assertEqual(overlay._display_rect(), QRect(40, 40, 200, 150))
+                self.assertEqual(overlay._display_rect(), QRect(40, 40, 200, 150))
+            outside = QPoint(290, 70)
+            _send(overlay, QEvent.MouseMove, outside, Qt.NoButton, Qt.NoButton)
+            self.assertEqual(overlay._display_rect(), QRect(0, 0, 400, 300))
+            _send(overlay, QEvent.MouseButtonPress, outside)
+            _send(overlay, QEvent.MouseButtonRelease, outside, Qt.LeftButton, Qt.NoButton)
+            self.assertEqual(overlay._sel, QRect(0, 0, 400, 300))
 
     def test_maximized_window_does_not_duplicate_the_screen_level(self):
         overlay = self.make_overlay(windows=[(1, QRect(100, 50, 400, 300))])

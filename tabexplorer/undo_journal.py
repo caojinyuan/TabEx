@@ -24,18 +24,40 @@ def _norm(path):
 
 
 def file_identity(path):
-    """(是否目录, 大小, 修改时间 ns)；目录只比较类型。不存在返回 None。"""
+    import stat
+
+    def fingerprint(info):
+        return (info.st_mode, info.st_dev, info.st_ino, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def is_directory(info):
+        return stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
+
     try:
-        info = os.stat(path)
+        info = os.lstat(path)
+        identity = fingerprint(info)
+        if not is_directory(info):
+            return identity
+        pending = [(path, '')]
+        contents = []
+        while pending:
+            folder, prefix = pending.pop()
+            with os.scandir(folder) as entries:
+                for child in entries:
+                    if len(contents) >= 10000:
+                        return None
+                    relative = os.path.join(prefix, child.name)
+                    child_info = child.stat(follow_symlinks=False)
+                    contents.append((relative, fingerprint(child_info)))
+                    if is_directory(child_info):
+                        pending.append((child.path, relative))
+        return identity, tuple(sorted(contents))
     except OSError:
         return None
-    if os.path.isdir(path):
-        return (True, 0, 0)
-    return (False, info.st_size, info.st_mtime_ns)
 
 
 class UndoEntry:
-    __slots__ = ('id', 'kind', 'created_at', 'items', 'summary', 'undone', 'replaced')
+    __slots__ = ('id', 'kind', 'created_at', 'items', 'summary', 'undone', 'replaced', 'restore_before')
 
     def __init__(self, kind, items, summary='', replaced=()):
         self.id = uuid.uuid4().hex[:12]
@@ -46,6 +68,7 @@ class UndoEntry:
         self.undone = False
         # 被覆盖而移入回收站的原目标 [(路径, 删除时间)]，撤销主操作后从回收站还原
         self.replaced = list(replaced)
+        self.restore_before = None
 
     def label(self):
         from .i18n import tr
@@ -104,7 +127,8 @@ class UndoJournal:
         return self.record('create', [{'path': path, 'identity': file_identity(path)}])
 
     def record_swap(self, first, second):
-        return self.record('swap', [{'path': first, 'other': second}])
+        return self.record('swap', [{'path': first, 'other': second,
+                                     'identity': file_identity(first), 'other_identity': file_identity(second)}])
 
     def entries(self):
         with self._lock:
@@ -124,6 +148,16 @@ class UndoJournal:
             if entry in self._entries:
                 self._entries.remove(entry)
         self._notify()
+
+    def settle(self, entry, completed, restored):
+        completed, restored = set(completed), set(restored)
+        with self._lock:
+            entry.items = [item for item in entry.items if (item.get('new') or item.get('path')) not in completed]
+            entry.replaced = [(path, since) for path, since in entry.replaced if path not in restored]
+        if not entry.items and not entry.replaced:
+            self.mark_undone(entry)
+        else:
+            self._notify()
 
     def discard_paths(self, paths):
         """文件被永久删除后，涉及这些路径的条目已无法安全撤销，直接丢弃。"""
@@ -154,7 +188,7 @@ def plan_undo(entry):
             identity = file_identity(new)
             if identity is None:
                 problems.append(new)
-            elif item.get('identity') and identity != item['identity']:
+            elif identity != item.get('identity'):
                 problems.append(new)
             elif os.path.lexists(old) and _norm(old) != _norm(new):
                 problems.append(old)
@@ -165,9 +199,9 @@ def plan_undo(entry):
         paths = []
         for item in entry.items:
             identity = file_identity(item['path'])
-            if identity is None:
+            if identity is None and not os.path.lexists(item['path']):
                 continue  # 已不存在，无需撤销
-            if item.get('identity') and identity != item['identity']:
+            if identity is None or identity != item.get('identity'):
                 problems.append(item['path'])
             else:
                 paths.append(item['path'])
@@ -183,7 +217,8 @@ def plan_undo(entry):
     if entry.kind == 'swap':
         item = entry.items[0]
         paths = [item['path'], item['other']]
-        problems = [path for path in paths if not os.path.isfile(path)]
+        problems = [path for path, key in zip(paths, ('identity', 'other_identity'))
+                    if item.get(key) is None or file_identity(path) != item[key]]
         return 'swap', paths, problems
     if not entry.items and entry.replaced:
         return 'recycle', [], []
@@ -236,7 +271,7 @@ def recycle_bin_dirs(original_paths, sid=None):
     return [os.path.join(drive + '\\', '$Recycle.Bin', sid) for drive in sorted(drives) if drive]
 
 
-def find_recycled(original_path, since=0, directories=None):
+def find_recycled(original_path, since=0, directories=None, *, before=None):
     """返回最近一次删除该路径（且删除时间不早于 since-5 秒）的 ($R 路径, $I 路径)，找不到返回 None。"""
     wanted = _norm(original_path)
     best = None
@@ -254,7 +289,8 @@ def find_recycled(original_path, since=0, directories=None):
                     parsed = parse_recycle_info(handle.read(4096))
             except OSError:
                 continue
-            if not parsed or _norm(parsed[0]) != wanted or parsed[2] < since - 5:
+            if (not parsed or _norm(parsed[0]) != wanted or parsed[2] < since - 5
+                    or (before is not None and parsed[2] >= before)):
                 continue
             data_path = os.path.join(directory, '$R' + name[2:])
             if os.path.lexists(data_path) and (best is None or parsed[2] > best[0]):
@@ -262,11 +298,11 @@ def find_recycled(original_path, since=0, directories=None):
     return (best[1], best[2]) if best else None
 
 
-def restore_recycled(targets, directories=None):
+def restore_recycled(targets, directories=None, *, before=None):
     """targets: [(原路径, 删除时间)]。返回 (已还原, 错误列表)。"""
     restored, errors = [], []
     for original, since in targets:
-        found = find_recycled(original, since, directories)
+        found = find_recycled(original, since, directories, before=before)
         if found is None:
             errors.append(f'{original}: not found in Recycle Bin')
             continue

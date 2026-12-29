@@ -335,12 +335,9 @@ class RuntimeValidation(QObject):
         self.window.grab().save(str(self.report.with_suffix('.png')))
         self.report.write_text(json.dumps(report, indent=2), encoding='utf-8')
         def close_after_navigation():
-            panel = getattr(self.window, '_file_task_panel', None)
-            if panel is not None and panel.has_running_tasks():
-                for record in panel.records:
-                    if not record['done']:
-                        panel.table.setCurrentItem(record['row'])
-                        panel.cancel_selected()
+            service = getattr(self.window, '_file_task_service', None)
+            if service is not None and service.has_running_tasks():
+                service.cancel_records(service.running_records())
                 QTimer.singleShot(100, close_after_navigation)
                 return
             self.window.close()

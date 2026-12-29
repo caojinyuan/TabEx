@@ -285,6 +285,33 @@ class ContextControlsTests(unittest.TestCase):
         self.assertEqual(bar._edit.font().toString(), bar.font().toString())
         bar.exit_edit_mode()
 
+    def test_search_has_one_visible_entry_in_each_layout(self):
+        w = self.window
+        w._sync_single_pane_pathbar()
+        self.assertFalse(w._single_pathbar_slot.isHidden())
+        self.assertTrue(w.search_button.isHidden())
+        commands = [action for _, action in w._palette_commands(w) if action.property('command_id') == 'search']
+        self.assertEqual(len(commands), 1)
+        self.assertTrue(commands[0].isEnabled())
+        w._activate_split_layout()
+        self.assertTrue(w._single_pathbar_slot.isHidden())
+        self.assertFalse(w.search_button.isHidden())
+        w._teardown_split_group()
+        self.assertFalse(w._single_pathbar_slot.isHidden())
+        self.assertTrue(w.search_button.isHidden())
+
+    def test_cmd_and_powershell_keep_their_titlebar_icons(self):
+        w = self.window
+        self.config['pinned_title_tools'] = []
+        for preferred in ('cmd', 'powershell', 'git-bash'):
+            with self.subTest(preferred=preferred), patch.object(w, 'get_preferred_terminal_tool', return_value=preferred):
+                w.apply_title_tool_visibility()
+                for button in (w.cmd_button, w.powershell_button):
+                    self.assertFalse(button.isHidden())
+                    self.assertFalse(button.icon().isNull())
+                self.assertEqual(w.git_bash_button.isHidden(), preferred != 'git-bash')
+                self.assertTrue(w.calculator_button.isHidden())
+
     def test_split_action_state_scope_and_disable_reason(self):
         w = self.window
         w._refresh_context_actions()
@@ -330,6 +357,26 @@ class ContextControlsTests(unittest.TestCase):
         self.assertNotIn('Ctrl+Alt+P', w.command_palette_action.text())
         self.assertNotIn('Ctrl+F', w.search_button.toolTip())
 
+    def test_registered_commands_cover_hotkeys_and_menu_actions(self):
+        from tabexplorer.commands import COMMANDS_BY_ID, WINDOW_COMMANDS
+        from tabexplorer.hotkeys import HOTKEY_COMMANDS
+
+        w = self.window
+        self.assertEqual(len(COMMANDS_BY_ID), len(WINDOW_COMMANDS))
+        self.assertLessEqual({item[0] for item in HOTKEY_COMMANDS}, COMMANDS_BY_ID.keys())
+        w._rebuild_external_tools_menu()
+        for label, action in menu_commands(w.workspace_tools_menu):
+            if action.isEnabled():
+                self.assertIn(action.property('command_id'), COMMANDS_BY_ID, label)
+        self.config['hotkey_bindings'] = {'search': 'Ctrl+E', 'folder_size': 'Ctrl+Alt+K'}
+        w._apply_hotkey_bindings()
+        self.assertIn('Ctrl+Alt+K', w.folder_size_action.text())
+        with patch.object(w, 'show_search_dialog') as search:
+            w.search_button.click()
+            w.address_search_button.click()
+            self.assertTrue(w._run_shortcut(ord('E'), True, False, False))
+            self.assertEqual(search.call_count, 3)
+
     def test_palette_invokes_existing_menu_action_once(self):
         action = self.window.directory_compare_action
         action.triggered.disconnect()
@@ -345,7 +392,7 @@ class ContextControlsTests(unittest.TestCase):
         QTimer.singleShot(0, choose)
         self.window.show_command_palette()
         callback.assert_called_once()
-        self.assertEqual(self.window.config['recent_commands'][0], app.tr('目录差异比较...'))
+        self.assertEqual(self.window.config['recent_commands'][0], 'directory_compare')
 
     def test_titlebar_hides_app_name_and_keeps_quick_open_shortcut(self):
         """主界面不显示标题文字；窗口标题和快速打开快捷键仍可用。"""

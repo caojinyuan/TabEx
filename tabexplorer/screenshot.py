@@ -2,7 +2,6 @@
 
 import ctypes
 import ctypes.wintypes as wt
-import math
 import os
 import re
 import time
@@ -46,9 +45,6 @@ HANDLE_CURSORS = {
 SNAP_DISTANCE = 8
 MAGNIFIER_GRID = 15
 MAGNIFIER_ZOOM = 8
-FAST_SWEEP_SPEED = 2.0  # 逻辑像素/毫秒：超过即视为快速划过
-FAST_SWEEP_SAMPLE_MS = 12
-FAST_SWEEP_SETTLE_MS = 180
 
 _pins = []
 _last_save_dir = ''
@@ -168,11 +164,6 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
         self._flash_timer = QTimer(self)
         self._flash_timer.setSingleShot(True)
         self._flash_timer.timeout.connect(self._clear_flash)
-        self._fast_sweep = False
-        self._speed_sample = None
-        self._sweep_timer = QTimer(self)
-        self._sweep_timer.setSingleShot(True)
-        self._sweep_timer.timeout.connect(self._end_fast_sweep)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setWindowModality(Qt.ApplicationModal)
@@ -378,8 +369,7 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
         return QPoint(round(anchor.x() + sign_x * width * scale), round(anchor.y() + sign_y * height * scale))
 
     def _update_hover(self):
-        """层级链：整屏 → 顶层窗口 → 逐级子控件。默认自动高亮光标下最内层的控件；
-        滚轮/方向键向外扩到窗口、整屏；快速划过时直接高亮整屏。"""
+        """层级链：整屏 → 顶层窗口 → 逐级子控件。"""
         x, y = self._map.point_to_physical(self._cursor_pos)
         window_chain = []
         for hwnd, rect in self._windows:
@@ -390,35 +380,15 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
         levels = [(bounds, 'screen')]
         for depth, rect in enumerate(window_chain):
             widget_rect = self._map.rect_to_widget(rect).intersected(bounds)
-            if widget_rect.isEmpty():
+            if not widget_rect.contains(self._cursor_pos):
                 continue
             if widget_rect != levels[-1][0]:
                 levels.append((widget_rect, 'window' if depth == 0 else 'control'))
         self._chain = [rect for rect, _kind in levels]
         self._chain_kinds = [kind for _rect, kind in levels]
-        self._chain_index = 0 if self._fast_sweep else len(levels) - 1
+        self._chain_index = len(levels) - 1
 
-    def _track_speed(self, pos):
-        now = time.monotonic()
-        if self._speed_sample is None:
-            self._speed_sample = (now, pos)
-            return
-        started, origin = self._speed_sample
-        elapsed = (now - started) * 1000
-        if elapsed < FAST_SWEEP_SAMPLE_MS:
-            return
-        distance = math.hypot(pos.x() - origin.x(), pos.y() - origin.y())
-        self._speed_sample = (now, pos)
-        if distance / elapsed >= FAST_SWEEP_SPEED:
-            self._fast_sweep = True
-            self._sweep_timer.start(FAST_SWEEP_SETTLE_MS)
 
-    def _end_fast_sweep(self):
-        self._fast_sweep = False
-        self._speed_sample = None
-        if self._sel is None and self._mode is None:
-            self._update_hover()
-            self.update()
 
     def _step_level(self, step):
         if self._sel is None and self._chain and self._mode is None:
@@ -603,6 +573,9 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
         if event.button() != Qt.LeftButton:
             return
         if self._sel is None:
+            if pos != self._cursor_pos or not self._chain:
+                self._cursor_pos = pos
+                self._update_hover()
             self._press_pos, self._mode, self._drag_rect = self._snap_point(pos), 'select', None
             self._snap_guides = []
             return
@@ -629,6 +602,7 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
     def mouseMoveEvent(self, event):
         pos = event.pos()
         self._mods = event.modifiers()
+        previous_pos = self._cursor_pos
         self._cursor_pos = pos
         bounds = self.rect()
         if self._mode == 'select':
@@ -649,8 +623,8 @@ class ScreenshotOverlay(AnnotationMixin, QWidget):
         elif self._mode in ('draw', 'item-move', 'erase'):
             self._ann_move(pos)
         elif self._sel is None:
-            self._track_speed(pos)
-            self._update_hover()
+            if pos != previous_pos or not self._chain:
+                self._update_hover()
         else:
             self._update_cursor(pos)
         self.update()

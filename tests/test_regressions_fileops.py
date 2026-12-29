@@ -496,12 +496,16 @@ class TaskPanelTests(unittest.TestCase):
         场景：创建真实 Qt 任务面板和复制线程，处理界面事件等待完成，最多 5 秒。
         预期：面板没有运行中任务，worker 引用已清空，目标文件存在。
         """
+        from tabexplorer.file_task_service import FileTaskService
+
         namespace = load_definitions(
             {'FileBatchOpWorker', 'FileTaskPanel', '_format_duration'}, QThread=QThread, pyqtSignal=pyqtSignal,
+            FileTaskService=FileTaskService,
             os=os, threading=threading, time=time, shutil=shutil, tr=lambda value: value, uuid=uuid,
             QDialog=QDialog, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout, QLabel=QLabel, QStyle=QStyle,
             QTreeWidget=QTreeWidget, QTreeWidgetItem=QTreeWidgetItem, QPushButton=QPushButton,
-            QTimer=QTimer, Qt=Qt, format_file_size=lambda value: str(value), UndoJournal=UndoJournal)
+            QTimer=QTimer, Qt=Qt, format_file_size=lambda value: str(value), UndoJournal=UndoJournal,
+            notify_file_task_result=lambda *_: None)
         namespace['_search_cache'] = types.SimpleNamespace(clear=lambda: None)
         namespace['_diagnostic_event'] = lambda *args: None
         panel = namespace['FileTaskPanel'](None)
@@ -517,7 +521,7 @@ class TaskPanelTests(unittest.TestCase):
             self.assertFalse(panel.has_running_tasks())
             self.assertIsNone(panel.records[0]['worker'])
             self.assertTrue((destination / 'source').exists())
-            self.assertIn('成功 1 项，失败 0 项', panel.records[0]['row'].text(2))
+            self.assertIn('成功 1 项，失败 0 项', panel.row_for(panel.records[0]).text(2))
             self.assertFalse(panel.cancel_button.isEnabled())
             self.assertFalse(panel.retry_button.isEnabled())
             self.assertFalse(panel.errors_button.isEnabled())
@@ -552,7 +556,7 @@ class TaskPanelTests(unittest.TestCase):
                     self.assertTrue(entered.wait(2))
                     self.assertEqual(len(started), 2)
                     self.assertFalse(panel.records[-1]['started'])
-                    panel.table.setCurrentItem(panel.records[-1]['row'])
+                    panel.select_record(panel.records[-1])
                     panel.cancel_selected()
                     deadline = time.monotonic() + 2
                     while not panel.records[-1]['done'] and time.monotonic() < deadline:

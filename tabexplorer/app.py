@@ -75,10 +75,12 @@ def main():
     scale_factor = dpi / 96.0  # 96是标准DPI
     debug_print(f"[DPI] Screen DPI: {dpi}, Scale Factor: {scale_factor:.2f}")
     
-    # 全局字体：Windows 原生界面字体，按 DPI 缩放
+    # 全局字体：Windows 原生界面字体，按 DPI 缩放。
+    # 首帧先用不启用字形回退的单字体，窗口显示后再换回正式字体，
+    # 把 Qt 首次字体回退扫描（约 0.5 s）挪到首帧之后。
     from . import theme as _theme
     app_font = _theme.ui_font(_theme.UI_FONT_POINT_SIZE * scale_factor)
-    app.setFont(app_font)
+    app.setFont(_theme.boot_font(app_font.pointSizeF()))
     debug_print(f"[DPI] Global font: {app_font.families()} {app_font.pointSizeF():.2f}pt")
     
     # 安装 IExplorerBrowser 键盘消息过滤器
@@ -123,6 +125,8 @@ def main():
     # 启动时最大化显示
     window.showMaximized()
     window._mark_startup_phase('window_shown')
+    QTimer.singleShot(0, lambda: (_theme.apply_deferred_ui_font(window, app_font),
+                                  window._mark_startup_phase('ui_font_applied')))
 
 
     if validation:

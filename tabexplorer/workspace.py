@@ -1,6 +1,8 @@
 """命名工作区管理窗口。"""
 
+import os
 import time
+from copy import deepcopy
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -178,21 +180,84 @@ class WorkspaceManagerDialog(QDialog):
         name = self.owner.save_named_workspace()
         self.populate(selected_workspace=name)
 
+    def _preview_restore(self, name, switch=False):
+        state = self.owner.config.get('named_workspaces', {}).get(name)
+        if not state or not state.get('groups'):
+            return None
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr('工作区恢复预览'))
+        dialog.resize(720, 400)
+        _theme.bind_style(dialog, _theme.DIALOG_CSS)
+        layout = QVBoxLayout(dialog)
+        table = QTreeWidget(dialog)
+        table.setHeaderLabels([tr('状态'), tr('路径')])
+        table.setRootIsDecorated(False)
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel, parent=dialog)
+        run = buttons.addButton(tr('继续切换工作区' if switch else '打开选中的目录'), QDialogButtonBox.AcceptRole)
+        check = buttons.addButton(tr('重试检查'), QDialogButtonBox.ActionRole)
+        layout.addWidget(buttons)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        def refresh():
+            table.clear()
+            for pane, group in enumerate(state['groups']):
+                for index, entry in enumerate(group.get('tabs', [])):
+                    path = entry.get('path', '')
+                    # Leave network locations unprobed rather than blocking the GUI on an offline share.
+                    remote = path.startswith(('\\\\', '//'))
+                    available = bool(path) and (entry.get('is_shell') or remote or os.path.isdir(path))
+                    label = '网络位置（未检查）' if remote else '可用' if available else '找不到目录'
+                    item = QTreeWidgetItem([tr(label), path])
+                    item.setData(0, Qt.UserRole, (pane, index))
+                    item.setCheckState(0, Qt.Checked if available and not remote else Qt.Unchecked)
+                    table.addTopLevelItem(item)
+            table.resizeColumnToContents(0)
+
+        def selection_changed():
+            run.setEnabled(any(table.topLevelItem(i).checkState(0) == Qt.Checked
+                               for i in range(table.topLevelItemCount())))
+
+        check.clicked.connect(refresh)
+        table.itemChanged.connect(selection_changed)
+        refresh()
+        selection_changed()
+        try:
+            if dialog.exec_() != QDialog.Accepted:
+                return None
+            selected = {tuple(table.topLevelItem(i).data(0, Qt.UserRole))
+                        for i in range(table.topLevelItemCount())
+                        if table.topLevelItem(i).checkState(0) == Qt.Checked}
+            result = deepcopy(state)
+            for pane, group in enumerate(result['groups']):
+                indices = [index for index, _ in enumerate(group['tabs']) if (pane, index) in selected]
+                active = group.get('active_index', 0)
+                group['tabs'] = [group['tabs'][index] for index in indices]
+                group['active_index'] = indices.index(active) if active in indices else 0
+            return result
+        finally:
+            dialog.deleteLater()
+
     def open_selected(self):
         data = self._selected_data()
         if data.get("type") != "workspace":
             return
         name = data["workspace"]
-        self.accept()
-        self.owner.open_named_workspace(name)
+        state = self._preview_restore(name)
+        if state is not None:
+            self.accept()
+            self.owner.open_named_workspace(name, state=state)
 
     def switch_selected(self):
         data = self._selected_data()
         if data.get("type") != "workspace":
             return
         name = data["workspace"]
-        self.accept()
-        self.owner.switch_named_workspace(name)
+        state = self._preview_restore(name, switch=True)
+        if state is not None:
+            self.accept()
+            self.owner.switch_named_workspace(name, state=state)
 
     def rename_selected(self):
         data = self._selected_data()

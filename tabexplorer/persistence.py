@@ -117,6 +117,7 @@ class ConfigStore(JsonFileStore):
     def load(self):
         """加载配置文件"""
         default_config = {
+            "config_schema_version": 1,
             "enable_explorer_monitor": True,  # 默认启用Explorer监听
             "debug_mode": False,  # 默认关闭调试记录
             "explorer_monitor_debug": False,  # 默认关闭Explorer Monitor调试输出
@@ -131,7 +132,8 @@ class ConfigStore(JsonFileStore):
             "split_session": {"active": False, "tabs": [], "active_index": 0},  # 右侧分屏组会话（用于重启/崩溃恢复分屏）
             "enable_tortoisegit_buttons": False,  # 默认关闭TortoiseGit按钮
             "preferred_terminal_tool": "cmd",  # 默认终端类型
-            "enable_title_shortcuts": True,  # 默认启用标题栏快捷方式区域
+            "enable_title_shortcuts": False,  # 按需启用应用启动区
+            "pinned_title_tools": [],
             "title_shortcuts": [],  # 标题栏快捷方式（.lnk/.exe/.bat/.cmd/.ps1 路径）
             "enable_mouse_gestures": True,  # 默认启用鼠标手势（右键画线导航）
             "show_tab_group_markers": True,  # 默认显示标签分组颜色
@@ -160,7 +162,7 @@ class ConfigStore(JsonFileStore):
                 "add_bookmark": True,      # Ctrl+D
                 "quick_copy": True,        # Alt+C - 快速复制选中项
                 "quick_paste": True,       # Alt+V - 快速粘贴到当前目录
-                "quick_delete": True,      # Alt+Delete - 强制删除（不确认）
+                "quick_delete": False,     # Alt+Delete - 强制删除（需显式启用）
                 "cancel_file_op": True,    # Alt+Q - 取消后台复制/删除
                 "copy_filename": True,     # Alt+Z - 复制选中文件名
                 "copy_filepath": True,     # Alt+X - 复制文件路径\文件名
@@ -207,6 +209,10 @@ class ConfigStore(JsonFileStore):
         if config is None:
             apply_runtime_performance_config(default_config.get("performance"))
             return default_config
+        if config.get("config_schema_version") != 1 and not config.get("title_shortcuts"):
+            config["enable_title_shortcuts"] = False
+        if config.get("config_schema_version") != 1 and isinstance(config.get("hotkeys"), dict):
+            config["hotkeys"]["quick_delete"] = False
         self._merge_defaults(config, default_config)
         config.pop("show_bottom_statusbar", None)
         config.pop("auto_check_updates", None)

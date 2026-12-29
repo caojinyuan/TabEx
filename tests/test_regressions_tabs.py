@@ -261,11 +261,11 @@ class TabGroupTests(unittest.TestCase):
         host.close_tab(0)
         self.assertFalse(pinned.is_pinned)
         host.save_pinned_tabs.assert_called_once_with()
-        host._file_task_panel = types.SimpleNamespace(has_running_tasks=lambda: True)
+        host._file_task_service = types.SimpleNamespace(has_running_tasks=lambda: True)
         host.close_tab(0)
         host.show_file_tasks.assert_called_once_with()
         host.close.assert_not_called()
-        host._file_task_panel = None
+        host._file_task_service = None
         host.close_tab(0)
         host.close.assert_called_once_with()
         self.assertEqual(host.closed_tabs_history[0]['path'], 'C:\\O')

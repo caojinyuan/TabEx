@@ -1154,8 +1154,10 @@ class OptimizationTests(unittest.TestCase):
         doomed = self.module.SettingsDialog({})
         sip.delete(doomed)
         QTest.qWait(20)
-        self.assertEqual(live.minimumHeight(), live.maximumHeight())
-        self.assertLessEqual(live.height(), int(self.app.primaryScreen().availableGeometry().height() * 0.9))
+        self.assertLess(live.minimumHeight(), live.maximumHeight())
+        self.assertLessEqual(live.height(), int(live.screen().availableGeometry().height() * 0.9))
+        live.resize(live.width(), live.height() - 30)
+        self.assertLess(live.height(), 620)
 
     def test_ctrl_number_switches_tab_in_active_group(self):
         """Ctrl+数字切换活动标签组的标签，Ctrl+9 到最后一个。

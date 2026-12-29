@@ -64,7 +64,19 @@ class SimplePathBar(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         _theme.bind_style(self, self._S_BAR)
 
-        # 测算、绘制和编辑共用适当放大的界面字体（兼顾可读性与整体比例）。
+        # 编辑框：常驻子控件，编辑模式下覆盖显示，不参与常态绘制
+        self._edit = QLineEdit(self)
+        _theme.bind_style(self._edit, self._S_EDIT)
+        self.apply_app_font()
+        self._edit.setFrame(False)
+        self._edit.returnPressed.connect(self._commit_edit)
+        self._edit.installEventFilter(self)
+        self._edit.hide()
+
+    # ── 公共 API ─────────────────────────────────────────────────────────────
+
+    def apply_app_font(self):
+        """测算、绘制和编辑共用适当放大的界面字体（兼顾可读性与整体比例）；应用字体更换后重新调用。"""
         self._font = QApplication.font()
         if self._font.pointSizeF() > 0:
             self._font.setPointSizeF(self._font.pointSizeF() + 1.0)
@@ -72,16 +84,8 @@ class SimplePathBar(QWidget):
             self._font.setPixelSize(max(1, round(self._font.pixelSize() * 1.1)))
         self.setFont(self._font)
         self.setFixedHeight(max(34, self.fontMetrics().height() + 2 * self._MARGIN_Y + 4))
-        # 编辑框：常驻子控件，编辑模式下覆盖显示，不参与常态绘制
-        self._edit = QLineEdit(self)
-        _theme.bind_style(self._edit, self._S_EDIT)
         self._edit.setFont(self._font)
-        self._edit.setFrame(False)
-        self._edit.returnPressed.connect(self._commit_edit)
-        self._edit.installEventFilter(self)
-        self._edit.hide()
-
-    # ── 公共 API ─────────────────────────────────────────────────────────────
+        self.update()
 
     def set_path(self, path):
         new_path = path or ''

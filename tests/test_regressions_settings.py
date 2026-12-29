@@ -109,18 +109,18 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         bindings = self.module._hotkey_bindings({})
         self.assertEqual(self.module._validate_hotkey_bindings(bindings), [])
         self.assertEqual(bindings['reopen_tab'], 'Ctrl+Shift+T')
-        self.assertEqual(bindings['quick_delete'], 'Alt+Del')
+        self.assertFalse(bindings.get('quick_delete'))
 
-    def test_alt_delete_force_deletes_without_confirmation(self):
-        """Alt+Delete 不弹确认框，直接以强制删除任务处理选中项；虚拟位置被忽略。"""
+    def test_force_delete_requires_explicit_confirmation(self):
         tab = Mock(spec=['_get_selected_paths', '_run_file_batch_op'])
         tab._get_selected_paths.return_value = [r'C:\work\a.txt', 'shell:::{X}', r'C:\work\dir']
-        owner = types.SimpleNamespace(get_active_pane=lambda: tab)
+        owner = types.SimpleNamespace(get_active_pane=lambda: tab, _guard_shortcuts_after_modal=Mock())
         from PyQt5.QtWidgets import QMessageBox
-        with patch.object(QMessageBox, 'question') as question, patch.object(QMessageBox, 'exec_') as exec_:
+        with patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as warning:
             self.module.MainWindow.quick_delete_selected_items(owner)
-        question.assert_not_called()
-        exec_.assert_not_called()
+            tab._run_file_batch_op.assert_not_called()
+            self.module.MainWindow.quick_delete_selected_items(owner)
+        self.assertEqual(warning.call_args.args[-1], QMessageBox.No)
         tab._run_file_batch_op.assert_called_once_with('force_delete', [r'C:\work\a.txt', r'C:\work\dir'])
 
     def test_swap_filenames_preserves_extensions_and_contents(self):
@@ -249,6 +249,32 @@ class HotkeyAndUpdateTests(unittest.TestCase):
         self.assertNotIn((True, False, 0x46), combos)
         self.assertNotIn((True, False, 0x31), combos)
         self.assertIn((False, False, 0x74), combos)
+
+    def test_shortcut_footer_scrolls_with_list(self):
+        from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea
+        dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        dialog.settings_tabs.setCurrentWidget(dialog._hotkey_group.parentWidget())
+        dialog.show()
+        QApplication.processEvents()
+        scroll = dialog._hotkey_group.findChild(QScrollArea)
+        switch = dialog.hotkey_switch_tab_number
+        tip = next(label for label in dialog._hotkey_group.findChildren(QLabel) if label.wordWrap())
+        reset = next(button for button in dialog._hotkey_group.findChildren(QPushButton)
+                     if button.text() == self.module.tr('恢复默认按键'))
+        footer = (switch, tip, reset)
+        for widget in footer:
+            self.assertTrue(scroll.widget().isAncestorOf(widget))
+            self.assertTrue(widget.visibleRegion().isEmpty())
+        def top(widget):
+            return widget.mapTo(scroll.widget(), widget.rect().topLeft()).y()
+        self.assertLess(max(map(top, dialog.hotkey_edits.values())), top(switch))
+        self.assertLess(top(switch), top(tip))
+        self.assertLess(top(tip), top(reset))
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        QApplication.processEvents()
+        for widget in footer:
+            self.assertFalse(widget.visibleRegion().isEmpty())
 
     def test_settings_dialog_blocks_conflicts_and_restores_defaults(self):
         """设置窗口录入重复按键时拒绝保存，恢复默认后可保存；不写入实际配置。"""

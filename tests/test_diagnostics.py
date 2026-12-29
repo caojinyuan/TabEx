@@ -778,7 +778,7 @@ class QtDiagnosticsTests(unittest.TestCase):
         host._get_ieb_selected_paths = Mock(return_value=[r'C:\work\item'])
         host._run_file_batch_op = MethodType(FileExplorerTab._run_file_batch_op, host)
         host.main_window = Mock(config={})
-        panel = host.main_window.get_file_task_panel.return_value
+        panel = host.main_window.get_file_task_service.return_value
         with patch.object(QMessageBox, 'open') as confirm, \
                 patch('tabexplorer.explorer_tab.show_toast') as toast:
             self.assertTrue(FileExplorerTab.recycle_selected_from_shell(host))
@@ -925,7 +925,7 @@ class QtDiagnosticsTests(unittest.TestCase):
         """任务快照只记录计数、类别、进度，不收集源路径、目标路径和错误消息。"""
         from types import SimpleNamespace
         host = self.host()
-        host._file_task_panel = SimpleNamespace(records=[{
+        host._file_task_service = SimpleNamespace(records=[{
             'op': 'copy', 'paths': [r'C:\private\secret.txt'], 'destination': r'C:\private',
             'errors': ['SECRET-CONTENT'], 'failed': [r'C:\private\secret.txt'],
             'done': True, 'worker': None,
