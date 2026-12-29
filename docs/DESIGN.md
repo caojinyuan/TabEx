@@ -69,6 +69,12 @@ TabEx 使用 PyQt5 构建界面，通过 Windows Shell/COM 嵌入原生文件视
 
 逐版本变更统一记录在此处；中英文 README 只保留更新记录链接，不重复维护版本历史。
 
+### v4.64 (2026-12-29)
+- **启动更快**：首帧先用不启用字形回退的单字体，窗口显示后再换回正式界面字体，把 Qt 首次字体回退扫描（约 0.5 s）挪到首帧之后。源码运行时主窗口创建由约 690 ms 降到约 230 ms，首帧由约 1040 ms 降到约 590 ms；切换前后截图逐像素一致。
+- **目录比较**：小文件按实际大小读取，不再每次分配 1 MiB 缓冲；3000 对小文件从约 5.0 s 降到约 2.1 s。
+- **主窗口拆分**：标签分组、左右分屏、命名工作区、资源管理器接管和书签栏从 `mainwindow.py` 拆为独立模块（约 2150 行），行为不变。
+- **性能工具**：新增 `tools/profile_startup.py`（隔离数据目录测启动各阶段）、`tools/bench_hotspots.py`（计算热点基准）和 `tools/check_undefined_names.py`。
+
 ### v4.63 (2026-12-25)
 - **标题栏**：恢复 CMD 和 PowerShell 的独立按钮和原图标，不随首选终端设置隐藏。
 - **截图框选**：高亮随光标命中的控件或窗口切换；未命中时以当前屏幕兜底。鼠标移动距离和停顿不再改变选区，拖拽和滚轮切换层级保持原样。
@@ -881,10 +887,13 @@ PyInstaller 单文件 EXE 每次启动都会把整个程序解压到 `%TEMP%\_ME
   - `commands.py`（复用现有操作的功能搜索）、`runtime_validation.py`（原生验收与资源/延迟门槛）、`runtime_scenarios.py`（隔离生命周期循环）
   - `updates.py`（检查更新）、`workers.py`（后台线程）、`search.py`（搜索）、`fileops.py`（文件任务、移动/撤销与目录比较）、`batch_rename.py`（批量重命名规则与预览窗口）
   - `pathbar.py`（面包屑地址栏）、`bookmarks.py`（书签）、`shellview.py`（嵌入资源管理器视图）、`explorer_tab.py`（文件浏览标签页）、`app_icon.py`（应用图标）
-  - `tabbar.py`（标签栏）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）、`mainwindow.py`（主窗口）、`app.py`（启动流程）
+  - `tabbar.py`（标签栏）、`settings.py`（设置窗口）、`titlebar.py`（顶部工具栏构建）
+  - 主窗口 mixin：`tab_groups.py`（标签分组）、`split_view.py`（左右分屏）、`named_workspaces.py`（命名工作区）、`explorer_monitor.py`（接管外部资源管理器）、`bookmark_bar.py`（书签栏）
+  - `mainwindow.py`（主窗口）、`app.py`（启动流程）
 - `tabexplorer/persistence.py` - 配置存储和会话收集/恢复
 - `tabexplorer/instance.py` - 进程锁和本地实例消息
 - `tabexplorer/runtime_validation.py`、`tools/validate_runtime.py` - 隔离的原生启动与性能趋势验证
+- `tools/profile_startup.py`、`tools/bench_hotspots.py` - 启动各阶段计时与计算热点基准；`tools/check_undefined_names.py` - 检查模块未定义的全局名
 - `tools/build_release.py`、[requirements/requirements-build.txt](../requirements/requirements-build.txt) - 可验证、失败保留旧版本的构建流程
 - `tests/` - 回归测试；`tests/app_modules.py` 汇总各模块供测试读取，`patch_all()` 在所有导入了同一名称的模块中同时替换
 - [requirements/requirements.txt](../requirements/requirements.txt) - Python 运行依赖列表；构建依赖列表通过相对路径引用它

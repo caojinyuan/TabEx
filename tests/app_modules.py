@@ -10,7 +10,7 @@ MODULE_NAMES = (
     'paths', 'i18n', 'constants', 'debuglog', 'json_store', 'theme', 'menus', 'diagnostics', 'system', 'hotkeys', 'title_shortcuts', 'ocr_backend', 'ocr', 'preview', 'checksums',
     'widgets', 'commands', 'context_tools', 'updates', 'workers', 'search', 'frequent', 'fileops', 'batch_rename', 'file_basket', 'pathbar', 'bookmarks', 'shellview', 'netstatus', 'screenshot',
     'navigation', 'explorer_tab', 'tabbar', 'ai_actions', 'chat', 'ai_mixin', 'settings', 'persistence', 'workspace', 'titlebar',
-    'mainwindow', 'app',
+    'tab_groups', 'split_view', 'named_workspaces', 'explorer_monitor', 'bookmark_bar', 'mainwindow', 'app',
 )
 MODULE_FILES = [ROOT / 'tabexplorer' / f'{name}.py' for name in MODULE_NAMES]
 MODULES = [importlib.import_module(f'tabexplorer.{name}') for name in MODULE_NAMES]

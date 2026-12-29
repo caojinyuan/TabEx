@@ -18,7 +18,7 @@ from functools import lru_cache
 from PyQt5.QtCore import QPointF, QRect, QRectF, QSize, Qt
 from PyQt5.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (QApplication, QPlainTextEdit, QProxyStyle, QStyle, QStyleOptionButton,
-                             QStyleOptionMenuItem, QTextEdit, QToolTip)
+                             QStyleOptionMenuItem, QTextEdit, QToolTip, QWidget)
 
 from .debuglog import debug_print
 from .i18n import tr
@@ -648,6 +648,36 @@ def ui_font(point_size=UI_FONT_POINT_SIZE):
     font.setPointSizeF(point_size)
     font.setStyleStrategy(QFont.PreferAntialias)
     return font
+
+
+def boot_font(point_size=UI_FONT_POINT_SIZE):
+    """首帧用的单字体：关闭字形回退，免去 Qt 首次排版时约 0.5 s 的系统字体回退扫描；
+    窗口显示后由 apply_deferred_ui_font 换回 ui_font。没有微软雅黑 UI 时直接返回 ui_font。"""
+    if _CJK_UI_FAMILY not in QFontDatabase().families():
+        return ui_font(point_size)
+    font = QFont(_CJK_UI_FAMILY)
+    font.setPointSizeF(point_size)
+    font.setStyleStrategy(QFont.StyleStrategy(QFont.PreferAntialias | QFont.NoFontMerging))
+    return font
+
+
+def apply_deferred_ui_font(window, font):
+    """把首帧字体换成正式界面字体。样式表控件在 polish 时固化了字体，需重新 polish 才会更新。"""
+    app = QApplication.instance()
+    if app is None or app.font() == font:
+        return
+    app.setFont(font)
+    family = font.family()
+    for widget in [window] + window.findChildren(QWidget):
+        if hasattr(widget, 'apply_app_font'):
+            widget.apply_app_font()
+        elif widget.font().family() != family:
+            # 样式表控件在 polish 时固化了字体，其子控件也继承了旧字体；新建的子控件同样会继承，必须刷新。
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            if widget.font().family() != family and not widget.testAttribute(Qt.WA_SetFont):
+                widget.setFont(font)
+            widget.update()
 
 
 def view_tint():

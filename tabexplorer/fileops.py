@@ -1492,11 +1492,13 @@ def _swap_filenames(paths):
 
 
 def _compare_directories(left_root, right_root, cancel_event, emit):
-    def equal_contents(left, right):
+    def equal_contents(left, right, size):
+        # 小文件按实际大小读取：每次 read(1 MiB) 都会先分配 1 MiB 缓冲，大量小文件时耗时翻倍。
+        block = min(1024 * 1024, size + 1)
         with open(left, 'rb') as a, open(right, 'rb') as b:
             while not cancel_event.is_set():
-                chunk = a.read(1024 * 1024)
-                if chunk != b.read(1024 * 1024):
+                chunk = a.read(block)
+                if chunk != b.read(block):
                     return False
                 if not chunk:
                     return True
@@ -1549,7 +1551,8 @@ def _compare_directories(left_root, right_root, cancel_event, emit):
         else:
             try:
                 before_left, before_right = os.stat(left[2]), os.stat(right[2])
-                same = before_left.st_size == before_right.st_size and equal_contents(left[2], right[2])
+                same = (before_left.st_size == before_right.st_size
+                        and equal_contents(left[2], right[2], before_left.st_size))
                 if cancel_event.is_set():
                     return
                 after_left, after_right = os.stat(left[2]), os.stat(right[2])

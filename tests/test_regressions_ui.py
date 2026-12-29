@@ -1443,6 +1443,36 @@ class InterfaceTests(unittest.TestCase):
         self.assertNotIn('宋体', QFontInfo(font).family())
         self.assertIn('Microsoft YaHei UI', font.families())
 
+    def test_deferred_ui_font_replaces_boot_font_on_styled_and_custom_widgets(self):
+        """首帧单字体（免字体回退扫描）在显示后换回正式字体：样式表控件、其子控件和地址栏都不残留首帧字体。"""
+        from PyQt5.QtGui import QFont
+        from PyQt5.QtWidgets import QFrame, QLabel, QWidget
+        from tabexplorer import theme
+        from tabexplorer.pathbar import SimplePathBar
+        original = self.app.font()
+        self.addCleanup(self.app.setFont, original)
+        final = theme.ui_font()
+        boot = theme.boot_font(final.pointSizeF())
+        self.assertTrue(boot.styleStrategy() & QFont.NoFontMerging or boot == final)
+        self.app.setFont(boot)
+        window = QWidget()
+        self.addCleanup(window.deleteLater)
+        frame = QFrame(window)
+        theme.bind_style(frame, 'QFrame{background:#ffffff;}')
+        label = QLabel('标签 Tab', frame)
+        bar = SimplePathBar(window)
+        window.show()
+        self.app.processEvents()
+        theme.apply_deferred_ui_font(window, final)
+        self.app.processEvents()
+        for widget in (window, frame, label):
+            self.assertEqual(widget.font().family(), final.family(), type(widget).__name__)
+        self.assertEqual(bar.font().family(), final.family())
+        self.assertGreaterEqual(bar.height(), 34)
+        late = QLabel('🐢', frame)
+        self.assertEqual(late.font().family(), final.family())
+        self.assertFalse(late.font().styleStrategy() & QFont.NoFontMerging)
+
     def test_modern_menu_style_renders_full_height_section_headers(self):
         """apply_menu_style 保留 isSeparator() 语义，同时给带文本的节标题完整高度，不被压扁成 9px。"""
         from PyQt5.QtWidgets import QMenu
