@@ -184,6 +184,50 @@ class WorkTimeRuleTests(StoreCase):
 
 
 class WorkTimeImprovementTests(StoreCase):
+    def test_core_gaps_today_and_after_midnight_exclude_lunch_and_leave(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('10:00'))
+        data.observe(moment('18:30'))
+        record = data.record(MONDAY)
+        for now in (moment('10:05'), moment('18:30'), NEXT_WEEK):
+            self.assertEqual(record.status(now), CORE)
+            self.assertEqual(record.core_gaps(now), ((moment('09:30'), moment('10:00')),))
+        data.edit(MONDAY, last=moment('11:30'), leave=60)
+        record = data.record(MONDAY)
+        self.assertEqual(record.status(moment('18:30')), SHORT)
+        self.assertEqual(record.core_gaps(moment('18:30')), ((moment('12:30'), moment('16:00')),))
+        self.assertEqual(record.status(moment('18:30')), record.status(NEXT_WEEK))
+        data.edit(MONDAY, last=moment('15:00'))
+        self.assertIn('09:30–10:00、15:00–16:00', worktime_report.month_rows(data, 2026, 12, moment('18:30'))[0].cells[-1])
+
+    def test_minor_shortfalls_only_warn_but_five_minutes_round_up(self):
+        for first, last, missing, leave in [('08:30', '16:59', 1, 0), ('09:34', '18:04', 4, 0),
+                                             ('08:30', '16:55', 5, 60), ('09:35', '18:05', 5, 60)]:
+            with self.subTest(first=first, last=last):
+                data = worktime.WorkTimeData()
+                data.observe(moment(first))
+                data.observe(moment(last))
+                issue = data.pending_issues(NEXT_WEEK)[0]
+                self.assertEqual((issue.record.missing_minutes, issue.leave_minutes), (missing, leave))
+                row = next(row for row in worktime_report.month_rows(data, 2026, 12, NEXT_WEEK) if row.day == MONDAY)
+                self.assertEqual(row.cells[5], '1 小时' if leave else '')
+                if not leave:
+                    self.assertIn('仅提醒', row.cells[-1])
+                    self.assertNotIn('还需请假', worktime_month.render_month(data, 2026, 12, NEXT_WEEK))
+
+    def test_full_day_suppresses_automatic_hours_without_losing_them(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('08:30'))
+        data.observe(moment('17:00'))
+        data.set_leave(MONDAY, 480, 'annual')
+        data.observe(moment('22:05'))
+        self.assertEqual(data.month(2026, 12), [])
+        row = worktime_report.month_rows(data, 2026, 12, moment('22:06'))[0]
+        self.assertEqual(row.cells[:5], ('—', '—', '—', '—', '全天请假'))
+        self.assertEqual(data.leave_by_type([MONDAY]), {'annual': 480})
+        data.set_leave(MONDAY, 0, '')
+        self.assertEqual(data.record(MONDAY).last, moment('22:05'))
+
     def test_rule_change_applies_only_from_effective_date(self):
         data = worktime.WorkTimeData()
         for day in (date(2026, 12, 21), MONDAY):
@@ -508,6 +552,14 @@ class QtCase(StoreCase):
 
 
 class WorkTimeAgentTests(QtCase):
+    def test_late_arrival_never_gets_a_success_popup(self):
+        agent = self.agent(moment('10:00'))
+        self.now = moment('18:30')
+        with patch.object(agent, '_show_reminder') as show:
+            agent.tick()
+            show.assert_not_called()
+        self.assertIn('09:30–10:00', agent.tray.setToolTip.call_args.args[0])
+
     def setUp(self):
         super().setUp()
         self.update_holidays = Mock()
@@ -679,6 +731,63 @@ class WorkTimeAgentTests(QtCase):
 
 
 class WorkTimeFeatureSwitchTests(QtCase):
+    def test_clock_tooltip_keeps_each_cell_on_one_line(self):
+        from PyQt5.QtWidgets import QLabel, QProgressBar
+        from tabexplorer.titlebar import _ClockCard
+        data = worktime.WorkTimeData({'enabled': True})
+        data.observe(moment('07:22'))
+        card = _ClockCard(None, worktime_report.clock_tooltip(data, moment('14:00')), '')
+        self.addCleanup(card.deleteLater)
+        card.grab()
+        self.assertEqual(card.findChild(QProgressBar).value(), 368 * 1000 // 480)
+        labels = card.findChildren(QLabel)
+        self.assertEqual([label.text() for label in labels],
+                         ['16:00', '预计下班', '到岗', '07:22', '已工作', '6 小时 8 分', '核心时段', '进行中'])
+        for label in labels:
+            self.assertGreaterEqual(label.width(), label.sizeHint().width(), label.text())
+            self.assertGreaterEqual(label.height(), label.sizeHint().height(), label.text())
+        self.assertGreater(labels[0].font().pointSizeF(), labels[2].font().pointSizeF())
+
+    def test_clock_tooltip_survives_quick_reentry(self):
+        from PyQt5.QtCore import QEvent
+        from tabexplorer.titlebar import _WorkTimeButton
+        button = _WorkTimeButton(None)
+        self.addCleanup(button.deleteLater)
+        for _ in range(2):
+            QApplication.sendEvent(button, QEvent(QEvent.Enter))
+            card = button._card
+            self.assertTrue(card.isVisible())
+            QApplication.sendEvent(button, QEvent(QEvent.Leave))
+            self.assertFalse(card.isVisible())
+
+    def test_title_and_hover_follow_clock_and_agent(self):
+        from tabexplorer.titlebar import _WorkTimeButton
+        from tabexplorer.worktime_mixin import WorkTimeMixin
+        host = WorkTimeMixin()
+        host.worktime_button = _WorkTimeButton(None)
+        self.addCleanup(host.worktime_button.deleteLater)
+        host._worktime_store = self.store
+        host._worktime_signature = host._worktime_data = None
+        self.store.update(lambda data: data.raw.update(enabled=True))
+        self.store.observe([moment('08:30')])
+        with patch.object(worktime, 'find_agent', return_value=1) as agent, patch.object(worktime, 'beijing_now') as now:
+            for time_text, title in [('15:00', '17:00'), ('16:18', '还剩 42 分钟'),
+                                     ('17:00', '已达标'), ('17:36', '加班 36 分钟')]:
+                now.return_value = moment(time_text)
+                host._update_worktime_button()
+                self.assertEqual(host.worktime_button.text(), '')
+                lines = host.worktime_button.accessibleDescription().splitlines()
+                self.assertEqual(lines[0], title)
+                if time_text == '15:00':
+                    self.assertEqual(lines[1:5], ['预计下班', '到岗 08:30', '已工作 6 小时', '核心时段 进行中'])
+            self.assertIn('已工作 8 小时 36 分', lines)
+            self.assertNotIn('本周', host.worktime_button.accessibleDescription())
+            self.assertNotIn('本月', host.worktime_button.accessibleDescription())
+            agent.return_value = 0
+            host._update_worktime_button()
+            self.assertEqual(host.worktime_button.text(), '')
+            self.assertIn('记录已停止', host.worktime_button.accessibleDescription())
+
     def test_switch_hides_entries_stops_agent_and_restores(self):
         from PyQt5.QtWidgets import QAction, QToolButton
         from tabexplorer.worktime_mixin import WorkTimeMixin
@@ -772,6 +881,81 @@ class WorkTimeEnableTests(StoreCase):
 
 
 class WorkTimeDialogTests(QtCase):
+    def test_group_leave_uses_same_type_and_does_not_create_times(self):
+        from PyQt5.QtWidgets import QPushButton
+        from tabexplorer.worktime_attendance import AttendanceDialog
+        from tabexplorer.worktime_dialog import DayEditor
+        friday = MONDAY - timedelta(days=3)
+        self.store.observe([moment('08:30', friday), moment('17:00', friday)])
+        dialog = AttendanceDialog(None, self.store, clock=lambda: moment('09:00', MONDAY + timedelta(days=2)))
+        self.addCleanup(dialog.deleteLater)
+
+        def save(editor):
+            editor.leave_type_combo.setCurrentIndex(editor.leave_type_combo.findData('annual'))
+            editor._save()
+            return editor.result()
+
+        with patch.object(DayEditor, 'exec_', save):
+            dialog.scroll.widget().findChildren(QPushButton)[0].click()
+        data = self.store.load()
+        self.assertEqual(dialog.groups, [])
+        self.assertEqual(data.leave_by_type([MONDAY, MONDAY + timedelta(days=1)]), {'annual': 960})
+        self.assertEqual(data.manual(MONDAY), (None, None))
+
+    def test_minor_gap_has_no_leave_action_in_attendance(self):
+        from PyQt5.QtWidgets import QPushButton
+        from tabexplorer.worktime_attendance import AttendanceDialog
+        self.store.observe([moment('08:30'), moment('16:56')])
+        dialog = AttendanceDialog(None, self.store, clock=lambda: moment('09:00', MONDAY + timedelta(days=1)))
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual([button.text() for button in dialog.scroll.widget().findChildren(QPushButton)], ['已处理'])
+
+    def test_finish_today_freezes_last_until_resumed_and_rolls_over(self):
+        self.store.update(lambda data: data.raw.update(enabled=True))
+        self.store.observe([moment('08:30')])
+        dialog = self.dialog(moment('15:00'))
+        dialog.finish_button.click()
+        self.assertIn('15:00–16:00', dialog.rule_label.text())
+        self.assertIn('工时不足', dialog.today_status.text())
+        self.assertIn('核', dialog.legend.text())
+        self.assertIn('15:00–16:00', dialog.calendar.rows[MONDAY].cells[-1])
+        self.store.observe([moment('22:05')])
+        self.assertEqual(self.store.load().record(MONDAY).last, moment('15:00'))
+        dialog.finish_button.click()
+        self.store.observe([moment('17:00')])
+        self.assertEqual(self.store.load().record(MONDAY).last, moment('17:00'))
+        self.store.update(lambda data: data.finish_today(moment('17:01')))
+        tuesday = MONDAY + timedelta(days=1)
+        self.store.observe([moment('22:05'), moment('08:00', tuesday)])
+        self.assertEqual(self.store.load().record(tuesday).first, moment('08:00', tuesday))
+        self.assertEqual(self.store.load().record(MONDAY).last, moment('17:01'))
+
+    def test_full_leave_in_editor_does_not_save_default_work_times(self):
+        from tabexplorer.worktime_dialog import DayEditor
+        data = worktime.WorkTimeData()
+        editor = DayEditor(None, data, NEXT_WEEK, MONDAY)
+        self.addCleanup(editor.deleteLater)
+        editor.leave_spin.setValue(8)
+        self.assertTrue(editor.full_check.isChecked())
+        self.assertFalse(editor.first_edit.isEnabled())
+        editor._save()
+        data.edit(*editor.values)
+        self.assertEqual(data.manual(MONDAY), (None, None))
+        self.assertIsNone(data.record(MONDAY))
+        self.assertTrue(data.full_day(MONDAY))
+
+    def register_full_leave(self, dialog):
+        from tabexplorer.worktime_dialog import DayEditor
+
+        def save(editor):
+            self.assertTrue(editor.full_check.isChecked())
+            editor.leave_type_combo.setCurrentIndex(editor.leave_type_combo.findData('annual'))
+            editor._save()
+            return editor.result()
+
+        with patch.object(DayEditor, 'exec_', save):
+            dialog.off_button.click()
+
     def dialog(self, now):
         from tabexplorer.worktime_dialog import WorkTimeDialog
         dialog = WorkTimeDialog(None, self.store, clock=lambda: now)
@@ -787,6 +971,7 @@ class WorkTimeDialogTests(QtCase):
         self.assertTrue(dialog.welcome.isHidden())
         self.assertTrue(dialog.next_button.isEnabled())
         dialog.move_month(-1)
+        self.assertEqual(dialog.summary_label.text(), '记录 1 天')
         item = dialog.table.topLevelItem(0)
         self.assertEqual([item.text(column) for column in range(6)],
                          ['11-30  周一', '08:30', '17:00', '17:30', '8 小时 30 分', '达标'])
@@ -809,9 +994,9 @@ class WorkTimeDialogTests(QtCase):
         self.assertFalse(dialog.detail_empty.isHidden())
         dialog.calendar.setSelectedDate(QDate(2026, 12, 21))
         self.assertEqual([dialog.details[index][1].text() for index in (4, 5)], ['无记录', '8 小时'])
-        dialog.off_button.click()
-        self.assertEqual(self.store.load().kind(date(2026, 12, 21)), worktime.OFF)
-        self.assertEqual(dialog.details[4][1].text(), '休假')
+        self.register_full_leave(dialog)
+        self.assertTrue(self.store.load().full_day(date(2026, 12, 21)))
+        self.assertEqual(dialog.details[4][1].text(), '全天请假')
         dialog.calendar.setSelectedDate(QDate(2026, 11, 30))
         self.assertEqual(dialog.month_label.text(), '2026-11')
         self.assertEqual(dialog.details[0][1].text(), '08:30')
@@ -831,8 +1016,8 @@ class WorkTimeDialogTests(QtCase):
             dialog.edit_day(date(2027, 1, 31))
         editor.assert_not_called()
         dialog.calendar.setSelectedDate(QDate(2027, 1, 4))
-        dialog.off_button.click()
-        self.assertEqual(self.store.load().day_type(date(2027, 1, 4)), worktime.OFF)
+        self.register_full_leave(dialog)
+        self.assertTrue(self.store.load().full_day(date(2027, 1, 4)))
         self.assertEqual(dialog.month_label.text(), '2027-01')
 
     def test_settings_keep_default_folder_relative_to_program(self):

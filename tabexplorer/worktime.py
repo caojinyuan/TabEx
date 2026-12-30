@@ -43,6 +43,7 @@ ACTIVE, DONE, SHORT, CORE, WEEKEND, INCOMPLETE = 'active', 'done', 'short', 'cor
 OFF, HOLIDAY, ABSENT = 'off', 'holiday', 'absent'  # 个人休假；法定节假日；工作日全天没有记录
 WORK = 'work'  # 当天类型：上班；其余类型为 OFF、HOLIDAY、WEEKEND
 LEAVE_UNIT = 60  # 请假以 1 小时为单位，不足按 1 小时算
+LEAVE_PROMPT_MINUTES = 5
 
 
 def beijing_now():
@@ -174,6 +175,24 @@ def _earliest_core_leave(day, rules, spare):
     return core_start + timedelta(minutes=low)
 
 
+def _core_gaps(day, rules, start, end, taken):
+    """仅能从首末记录判断首尾缺勤。无请假起止时刻时，按时间顺序抵扣，跳过午休。"""
+    first, last = at(day, rules['core_start']), at(day, rules['core_end'])
+    lunch = at(day, rules['lunch_start'])
+    resume = lunch + timedelta(minutes=rules['lunch_minutes'])
+    gaps = []
+    for left, right in ((first, min(start, last)), (max(end, first), last)):
+        for a, b in ((left, min(right, lunch)), (max(left, resume), right)):
+            if a >= b:
+                continue
+            skip = min(taken, int((b - a).total_seconds() // 60))
+            taken -= skip
+            a += timedelta(minutes=skip)
+            if a < b:
+                gaps.append((a, b))
+    return tuple(gaps)
+
+
 @dataclass(frozen=True)
 class DayRecord:
     """某个工作日的有效记录：手动修正优先于自动记录。计算统一精确到分钟，与界面显示一致。"""
@@ -192,15 +211,32 @@ class DayRecord:
     manual: bool
     note: str
     type: str
+    fixed_end: bool
+    gaps: tuple[tuple[datetime, datetime], ...]
 
     @property
     def workday(self):
         return self.type == WORK
 
+    def ongoing(self, now):
+        return self.day == work_date(now) and not self.fixed_end
+
+    def core_gaps(self, now):
+        if not self.workday or (not self.ongoing(now) and self.last <= self.first):
+            return ()
+        if self.ongoing(now):
+            return tuple((a, b) for a, b in self.gaps if b <= self.first)
+        return self.gaps
+
+    def minutes_at(self, now, rules):
+        return net_minutes(_minute(self.first), _minute(now), self.day, rules) if self.ongoing(now) else self.worked_minutes
+
     def status(self, now):
         if not self.workday:
             return self.type
-        if self.day == work_date(now):
+        if self.ongoing(now):
+            if self.core_gaps(now):
+                return CORE
             return DONE if _minute(now) >= self.leave_at else ACTIVE
         if self.last <= self.first:
             return INCOMPLETE
@@ -229,6 +265,8 @@ def day_type(day, kind, holiday):
 
 
 def round_leave(minutes, work_minutes):
+    if minutes < LEAVE_PROMPT_MINUTES:
+        return 0
     return min(work_minutes, -(-minutes // LEAVE_UNIT) * LEAVE_UNIT)
 
 
@@ -243,6 +281,8 @@ def entry_leave_type(entry):
 
 def entry_leave(entry, rules):
     """当天已请假的分钟数，不超过一整天的工时。"""
+    if isinstance(entry, dict) and entry.get('full_day'):
+        return rules['work_minutes']
     value = entry.get('leave') if isinstance(entry, dict) else None
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         return 0
@@ -259,13 +299,16 @@ def build_record(day, entry, rules, holiday=None):
         return None
     last = max(manual_last or _parse(entry.get('last')) or first, first)
     start, end = _minute(first), _minute(last)
-    core_start, core_end = at(day, rules['core_start']), at(day, rules['core_end'])
+    core_start = at(day, rules['core_start'])
     taken = entry_leave(entry, rules)
+    kind = day_type(day, entry_kind(entry), holiday)
+    if kind == OFF or (kind == WORK and taken == rules['work_minutes']):
+        return None
     leave_at = leave_time(start, day, rules, taken)
     worked = net_minutes(start, end, day, rules)
-    missed_core = (net_minutes(core_start, min(start, core_end), day, rules)
-                   + net_minutes(max(end, core_start), core_end, day, rules))
-    missing = max(0, min(rules['work_minutes'], max(rules['work_minutes'] - worked, missed_core, 0)) - taken)
+    gaps = _core_gaps(day, rules, start, end, taken)
+    missed_core = sum(int((b - a).total_seconds() // 60) for a, b in gaps)
+    missing = min(rules['work_minutes'] - taken, max(rules['work_minutes'] - worked - taken, missed_core, 0))
     return DayRecord(
         day=day, first=first, last=last, leave_at=leave_at,
         worked_minutes=worked,
@@ -277,7 +320,7 @@ def build_record(day, entry, rules, holiday=None):
         taken_minutes=taken,
         manual=bool(manual_first or manual_last),
         note=entry.get('note') if isinstance(entry.get('note'), str) else '',
-        type=day_type(day, entry_kind(entry), holiday),
+        type=kind, fixed_end=manual_last is not None, gaps=gaps,
     )
 
 
@@ -349,6 +392,14 @@ class WorkTimeData:
     def leave_type(self, day):
         return entry_leave_type(self.raw['days'].get(day.isoformat()))
 
+    def full_day(self, day):
+        return self.day_type(day) == WORK and self.leave(day) == self.rules_for(day)['work_minutes']
+
+    def set_leave(self, day, minutes, leave_type):
+        full = minutes >= self.rules_for(day)['work_minutes']
+        self.mark([day], leave=minutes, full_day=full, handled=False,
+                  leave_type=leave_type if minutes and leave_type in LEAVE_TYPES and leave_type != 'other' else '')
+
     def leave_by_type(self, days):
         """这些工作日按类型统计的已请假分钟数 {类型: 分钟}，只含有请假的类型。"""
         totals = {}
@@ -396,7 +447,7 @@ class WorkTimeData:
         if record is not None:
             return record.status(now)
         type_, since = self.day_type(day), self.since()
-        if type_ == OFF or (type_ == WORK and self.leave(day) >= self.rules_for(day)['work_minutes']):
+        if type_ == OFF or self.full_day(day):
             return OFF
         if since is None or day < since:
             return ''
@@ -481,7 +532,7 @@ class WorkTimeData:
         local = moment.astimezone(BEIJING)
         if local.date() == day and local.hour < OVERTIME_LIMIT_HOUR:
             entry = self.raw['days'].get((day - timedelta(days=1)).isoformat())
-            last = _parse(entry.get('last')) if isinstance(entry, dict) else None
+            last = _parse(entry.get('last')) if isinstance(entry, dict) and not entry.get('manual_last') else None
             if last is not None and timedelta() <= moment - last <= CONTINUOUS_GAP:
                 return day - timedelta(days=1)
         return day
@@ -489,6 +540,8 @@ class WorkTimeData:
     def observe(self, moment):
         """合并一次使用时刻；返回是否有变化。"""
         entry = self._entry(self.owner(moment))
+        if _parse(entry.get('manual_last')) is not None:
+            return False
         first, last = _parse(entry.get('first')), _parse(entry.get('last'))
         changed = False
         if first is None or moment < first:
@@ -507,8 +560,16 @@ class WorkTimeData:
                 entry.pop(key, None)
             else:
                 entry[key] = value.isoformat()
-        leave_type = leave_type if leave and leave_type in LEAVE_TYPES and leave_type != 'other' else ''
-        self.mark([day], note=note, kind=kind, leave=leave, leave_type=leave_type)
+        self.mark([day], note=note, kind=kind)
+        self.set_leave(day, leave, leave_type)
+
+    def finish_today(self, now):
+        day = work_date(now)
+        record = self.record(day)
+        if record is None or record.fixed_end or now < record.first:
+            from .i18n import tr
+            raise ValueError(tr('记录已变化，请刷新后重试。'))
+        self.mark([day], manual_last=now.isoformat(), handled=False)
 
     def manual(self, day):
         """(首次, 最后) 手动修正。"""
@@ -525,9 +586,8 @@ class WorkTimeData:
 
 def summarize(records, now):
     """月度汇总；周末、节假日、休假与进行中的今天不计入达标判断。"""
-    today = work_date(now)
-    finished = [record for record in records if record.day != today and record.status(now) in (DONE, SHORT, CORE)]
-    extra = [record for record in records if record.day != today and not record.workday]
+    finished = [record for record in records if not record.ongoing(now) and record.status(now) in (DONE, SHORT, CORE)]
+    extra = [record for record in records if not record.ongoing(now) and not record.workday]
     workday_extra = sum(max(0, r.worked_minutes - r.required_minutes) for r in finished)
     rest_extra = sum(r.worked_minutes for r in extra)
     return {

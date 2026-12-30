@@ -99,12 +99,34 @@ def leave_breakdown_text(totals):
 
 def day_type_text(data, day):
     """当天类型的说明，例如“节假日 · 元旦”“调休上班”。"""
+    if data.full_day(day):
+        return tr('全天请假')
     kind, holiday = data.day_type(day), data.holidays.get(day)
     if kind == worktime.HOLIDAY:
         return f"{tr('节假日')} · {tr(holiday.name)}"
     if kind == worktime.WORK:
         return tr('调休上班') if day.weekday() >= 5 else tr('工作日')
     return status_labels()[kind]
+
+
+def core_text(record, now):
+    gaps = record.core_gaps(now)
+    if not gaps:
+        return ''
+    periods = '、'.join(f'{a:%H:%M}–{b:%H:%M}' for a, b in gaps)
+    return tr('核心缺勤 {}').format(periods)
+
+
+def attendance_text(record, now, rules):
+    worked = record.minutes_at(now, rules)
+    hours = tr('工时已满') if worked + record.taken_minutes >= record.required_minutes else tr('工时未满')
+    core = core_text(record, now)
+    if not core:
+        core = (tr('核心时段未结束') if record.ongoing(now) and now < worktime.at(record.day, rules['core_end'])
+                else tr('核心时间达标'))
+    status = record.status(now)
+    result = {worktime.DONE: tr('考勤正常'), worktime.ACTIVE: tr('进行中')}.get(status, tr('考勤待确认'))
+    return ' · '.join((hours, core, result))
 
 
 def leave_text(issue):
@@ -123,27 +145,33 @@ def headers():
 
 
 def _cells(data, day, record, status, now):
+    ongoing = False
     if record is None:
         times = ('—',) * 4
         missing = data.rules_for(day)['work_minutes'] - data.leave(day)
         leave = duration_text(missing) if status == worktime.ABSENT else ''
     else:
-        ongoing = day == worktime.work_date(now) or record.last <= record.first
+        ongoing = record.ongoing(now) or record.last <= record.first
         times = (clock_text(record.first, day), clock_text(record.leave_at, day) if record.workday else '—',
                  '—' if ongoing else clock_text(record.last, day),
                  '—' if ongoing else duration_text(record.worked_minutes))
-        leave = duration_text(record.leave_minutes) if status in (worktime.SHORT, worktime.CORE) else ''
+        leave = (duration_text(record.leave_minutes) if not ongoing and record.leave_minutes
+                 and status in (worktime.SHORT, worktime.CORE) else '')
     entry = data.raw['days'].get(day.isoformat())
     note = entry.get('note') if isinstance(entry, dict) and isinstance(entry.get('note'), str) else ''
     kind, holiday = data.day_type(day), data.holidays.get(day)
     special = (tr(holiday.name) if kind == worktime.HOLIDAY
                else tr('调休上班') if kind == worktime.WORK and day.weekday() >= 5 else '')
     taken = data.leave(day) if kind == worktime.WORK else 0
-    return (*times, status_labels()[status], leave, ' · '.join(filter(None, (
+    label = tr('全天请假') if data.full_day(day) else status_labels()[status]
+    slight = record is not None and not ongoing and status in (worktime.SHORT, worktime.CORE) and not record.leave_minutes
+    return (*times, label, leave, ' · '.join(filter(None, (
         special,
+        core_text(record, now) if record else '',
+        tr('仅提醒：差 {}').format(duration_text(record.missing_minutes)) if slight else '',
         taken_text(data, day, taken) if taken else '',
         tr('已手动修改') if record is not None and record.manual else '',
-        tr('已处理') if data.handled(day) and leave else '', note))))
+        tr('已处理') if data.handled(day) and (leave or slight) else '', note))))
 
 
 def month_rows(data, year, month, now):
@@ -219,6 +247,9 @@ def summary_text(rows, now, data=None):
         if count:
             parts.append(text.format(count))
     taken = leave_total(rows)
+    full = sum(row.status == worktime.OFF and row.taken > 0 for row in rows)
+    if full:
+        parts.append(tr('全天请假 {} 天').format(full))
     if taken:
         text = tr('已请假 {}').format(duration_text(taken))
         totals = data.leave_by_type(row.day for row in rows) if data is not None else {}
@@ -255,13 +286,17 @@ def issue_reasons(issue, rules):
     if issue.leave_minutes is None:
         return [tr('缺少离开时间，请核对')]
     reasons = []
-    if record.late_minutes:
-        reasons.append(tr('迟到 {}：{} 到岗，核心时间 {} 开始').format(
-            duration_text(record.late_minutes), clock_text(record.first, record.day), rules['core_start']))
-    if record.early_minutes:
-        reasons.append(tr('早退 {}：{} 离开，应到 {}').format(
-            duration_text(record.early_minutes), clock_text(record.last, record.day),
-            clock_text(record.leave_at, record.day)))
+    for a, b in record.gaps:
+        reasons.append(tr('核心缺勤 {}').format(f'{a:%H:%M}–{b:%H:%M}') + ' · ' +
+                       duration_text(int((b - a).total_seconds() // 60)))
+    if record.worked_minutes + record.taken_minutes < record.required_minutes:
+        text = tr('工时不足') + ' · ' + tr('可下班 {}').format(clock_text(record.leave_at, record.day))
+        if reasons:
+            reasons[-1] += ' · ' + text
+        else:
+            reasons.append(text)
+    if not issue.leave_minutes:
+        reasons.append(tr('仅提醒：差 {}').format(duration_text(record.missing_minutes)))
     return reasons + prefix
 
 
@@ -270,18 +305,86 @@ def rule_text(rules):
         f"{rules['work_minutes'] / 60:g}", rules['lunch_minutes'], rules['core_start'], rules['core_end'])
 
 
+@dataclass(frozen=True)
+class ClockTip:
+    title: str
+    caption: str = ''
+    rows: tuple[tuple[str, str], ...] = ()
+    progress: int | None = None
+    warning: bool = False
+
+
+def _clock_title(record, now, worked):
+    if record.core_gaps(now):
+        return tr('核心时间不足')
+    if record.fixed_end:
+        return tr('今日已结束') if not record.workday or record.status(now) == worktime.DONE else status_labels()[record.status(now)]
+    extra = worked - record.required_minutes if record.workday else worked
+    if not record.workday or (record.status(now) == worktime.DONE and extra > 0):
+        return tr('加班 {}').format(duration_text(extra))
+    minutes = remaining_minutes(record, now)
+    if not minutes:
+        return tr('已达标')
+    if minutes <= 60:
+        return tr('还剩 {}').format(duration_text(minutes))
+    return None
+
+
+def clock_tooltip(data, now):
+    """标题栏时钟使用短标题和两列明细，托盘菜单仍使用单行摘要。"""
+    day = worktime.work_date(now)
+    record = data.record(day)
+    if record is None:
+        return ClockTip(today_summary(data, now))
+
+    rules = data.rules_for(day)
+    worked = record.minutes_at(now, rules)
+    title = _clock_title(record, now, worked)
+    caption = ''
+    if title is None:
+        title = clock_text(record.leave_at, day)
+        caption = tr('预计下班')
+    rows = [(tr('到岗'), clock_text(record.first, day))]
+    if record.fixed_end:
+        rows.append((tr('离开'), clock_text(record.last, day)))
+    elif record.workday and (record.core_gaps(now) or 0 < remaining_minutes(record, now) <= 60):
+        rows.append((tr('可下班时间'), clock_text(record.leave_at, day)))
+    rows.append((tr('已工作'), duration_text(worked)))
+    progress = None
+    if record.workday:
+        progress = min(1000, 1000 * worked // max(1, record.required_minutes - record.taken_minutes))
+        gaps = record.core_gaps(now)
+        if gaps:
+            rows.extend((tr('核心缺勤') if i == 0 else '', f'{a:%H:%M}–{b:%H:%M}')
+                        for i, (a, b) in enumerate(gaps))
+        elif record.status(now) != worktime.INCOMPLETE:
+            core = tr('达标')
+            if record.ongoing(now) and now < worktime.at(day, rules['core_end']):
+                core = tr('未开始') if now < worktime.at(day, rules['core_start']) else tr('进行中')
+            rows.append((tr('核心时段'), core))
+
+    return ClockTip(title, caption, tuple(rows), progress,
+                    record.status(now) in (worktime.CORE, worktime.SHORT, worktime.INCOMPLETE))
+
+
 def today_summary(data, now):
     """一行文字概括今天，用于托盘提示和菜单。"""
-    record = data.record(worktime.work_date(now)) if data.enabled else None
+    day = worktime.work_date(now)
+    if data.enabled and data.day_status(day, now) == worktime.OFF:
+        return day_type_text(data, day)
+    record = data.record(day) if data.enabled else None
     if record is None:
         return tr('今天还没有记录')
     if not record.workday:
+        if record.fixed_end:
+            return tr('今日已结束') + ' ' + clock_text(record.last, day)
         return tr('今天是{}，{} 开始使用电脑').format(
             day_type_text(data, record.day), clock_text(record.first, record.day))
     text = tr('{} 上班 · {} 可下班').format(
         clock_text(record.first, record.day), clock_text(record.leave_at, record.day))
-    minutes = remaining_minutes(record, now)
-    return f'{text} · ' + (tr('还需 {}').format(duration_text(minutes)) if minutes else tr('可以下班了'))
+    if record.fixed_end:
+        text = tr('今日已结束') + ' ' + clock_text(record.last, day)
+    return text + ' · ' + attendance_text(record, now, data.rules_for(day))
 
 
 # ==================== 自动保存 ====================

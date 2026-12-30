@@ -1,8 +1,9 @@
 """主窗口标题栏与工具按钮的构建。"""
 
-from PyQt5.QtCore import pyqtSignal, QPointF, Qt
+from PyQt5.QtCore import pyqtSignal, QPoint, QPointF, Qt
 from PyQt5.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QToolButton, QWidget,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QScrollArea,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme as _theme
@@ -13,6 +14,123 @@ from .i18n import tr
 from .native_titlebar import start_native_window_drag
 from .title_shortcuts import TitleShortcutBar
 from .widgets import _refresh_menu_action_icons, _set_tool_icon
+from .worktime_report import ClockTip
+
+
+class _ClockCard(QWidget):
+    def __init__(self, parent, tip, hint):
+        super().__init__(parent, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setObjectName('clockPopup')
+        self.setFont(_theme.ui_font())
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        panel = QFrame(self)
+        panel.setObjectName('clockCard')
+        outer.addWidget(panel)
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(18, 12, 18, 16)
+        grid.setHorizontalSpacing(24)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        panel.setMinimumWidth(self.fontMetrics().height() * 13)
+        accent = _theme.fg('#B45309' if tip.warning else '#087F75')
+        if _theme.is_high_contrast():
+            accent = _theme.color('link-fg')
+        _theme.bind_style(self, """
+            QWidget#clockPopup { background: transparent; }
+            QFrame#clockCard { background: @surface-card; border: 1px solid @chrome-border; border-radius: 12px; }
+            QLabel { background: transparent; border: none; color: @fg-muted;
+                     font-family: "Microsoft YaHei UI"; font-size: 10pt; }
+            QLabel#clockTime { color: @fg; font-family: "Segoe UI Semibold"; font-size: 21pt; }
+            QLabel#clockTitle { color: @fg; font-size: 13pt; font-weight: 600; }
+            QLabel#clockValue { color: @fg; }
+            QLabel#clockCaption { color: %s; }
+            QProgressBar { border: none; background: @chrome-border; border-radius: 2px; }
+            QProgressBar::chunk { background: %s; border-radius: 2px; }
+        """ % (accent, accent))
+
+        def label(text, name=''):
+            widget = QLabel(text, panel)
+            widget.setObjectName(name)
+            widget.setTextFormat(Qt.PlainText)
+            return widget
+
+        if tip.caption:
+            grid.addWidget(label(tip.title, 'clockTime'), 0, 0)
+            grid.addWidget(label(tip.caption, 'clockCaption'), 0, 1, Qt.AlignRight | Qt.AlignVCenter)
+        else:
+            grid.addWidget(label(tip.title, 'clockTitle'), 0, 0, 1, 2)
+        if tip.progress is not None:
+            bar = QProgressBar(panel)
+            bar.setTextVisible(False)
+            bar.setRange(0, 1000)
+            bar.setValue(tip.progress)
+            bar.setFixedHeight(4)
+            grid.addWidget(bar, 1, 0, 1, 2)
+            grid.setRowMinimumHeight(2, 2)
+        for row, (key, value) in enumerate(tip.rows, 3):
+            grid.addWidget(label(key), row, 0)
+            grid.addWidget(label(value, 'clockValue'), row, 1, Qt.AlignRight | Qt.AlignVCenter)
+        if hint or not tip.rows:
+            footer = label(hint or tr('点击打开工时记录'))
+            if hint:
+                footer.setWordWrap(True)
+                footer.setMaximumWidth(300)
+            grid.addWidget(footer, grid.rowCount(), 0, 1, 2)
+        self.adjustSize()
+
+    def present(self, button):
+        anchor = button.mapToGlobal(QPoint(0, button.height() + 5))
+        area = (QApplication.screenAt(anchor) or QApplication.primaryScreen()).availableGeometry()
+        x = min(anchor.x(), area.right() - self.width() + 1)
+        y = anchor.y()
+        if y + self.height() > area.bottom() + 1:
+            y = button.mapToGlobal(QPoint(0, -self.height() - 5)).y()
+        self.move(max(area.left(), x), max(area.top(), y))
+        self.show()
+
+
+class _WorkTimeButton(QToolButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._card = None
+        self.set_clock_tip(ClockTip(tr('工时记录')))
+        self.pressed.connect(self._hide_tip)
+
+    def set_clock_tip(self, tip, hint=''):
+        if getattr(self, '_tip', None) == tip and self._hint == hint:
+            return
+        self._tip, self._hint = tip, hint
+        self.setAccessibleDescription('\n'.join([tip.title, tip.caption, *(' '.join(row) for row in tip.rows), hint]))
+        if self._card is not None:
+            self._hide_tip()
+            self._show_tip()
+
+    def _show_tip(self):
+        if self._card is None and not QApplication.mouseButtons():
+            self._card = _ClockCard(self, self._tip, self._hint)
+            self._card.present(self)
+
+    def _hide_tip(self):
+        if self._card is not None:
+            self._card.hide()
+            self._card.deleteLater()
+            self._card = None
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._show_tip()
+
+    def hideEvent(self, event):
+        self._hide_tip()
+        super().hideEvent(event)
+
+    def leaveEvent(self, event):
+        self._hide_tip()
+        super().leaveEvent(event)
 
 
 class _WindowDragGrip(QWidget):
@@ -158,19 +276,19 @@ class TitlebarMixin:
 
         # 工时按钮固定在左上角，不放进滚动区，窗口变窄时也不会被裁掉
         from PyQt5.QtWidgets import QStyle
-        self.worktime_button = QToolButton(titlebar)
-        self.worktime_button.setText(tr('工时记录'))
-        self.worktime_button.setToolTip(tr('点击打开工时记录'))
-        self.worktime_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.worktime_button = _WorkTimeButton(titlebar)
+        self.worktime_button.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        size = int(28 * self.dpi_scale)
+        self.worktime_button.setFixedSize(size, size)
         self.worktime_button.setFocusPolicy(Qt.NoFocus)
         self.worktime_button.setCursor(Qt.PointingHandCursor)
         _set_tool_icon(self.worktime_button, 'menu-worktime', QStyle.SP_FileDialogInfoView,
-                       max(14, int(14 * self.dpi_scale)))
+                       max(14, int(16 * self.dpi_scale)))
+        self.worktime_button.setAccessibleName(tr('点击打开工时记录'))
         _theme.bind_style(
             self.worktime_button,
-            "QToolButton { color: @titlebar-fg; background: @resource-chip-bg;"
-            " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }"
-            "QToolButton:hover { background: @toolbar-hover-bg; border-color: @focus-border; }")
+            "QToolButton { background: transparent; border: none; border-radius: 7px; padding: 0; }"
+            "QToolButton:hover { background: @toolbar-hover-bg; }")
         self.worktime_button.clicked.connect(lambda: self.show_worktime())
         self.worktime_button.setVisible(bool(getattr(self, 'config', {}).get('enable_worktime', True)))
         titlebar_layout.addWidget(self.worktime_button, 0, Qt.AlignVCenter)

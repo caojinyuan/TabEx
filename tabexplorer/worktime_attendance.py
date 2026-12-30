@@ -11,7 +11,7 @@ from . import theme as _theme
 from . import worktime
 from .debuglog import debug_print
 from .i18n import tr
-from .worktime_dialog import _CSS
+from .worktime_dialog import _CSS, request_leave
 from .worktime_report import duration_text, issue_reasons, leave_text, weekday_text
 
 
@@ -73,6 +73,7 @@ class AttendanceDialog(QDialog):
             self.title.setText(tr('无法读取工时记录：{}').format(error))
             return
         issues = data.pending_issues(self._clock())
+        self.data = data
         self.groups = data.group_issues(issues)
         content = QWidget()
         box = QVBoxLayout(content)
@@ -88,8 +89,7 @@ class AttendanceDialog(QDialog):
         self.all_button.setVisible(bool(issues))
         if issues:
             self.title.setText(tr('有 {} 天考勤需要处理').format(len(issues)))
-            self.hint.setText(tr('检查范围为上月至今（很久没检查时从上次检查起），请假不足 1 小时按 1 小时算。'
-                                 '在考勤系统请过假的，点“登记请假”即可抵扣；其他情况处理后点“已处理”。未处理的会在下个工作日上班时再次提醒。'))
+            self.hint.setText(tr('缺口不足 5 分钟仅提醒。其他缺口按整小时向上取整。登记仅保存在本机，不代替公司审批。'))
         else:
             self.title.setText(tr('考勤正常'))
             self.hint.setText(tr('上月至今没有需要处理的日期。'))
@@ -117,7 +117,7 @@ class AttendanceDialog(QDialog):
         absent = first.record is None
         if first.leave_minutes:
             total = duration_text(sum(issue.leave_minutes for issue in group))
-            leave = QLabel(tr('需请假 {}；已经请过假的，点“标为休假”').format(total) if absent
+            leave = QLabel(tr('需请假 {}').format(total) if absent
                            else leave_text(first), card)
             leave.setObjectName('tabexMutedLabel' if absent else '')
             if not absent:
@@ -126,17 +126,29 @@ class AttendanceDialog(QDialog):
             column.addWidget(leave)
         row.addLayout(column, 1)
         days = [issue.day for issue in group]
-        if absent:
-            row.addWidget(self._button(tr('标为休假'), lambda: self._mark(days, kind=worktime.OFF)))
-        elif first.leave_minutes:
-            row.addWidget(self._button(tr('登记请假'), lambda: self._mark(
-                days, leave=first.record.taken_minutes + first.leave_minutes)))
+        if first.leave_minutes:
+            row.addWidget(self._button(tr('登记请假'), lambda: self._leave(days, first.leave_minutes)))
         row.addWidget(self._button(tr('已处理'), lambda: self._mark(days, handled=True)))
         return card
 
+    def _leave(self, days, missing):
+        result = request_leave(self, self.data, self._clock(), days, self.data.leave(days[0]) + missing)
+        if result is None:
+            return
+        minutes, kind = result
+
+        def apply(data):
+            for day in days:
+                data.set_leave(day, data.rules_for(day)['work_minutes'] if len(days) > 1 else minutes, kind)
+
+        self._update(apply)
+
     def _mark(self, days, **values):
+        self._update(lambda data: data.mark(days, **values))
+
+    def _update(self, action):
         try:
-            self.store.update(lambda data: data.mark(days, **values))
+            self.store.update(action)
         except OSError as error:
             debug_print(f'[WorkTime] mark failed: {error}')
             QMessageBox.warning(self, tr('考勤检查'), tr('操作失败：{}').format(error))

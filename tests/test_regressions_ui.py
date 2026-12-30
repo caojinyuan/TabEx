@@ -871,7 +871,7 @@ class InterfaceTests(unittest.TestCase):
 
         不创建原生 Explorer、不保存用户配置；布局模拟倍率并非真实多显示器 DPI 切换。
         """
-        from PyQt5.QtCore import QSize
+        from PyQt5.QtCore import QSize, Qt
         from PyQt5.QtGui import QFont
         from PyQt5.QtWidgets import QWidget, QToolButton, QStyle
         module = self.module
@@ -916,6 +916,9 @@ class InterfaceTests(unittest.TestCase):
                     host._rebuild_external_tools_menu = Mock()
                     layout = QVBoxLayout(host)
                     host.create_custom_titlebar(layout)
+                    self.assertEqual(host.worktime_button.toolButtonStyle(), Qt.ToolButtonIconOnly)
+                    self.assertFalse(host.worktime_button.icon().isNull())
+                    self.assertEqual(host.worktime_button.width(), host.worktime_button.height())
                     host.resize(int(1000 * scale), int(80 * scale))
                     host.show()
                     search = None

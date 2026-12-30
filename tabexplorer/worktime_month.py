@@ -121,7 +121,7 @@ def _times_chart(data, year, month, rows, now):
     shown = []
     for row in rows:
         if row.record is not None:
-            end = now if row.status == worktime.ACTIVE else row.record.last
+            end = now if row.record.ongoing(now) else row.record.last
             shown.append((row, _hours(row.record.first, row.day), _hours(max(end, row.record.first), row.day)))
     low = min([8] + [math.floor(start) for _row, start, _end in shown])
     high = max([20] + [math.ceil(end) for _row, _start, end in shown])
@@ -157,7 +157,8 @@ def render_month(data, year, month, now):
     taken = leave_total(rows)
     leave_types = data.leave_by_type(row.day for row in rows)
     absent = sum(row.status == worktime.ABSENT for row in rows)
-    off = sum(row.status == worktime.OFF for row in rows)
+    full = sum(row.status == worktime.OFF and row.taken > 0 for row in rows)
+    off = sum(row.status == worktime.OFF for row in rows) - full
     average = summary['average_minutes']
     cards = [
         (tr('出勤'), tr('{} 天').format(summary['days'])),
@@ -165,7 +166,8 @@ def render_month(data, year, month, now):
         (tr('平均每天'), duration_text(average) if average is not None else '—'),
         (tr('达标'), tr('{} 天').format(summary['done'])),
         (tr('不足或迟到早退'), tr('{} 天').format(summary['short'] + summary['core'])),
-        (tr('还需请假'), duration_text(leave)),
+        *([(tr('还需请假'), duration_text(leave))] if leave else []),
+        (tr('全天请假'), tr('{} 天').format(full)),
         (tr('已请假'), duration_text(taken)),
         *((label, duration_text(leave_types.get(kind, 0))) for kind, label in leave_type_labels().items()
           if kind in leave_types),

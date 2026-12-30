@@ -267,11 +267,11 @@ class WorkTimeAgent(QWidget):
         已提醒的下班时间写入数据文件，后台进程重启后不会重复提醒；改晚下班时间后会再提醒。"""
         now = self._clock()
         today = worktime.work_date(now)
-        if self._reminder is not None and self._reminder.day != today:
-            self._reminder.close()
         record = self.data.record(today)
-        if (self.locked or record is None or not self.data.rules['notify']
-                or record.status(now) != worktime.DONE):
+        eligible = record is not None and not record.fixed_end and record.status(now) == worktime.DONE
+        if self._reminder is not None and (self._reminder.day != today or not eligible):
+            self._reminder.close()
+        if self.locked or not eligible or not self.data.rules['notify']:
             return
         leave = record.leave_at.isoformat()
         notified = self.data.raw.get('notified')

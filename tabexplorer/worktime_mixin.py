@@ -9,7 +9,7 @@ from PyQt5.QtCore import QTimer
 from . import worktime
 from .debuglog import debug_print
 from .i18n import tr
-from .worktime_report import clock_text, today_summary
+from .worktime_report import ClockTip, clock_tooltip
 
 
 class WorkTimeMixin:
@@ -90,17 +90,17 @@ class WorkTimeMixin:
                 self._worktime_signature = signature
             except OSError as error:
                 debug_print(f'[WorkTime] cannot read records: {error}')
-        data, now = self._worktime_data, worktime.beijing_now()
-        record = data.record(worktime.work_date(now)) if data is not None and data.enabled else None
-        if record is None or not record.workday:
-            self.worktime_button.setText(tr('工时记录'))
-            self.worktime_button.setToolTip('\n'.join(filter(None, (
-                today_summary(data, now) if record is not None else '', tr('点击打开工时记录')))))
-            return
-        done = record.status(now) == worktime.DONE
-        self.worktime_button.setText(
-            tr('可以下班了') if done else tr('可下班 {}').format(clock_text(record.leave_at, record.day)))
-        self.worktime_button.setToolTip(f"{today_summary(data, now)}\n{tr('点击打开工时记录')}")
+                self.worktime_button.set_clock_tip(ClockTip(tr('记录读取失败'), warning=True), str(error))
+                return
+        data = self._worktime_data
+        tooltip = ClockTip(tr('工时记录'))
+        if data is not None and data.enabled:
+            if not worktime.find_agent():
+                self.worktime_button.set_clock_tip(ClockTip(tr('记录已停止'), warning=True),
+                                                   tr('未检测到后台记录程序，请重新开启自动记录。'))
+                return
+            tooltip = clock_tooltip(data, worktime.beijing_now())
+        self.worktime_button.set_clock_tip(tooltip)
 
     def open_worktime_month(self):
         if not self.worktime_feature_enabled():
