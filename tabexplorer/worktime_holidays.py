@@ -18,6 +18,8 @@ FILE_NAME = 'holidays.json'
 SOURCES = ('https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/{}.json',
            'https://cdn.jsdelivr.net/gh/NateScarlet/holiday-cn@master/{}.json')
 CHECK_INTERVAL = timedelta(days=7)
+PENDING_INTERVAL = timedelta(days=1)  # 已到公布季但还没拿到次年安排时每天查一次
+
 PUBLISH_MONTH = 10  # 从这个月起开始查询次年安排
 MAX_BYTES = 64 * 1024
 
@@ -50,10 +52,19 @@ def _builtin_days(year):
 
 class HolidayCalendar:
     def __init__(self, years=None):
-        """years 为 {年份: {日期: Holiday}}，覆盖同年的内置数据。"""
-        self.years = {year: _builtin_days(year) for year in _BUILTIN}
-        self.years.update(years or {})
-        self._days = {day: item for year in sorted(self.years) for day, item in self.years[year].items()}
+        """years 为下载的 {年份: {日期: Holiday}}；已有内置数据（来自国务院通知）的年份以内置为准。"""
+        self.years = dict(years or {})
+        official = {}
+        for year in _BUILTIN:
+            builtin = official[year] = _builtin_days(year)
+            if year in self.years and _own_days(self.years[year], year) != builtin:
+                debug_print(f'[WorkTime] downloaded holidays of {year} differ from the official schedule; ignored')
+            self.years[year] = {**{day: item for day, item in self.years.get(year, {}).items() if day.year != year},
+                                **builtin}
+        self._days = {day: item for year in sorted(self.years) for day, item in self.years[year].items()
+                      if day.year not in official}
+        for days in official.values():
+            self._days.update(days)
 
     def get(self, day):
         return self._days.get(day)
@@ -61,6 +72,11 @@ class HolidayCalendar:
     @property
     def last_year(self):
         return max(self.years)
+
+
+def _own_days(days, year):
+    """只取属于该年的日期；下载数据可能包含上一年年末的调休。"""
+    return {day: item for day, item in days.items() if day.year == year}
 
 
 def parse_year(year, items):
@@ -101,9 +117,14 @@ def load(path):
 
 
 def update_due(path, now):
+    """平时每周查一次；10 月起还没拿到次年安排时每天查一次，公布后尽快更新。"""
+    data = _read(path)
+    saved = data.get('years')
+    waiting = (now.month >= PUBLISH_MONTH and now.year + 1 not in _BUILTIN
+               and str(now.year + 1) not in (saved if isinstance(saved, dict) else {}))
     try:
-        checked = datetime.fromisoformat(_read(path).get('checked'))
-        return not timedelta() <= now - checked < CHECK_INTERVAL
+        checked = datetime.fromisoformat(data.get('checked'))
+        return not timedelta() <= now - checked < (PENDING_INTERVAL if waiting else CHECK_INTERVAL)
     except (TypeError, ValueError):
         return True
 

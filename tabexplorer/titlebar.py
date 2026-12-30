@@ -172,6 +172,7 @@ class TitlebarMixin:
             " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }"
             "QToolButton:hover { background: @toolbar-hover-bg; border-color: @focus-border; }")
         self.worktime_button.clicked.connect(lambda: self.show_worktime())
+        self.worktime_button.setVisible(bool(getattr(self, 'config', {}).get('enable_worktime', True)))
         titlebar_layout.addWidget(self.worktime_button, 0, Qt.AlignVCenter)
         titlebar_layout.addSpacing(4)
 
@@ -185,23 +186,32 @@ class TitlebarMixin:
         tools_layout = QHBoxLayout(tools)
         tools_layout.setContentsMargins(0, 0, 0, 0)
         tools_layout.setSpacing(3)
-        self.resource_label = QWidget(tools)
+        self.resource_label = QFrame(tools)
+        self.resource_label.setObjectName('resourceChip')
+        self.resource_label.setAttribute(Qt.WA_Hover, True)
+        self.resource_label.setCursor(Qt.PointingHandCursor)
+        _theme.bind_style(
+            self.resource_label,
+            "QFrame#resourceChip { background: @resource-chip-bg;"
+            " border: 1px solid @chrome-border; border-radius: 6px; }"
+            "QFrame#resourceChip:hover { background: @toolbar-hover-bg; border-color: @focus-border; }"
+            "QLabel { color: @titlebar-fg; background: transparent; border: none; padding: 0; }"
+            "QFrame#resourceChipSeparator { background: @chrome-border; border: none; }"
+        )
         resource_layout = QHBoxLayout(self.resource_label)
-        resource_layout.setContentsMargins(0, 0, 0, 0)
-        resource_layout.setSpacing(4)
+        resource_layout.setContentsMargins(7, 2, 7, 2)
+        resource_layout.setSpacing(6)
         self.cpu_usage_label = _ResourceChipLabel(self.resource_label)
         self.memory_usage_label = _ResourceChipLabel(self.resource_label)
+        self.resource_separator = QFrame(self.resource_label)
+        self.resource_separator.setObjectName('resourceChipSeparator')
+        self.resource_separator.setFixedSize(1, max(10, int(12 * self.dpi_scale)))
+        for widget in (self.cpu_usage_label, self.resource_separator, self.memory_usage_label):
+            resource_layout.addWidget(widget, 0, Qt.AlignVCenter)
         for label in (self.cpu_usage_label, self.memory_usage_label):
-            _theme.bind_style(
-                label,
-                "QLabel { color: @titlebar-fg; background: @resource-chip-bg;"
-                " border: 1px solid @chrome-border; border-radius: 6px; padding: 2px 7px; }"
-                "QLabel:hover { background: @toolbar-hover-bg; border-color: @focus-border; }"
-            )
-            label.clicked.connect(lambda lbl=label: self.show_resource_details_popup(anchor=lbl))
-            resource_layout.addWidget(label, 0, Qt.AlignVCenter)
+            label.clicked.connect(lambda: self.show_resource_details_popup(anchor=self.resource_label))
         self.resource_label.hide()
-        tools_layout.addWidget(self.resource_label)
+        tools_layout.addWidget(self.resource_label, 0, Qt.AlignVCenter)
         self.git_status_label = _DraggableTitleLabel(tools)
         self.folder_size_label = _DraggableTitleLabel(tools)
         _theme.bind_style(self.git_status_label,

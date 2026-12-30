@@ -9,8 +9,8 @@ import os
 from . import worktime
 from .i18n import tr
 from .worktime_report import (
-    duration_text, html_page, html_table, issue_reasons, leave_text, month_rows, report_folder, rule_text,
-    status_labels, weekday_text, write_if_changed,
+    duration_text, html_page, html_table, issue_reasons, leave_text, leave_total, leave_type_labels, month_rows,
+    report_folder, rule_text, status_labels, weekday_text, write_if_changed,
 )
 
 _WIDTH, _LEFT, _RIGHT = 860, 44, 8
@@ -92,8 +92,13 @@ def _title(row):
     return f'{row.day:%m-%d} {weekday_text(row.day)}  ' + ' / '.join(text for text in row.cells if text and text != '—')
 
 
+def _month_rules(data, year, month, now):
+    """该月最后一天（本月为今天）适用的规则。"""
+    return data.rules_for(min(date(year, month, monthrange(year, month)[1]), worktime.work_date(now)))
+
+
 def _hours_chart(data, year, month, rows, now):
-    target = data.rules['work_minutes'] / 60
+    target = _month_rules(data, year, month, now)['work_minutes'] / 60
     finished = [row for row in rows if row.record is not None and row.cells[3] != '—']
     high = max(10, math.ceil(max([target + 1] + [row.record.worked_minutes / 60 for row in finished])))
     chart = _Chart(year, month, 230, 0, high)
@@ -122,8 +127,8 @@ def _times_chart(data, year, month, rows, now):
     high = max([20] + [math.ceil(end) for _row, _start, end in shown])
     chart = _Chart(year, month, 260, low, high, downward=True)
     chart.background(data)
-    day = date(year, month, 1)
-    top, bottom = (chart.y(_hours(worktime.at(day, data.rules[key]), day)) for key in ('core_start', 'core_end'))
+    day, rules = date(year, month, 1), _month_rules(data, year, month, now)
+    top, bottom = (chart.y(_hours(worktime.at(day, rules[key]), day)) for key in ('core_start', 'core_end'))
     chart.parts.append(f'<rect class="band" x="{_LEFT}" y="{top:.1f}" width="{_WIDTH - _LEFT - _RIGHT}" '
                        f'height="{bottom - top:.1f}"/>')
     chart.axis(range(low + low % 2, high + 1, 2), lambda value: f'{value % 24:02d}:00')
@@ -149,6 +154,8 @@ def render_month(data, year, month, now):
     last = date(year, month, monthrange(year, month)[1])
     issues = [issue for issue in data.issues(date(year, month, 1), now, include_handled=True) if issue.day <= last]
     leave = sum(issue.leave_minutes or 0 for issue in issues if issue.record is not None)
+    taken = leave_total(rows)
+    leave_types = data.leave_by_type(row.day for row in rows)
     absent = sum(row.status == worktime.ABSENT for row in rows)
     off = sum(row.status == worktime.OFF for row in rows)
     average = summary['average_minutes']
@@ -158,12 +165,16 @@ def render_month(data, year, month, now):
         (tr('平均每天'), duration_text(average) if average is not None else '—'),
         (tr('达标'), tr('{} 天').format(summary['done'])),
         (tr('不足或迟到早退'), tr('{} 天').format(summary['short'] + summary['core'])),
-        (tr('需请假合计'), duration_text(leave)),
+        (tr('还需请假'), duration_text(leave)),
+        (tr('已请假'), duration_text(taken)),
+        *((label, duration_text(leave_types.get(kind, 0))) for kind, label in leave_type_labels().items()
+          if kind in leave_types),
         (tr('休假 / 无记录'), tr('{} / {} 天').format(off, absent)),
-        (tr('超出标准工时'), tr('{} 小时').format(f"{summary['extra_minutes'] / 60:.1f}")),
+        (tr('工作日加班'), tr('{} 小时').format(f"{summary['workday_extra_minutes'] / 60:.1f}")),
+        (tr('休息日加班'), tr('{} 小时').format(f"{summary['rest_extra_minutes'] / 60:.1f}")),
     ]
     escape = html.escape
-    body = [f'<p>{escape(rule_text(data.rules))}</p>', '<div class="cards">' + ''.join(
+    body = [f'<p>{escape(rule_text(_month_rules(data, year, month, now)))}</p>', '<div class="cards">' + ''.join(
         f'<div class="card"><span>{escape(name)}</span><b>{escape(value)}</b></div>' for name, value in cards) + '</div>']
     if rows:
         body += [f"<h2>{escape(tr('每日工时'))}</h2>", _hours_chart(data, year, month, rows, now),
@@ -173,7 +184,8 @@ def render_month(data, year, month, now):
     if issues:
         body.append(f"<h2>{escape(tr('考勤检查'))}</h2><ul>")
         for issue in issues:
-            text = f'{issue.day:%m-%d} {weekday_text(issue.day)}  ' + '；'.join(issue_reasons(issue, data.rules))
+            text = f'{issue.day:%m-%d} {weekday_text(issue.day)}  ' + '；'.join(
+                issue_reasons(issue, data.rules_for(issue.day)))
             if issue.leave_minutes and issue.record is not None:
                 text += ' · ' + leave_text(issue)
             if issue.handled:
@@ -194,4 +206,5 @@ def save_month(store, year, month, now):
         write_if_changed(path, render_month(data, year, month, now).encode('utf-8'))
         return path
 
-    return store.inspect(write)
+    with store.report_lock():
+        return write(store.load())

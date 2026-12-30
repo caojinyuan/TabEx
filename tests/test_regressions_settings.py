@@ -630,6 +630,36 @@ class HotkeyAndUpdateTests(unittest.TestCase):
             self.assertIn(tr('AI 助手'), tabs)
             self.assertIn(tr('MCP'), tabs)
 
+    def test_other_tab_groups_file_operations_screenshot_and_worktime_switch(self):
+        from PyQt5.QtWidgets import QDialog, QWidget
+        from tabexplorer.i18n import tr
+        config = {'enable_worktime': True}
+        parent = QWidget()
+        self.addCleanup(parent.deleteLater)
+        parent.config = config
+        parent.save_config = Mock()
+        parent.apply_tortoisegit_buttons_config = Mock()
+        parent.setup_shortcuts = Mock()
+        parent.apply_worktime_config = Mock()
+        with patch('tabexplorer.settings.ENABLE_AI_MCP', False):
+            dialog = self.module.SettingsDialog(config, parent)
+            self.addCleanup(dialog.deleteLater)
+            tabs = [dialog.settings_tabs.tabText(i) for i in range(dialog.settings_tabs.count())]
+            self.assertIn(tr('其它'), tabs)
+            self.assertNotIn(tr('截图'), tabs)
+            self.assertNotIn(tr('文件操作'), tabs)
+            other = dialog.settings_tabs.widget(tabs.index(tr('其它')))
+            self.assertTrue(other.isAncestorOf(dialog.worktime_cb))
+            self.assertTrue(other.isAncestorOf(dialog.speed_limit_combo))
+            self.assertTrue(other.isAncestorOf(dialog.screenshot_retention_spin))
+            self.assertTrue(dialog.worktime_cb.isChecked())
+            dialog.worktime_cb.setChecked(False)
+            with patch.object(dialog, '_is_auto_startup_enabled', return_value=dialog.auto_startup_cb.isChecked()):
+                dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.Accepted)
+        self.assertFalse(config['enable_worktime'])
+        parent.apply_worktime_config.assert_called_once_with()
+
     def test_feature_switch_blocks_mcp_and_chat_when_configured_enabled(self):
         from tabexplorer.mainwindow import MainWindow
 

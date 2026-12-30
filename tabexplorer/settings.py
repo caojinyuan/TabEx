@@ -300,14 +300,21 @@ class SettingsDialog(QDialog):
         fileops_grid.setColumnStretch(2, 1)
         fileops_group.setLayout(fileops_grid)
         compact_groupbox(fileops_group)
-        file_page = QWidget()
-        file_layout = QVBoxLayout(file_page)
-        file_layout.addWidget(fileops_group)
-        file_layout.addStretch(1)
-        capture_page = QWidget()
-        capture_layout = QVBoxLayout(capture_page)
-        capture_layout.addWidget(screenshot_group)
-        capture_layout.addStretch(1)
+        worktime_group = QGroupBox(tr('工时记录'))
+        worktime_layout = QVBoxLayout(worktime_group)
+        self.worktime_cb = QCheckBox(tr('启用工时记录'), self)
+        self.worktime_cb.setChecked(bool(config.get('enable_worktime', True)))
+        self.worktime_cb.setToolTip(tr('关闭后隐藏标题栏和菜单中的工时入口，并停止后台记录；已有记录会保留。'))
+        worktime_layout.addWidget(self.worktime_cb)
+        compact_groupbox(worktime_group)
+        other_page = QWidget()
+        other_layout = QVBoxLayout(other_page)
+        other_layout.setContentsMargins(14, 12, 14, 12)
+        other_layout.setSpacing(10)
+        other_layout.addWidget(fileops_group)
+        other_layout.addWidget(screenshot_group)
+        other_layout.addWidget(worktime_group)
+        other_layout.addStretch(1)
         advanced_layout.addWidget(debug_group)
 
         # 标签页设置组
@@ -777,8 +784,7 @@ class SettingsDialog(QDialog):
         if ENABLE_AI_MCP:
             self.settings_tabs.addTab(ai_page, tr("AI 助手"))
             self.settings_tabs.addTab(mcp_page, tr("MCP"))
-        self.settings_tabs.addTab(file_page, tr('文件操作'))
-        self.settings_tabs.addTab(capture_page, tr('截图'))
+        self.settings_tabs.addTab(other_page, tr('其它'))
         self.settings_tabs.addTab(advanced_page, tr('关于与诊断'))
 
         # 创建主垂直布局，放置内容和底部区域
@@ -1284,6 +1290,8 @@ class SettingsDialog(QDialog):
             self.parent().config["file_op_max_workers"] = self.file_op_workers_spin.value()
             self.parent().config["file_op_speed_limit"] = int(self.speed_limit_combo.currentData() or 0)
             self.parent().config["show_resource_usage_in_statusbar"] = self.resource_usage_cb.isChecked()
+            self.parent().config["enable_worktime"] = self.worktime_cb.isChecked()
+
             self.parent().config["show_tab_group_markers"] = self.show_tab_group_markers_cb.isChecked()
             self.parent().config["multi_row_tabs"] = self.multi_row_tabs_cb.isChecked()
             self.parent().config["background_warmup"] = self.background_warmup_cb.isChecked()
@@ -1341,6 +1349,8 @@ class SettingsDialog(QDialog):
                 self.parent().apply_resource_usage_config()
             if hasattr(self.parent(), 'apply_tab_group_markers_config'):
                 self.parent().apply_tab_group_markers_config()
+            if hasattr(self.parent(), 'apply_worktime_config'):
+                self.parent().apply_worktime_config()
             self.parent().apply_tortoisegit_buttons_config()
             # 重新设置快捷键
             self.parent().setup_shortcuts()

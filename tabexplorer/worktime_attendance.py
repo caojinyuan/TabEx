@@ -79,7 +79,7 @@ class AttendanceDialog(QDialog):
         box.setContentsMargins(0, 0, 4, 0)
         box.setSpacing(8)
         for group in self.groups:
-            box.addWidget(self._card(group, data.rules))
+            box.addWidget(self._card(group, data.rules_for(group[0].day)))
         box.addStretch(1)
         previous = self.scroll.takeWidget()
         if previous is not None:
@@ -88,10 +88,11 @@ class AttendanceDialog(QDialog):
         self.all_button.setVisible(bool(issues))
         if issues:
             self.title.setText(tr('有 {} 天考勤需要处理').format(len(issues)))
-            self.hint.setText(tr('检查范围为本月和上月，请假不足 1 小时按 1 小时算。填写考勤系统后点“已处理”，未处理的会在下个工作日上班时再次提醒。'))
+            self.hint.setText(tr('检查范围为上月至今（很久没检查时从上次检查起），请假不足 1 小时按 1 小时算。'
+                                 '在考勤系统请过假的，点“登记请假”即可抵扣；其他情况处理后点“已处理”。未处理的会在下个工作日上班时再次提醒。'))
         else:
             self.title.setText(tr('考勤正常'))
-            self.hint.setText(tr('本月和上月没有需要处理的日期。'))
+            self.hint.setText(tr('上月至今没有需要处理的日期。'))
 
     def _card(self, group, rules):
         card = QFrame()
@@ -127,6 +128,9 @@ class AttendanceDialog(QDialog):
         days = [issue.day for issue in group]
         if absent:
             row.addWidget(self._button(tr('标为休假'), lambda: self._mark(days, kind=worktime.OFF)))
+        elif first.leave_minutes:
+            row.addWidget(self._button(tr('登记请假'), lambda: self._mark(
+                days, leave=first.record.taken_minutes + first.leave_minutes)))
         row.addWidget(self._button(tr('已处理'), lambda: self._mark(days, handled=True)))
         return card
 

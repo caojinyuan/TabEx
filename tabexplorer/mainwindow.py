@@ -2472,8 +2472,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         records = submenu(tr('截图历史与工时'), 'menu-screenshot-history', QStyle.SP_DirOpenIcon)
         add(records, 'screenshot_history', 'menu-screenshot-history', QStyle.SP_DirOpenIcon)
         records.addSeparator()
-        add(records, 'worktime', 'menu-worktime', QStyle.SP_FileDialogInfoView)
-        add(records, 'worktime_month', 'menu-month-report', QStyle.SP_FileDialogDetailedView)
+        self.worktime_action = add(records, 'worktime', 'menu-worktime', QStyle.SP_FileDialogInfoView)
+        self.worktime_month_action = add(
+            records, 'worktime_month', 'menu-month-report', QStyle.SP_FileDialogDetailedView)
+        if hasattr(self, 'worktime_feature_enabled'):
+            for action in (self.worktime_action, self.worktime_month_action):
+                action.setVisible(self.worktime_feature_enabled())
 
         self.external_tools_menu = submenu(tr('外部工具'), 'menu-external-tools', QStyle.SP_ComputerIcon)
         add(self.external_tools_menu, 'configure_external_tools', 'menu-sliders', QStyle.SP_FileDialogInfoView)
@@ -4079,10 +4083,12 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
             self.memory_usage_label.setToolTip(
                 f"{tr('内存')}: {used_mb/1024:.1f} / {total_mb/1024:.1f} GB ({pct}%)\n{tr('点击查看详细内存占用')}")
             self.memory_usage_label.show()
+            self.resource_separator.show()
         else:
             self.memory_usage_label.clear()
             self.memory_usage_label.setToolTip('')
             self.memory_usage_label.hide()
+            self.resource_separator.hide()
         self.resource_label.show()
 
     def show_resource_details_popup(self, anchor=None):

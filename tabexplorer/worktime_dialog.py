@@ -112,6 +112,18 @@ class DayEditor(QDialog):
         last_row.addWidget(self.last_edit, 1)
         last_row.addWidget(self.last_check)
         form.addRow(tr('离开时间'), last_row)
+        self.leave_spin = QDoubleSpinBox(self)
+        self.leave_spin.setDecimals(0)
+        self.leave_spin.setRange(0, data.rules_for(shown)['work_minutes'] // worktime.LEAVE_UNIT)
+        self.leave_spin.setSuffix(tr(' 小时'))
+        self.leave_spin.setToolTip(tr('已在考勤系统请过的假，可抵扣工时和核心时间'))
+        self.leave_type_combo = QComboBox(self)
+        for kind, text in worktime_report.leave_type_labels().items():
+            self.leave_type_combo.addItem(text, kind)
+        leave_row = QHBoxLayout()
+        leave_row.addWidget(self.leave_spin, 1)
+        leave_row.addWidget(self.leave_type_combo)
+        form.addRow(tr('已请假'), leave_row)
         self.note_edit = QLineEdit(self)
         self.note_edit.setMaxLength(200)
         self.note_edit.setPlaceholderText(tr('例如：外出、请假半天'))
@@ -135,6 +147,7 @@ class DayEditor(QDialog):
 
         self.last_check.toggled.connect(self._update_fields)
         self.kind_combo.currentIndexChanged.connect(self._update_fields)
+        self.leave_spin.valueChanged.connect(self._update_fields)
         self.date_edit.dateChanged.connect(self._load_day)
         self.values = None
         self._load_day()
@@ -152,6 +165,9 @@ class DayEditor(QDialog):
             self.first_edit.setTime(QTime(record.first.hour, record.first.minute))
             self.last_edit.setTime(QTime(record.last.hour, record.last.minute))
         self.note_edit.setText(entry.get('note', '') if isinstance(entry, dict) else '')
+        self.leave_spin.setMaximum(self.data.rules_for(day)['work_minutes'] // worktime.LEAVE_UNIT)
+        self.leave_spin.setValue(self.data.leave(day) / worktime.LEAVE_UNIT)
+        self.leave_type_combo.setCurrentIndex(max(0, self.leave_type_combo.findData(self.data.leave_type(day))))
         self.kind_combo.setCurrentIndex(self.kind_combo.findData(self.data.kind(day)))
         self.last_check.setChecked(manual_last or (automatic_last is None and day != worktime.work_date(self.now)))
         self._update_fields()
@@ -161,6 +177,8 @@ class DayEditor(QDialog):
         """休假当天不需要填写时间；已有的时间记录会保留。"""
         working = self.kind_combo.currentData() != worktime.OFF
         self.first_edit.setEnabled(working)
+        self.leave_spin.setEnabled(working)
+        self.leave_type_combo.setEnabled(working and self.leave_spin.value() > 0)
         self.last_check.setEnabled(working)
         self.last_edit.setEnabled(working and self.last_check.isChecked())
 
@@ -171,8 +189,10 @@ class DayEditor(QDialog):
     def _save(self):
         day = self._selected_day()
         kind, note = self.kind_combo.currentData(), self.note_edit.text().strip()
+        leave = 0 if kind == worktime.OFF else round(self.leave_spin.value()) * worktime.LEAVE_UNIT
+        leave_type = self.leave_type_combo.currentData() if leave else ''
         if kind == worktime.OFF:
-            self.values = day, *self.data.manual(day), note, kind
+            self.values = day, *self.data.manual(day), note, kind, leave, leave_type
             self.accept()
             return
         automatic_first, _automatic_last = self.data.automatic(day)
@@ -184,21 +204,23 @@ class DayEditor(QDialog):
             return self._fail(tr('离开时间必须晚于上班时间。'))
         if automatic_first is not None and first == automatic_first.replace(second=0, microsecond=0):
             first = None
-        self.values = day, first, last, note, kind
+        self.values = day, first, last, note, kind, leave, leave_type
         self.accept()
 
     def _restore(self):
-        self.values = (self._selected_day(), None, None, self.note_edit.text().strip(),
-                       self.kind_combo.currentData())
+        day = self._selected_day()
+        self.values = (day, None, None, self.note_edit.text().strip(), self.kind_combo.currentData(),
+                       self.data.leave(day), self.data.leave_type(day))
         self.accept()
 
 
 class WorkTimeSettingsDialog(QDialog):
     """工时规则与自动保存位置。"""
 
-    def __init__(self, parent, data, default_folder):
+    def __init__(self, parent, data, default_folder, today=None):
         super().__init__(parent)
         rules, export = data.rules, data.export
+        today = today or worktime.work_date(worktime.beijing_now())
         self._default_folder = default_folder
         self.setWindowTitle(tr('工时设置'))
         self.setMinimumWidth(500)
@@ -248,7 +270,11 @@ class WorkTimeSettingsDialog(QDialog):
         self.url_edit = QLineEdit(data.attendance_url, self)
         self.url_edit.setPlaceholderText('http://')
         form.addRow(tr('考勤系统网址'), self.url_edit)
-        hint = QLabel(tr('修改后，历史记录也会按新规则重新计算。'), self)
+        self.from_edit = QDateEdit(QDate(today.year, today.month, today.day), self)
+        self.from_edit.setDisplayFormat('yyyy-MM-dd')
+        self.from_edit.setCalendarPopup(True)
+        form.addRow(tr('规则生效日期'), self.from_edit)
+        hint = QLabel(tr('工时、午休和核心时间从生效日期起按新规则计算，之前的记录保持原来的结果。'), self)
         hint.setObjectName('tabexMutedLabel')
         hint.setWordWrap(True)
         form.addRow('', hint)
@@ -312,6 +338,9 @@ class WorkTimeSettingsDialog(QDialog):
             'notify': self.notify_check.isChecked(), 'check': self.check_check.isChecked(),
             'lunch_start': self.lunch_edit.time().toString('HH:mm'),
         })
+
+    def effective_date(self):
+        return self.from_edit.date().toPyDate()
 
     def export(self):
         folder = self.folder_edit.text().strip()
@@ -507,6 +536,8 @@ class WorkTimeDialog(QDialog):
     def _build_history(self, layout):
         header = QHBoxLayout()
         header.setSpacing(6)
+        self.today_button = self._button(tr('今日'), self.go_today)
+        self.today_button.setToolTip(tr('回到今天'))
         self.previous_button = self._button('‹', lambda: self.move_month(-1))
         self.previous_button.setToolTip(tr('上个月'))
         self.next_button = self._button('›', lambda: self.move_month(1))
@@ -520,6 +551,7 @@ class WorkTimeDialog(QDialog):
         self.month_label.setMinimumWidth(90)
         self.summary_label = QLabel(self)
         self.summary_label.setObjectName('tabexMutedLabel')
+        header.addWidget(self.today_button)
         header.addWidget(self.previous_button)
         header.addWidget(self.month_label)
         header.addWidget(self.next_button)
@@ -691,7 +723,8 @@ class WorkTimeDialog(QDialog):
         self.enabled_check.setChecked(data.enabled)
         self.enabled_check.setVisible(data.enabled)
         self.today_label.setText(tr('今天 {}').format(f'{self._today:%m-%d} {weekday_text(self._today)}'))
-        rule = rule_text(data.rules)
+        rules = data.rules_for(self._today)
+        rule = rule_text(rules)
         record = data.record(self._today)
         if record is None:
             for value in self.metrics.values():
@@ -716,7 +749,9 @@ class WorkTimeDialog(QDialog):
         total = max(1.0, (record.leave_at - record.first).total_seconds())
         self.progress.setValue(int(1000 * min(1.0, max(0.0, (now - record.first).total_seconds() / total))))
         if record.late_minutes:
-            rule = tr('今天到岗晚于核心时间 {}。').format(data.rules['core_start']) + ' ' + rule
+            rule = tr('今天到岗晚于核心时间 {}。').format(rules['core_start']) + ' ' + rule
+        if record.taken_minutes:
+            rule = worktime_report.taken_text(data, record.day, record.taken_minutes) + tr('。') + ' ' + rule
         self.rule_label.setText(rule)
 
     def _rows(self, now):
@@ -732,7 +767,7 @@ class WorkTimeDialog(QDialog):
         self.month_label.setText(f'{year}-{month:02d}')
         self.next_button.setEnabled(self._month < (self._last_date().year(), 12))
         self.month_button.setEnabled(self._month <= (self._today.year, self._today.month))
-        self.summary_label.setText(summary_text(rows, now))
+        self.summary_label.setText(summary_text(rows, now, self.data))
         pending = len(self.data.pending_issues(now))
         self.check_button.setText(tr('考勤检查 ({})').format(pending) if pending else tr('考勤检查'))
         self._fill_detail()
@@ -782,6 +817,7 @@ class WorkTimeDialog(QDialog):
                 f'color: {_status_color(row.status)}; font-weight: 600;')
         self.detail_empty.setVisible(row is None)
         self.detail_button.setEnabled(day <= self._today)
+        self.today_button.setEnabled(day != self._today)
         self.detail_button.setText(tr('修改...') if row is not None and row.record is not None else tr('补记...'))
         off = self.data.kind(day) == worktime.OFF
         self.off_button.setText(tr('取消休假') if off else tr('标为休假'))
@@ -816,6 +852,9 @@ class WorkTimeDialog(QDialog):
             day = rows[0].day if rows else date(year, month, 1)
         self._select_day(day)
         self._fill_history(self._clock())
+
+    def go_today(self):
+        self._show_month(self._today.year, self._today.month)
 
     def move_month(self, step):
         year, month = self._month
@@ -885,10 +924,11 @@ class WorkTimeDialog(QDialog):
         dialog = DayEditor(self, self.data, self._clock(), day)
         try:
             if dialog.exec_() == QDialog.Accepted:
-                target, first, last, note, kind = dialog.values
+                target, first, last, note, kind, leave, leave_type = dialog.values
                 self._month = target.year, target.month
                 self._select_day(target)
-                self._apply(lambda: self.store.update(lambda data: data.edit(target, first, last, note, kind)))
+                self._apply(lambda: self.store.update(
+                    lambda data: data.edit(target, first, last, note, kind, leave, leave_type)))
         finally:
             dialog.deleteLater()
 
@@ -911,12 +951,13 @@ class WorkTimeDialog(QDialog):
         menu.deleteLater()
 
     def edit_settings(self):
-        dialog = WorkTimeSettingsDialog(self, self.data, worktime_report.default_folder(self.store))
+        dialog = WorkTimeSettingsDialog(self, self.data, worktime_report.default_folder(self.store), self._today)
         try:
             if dialog.exec_() == QDialog.Accepted:
                 rules, export, url = dialog.rules(), dialog.export(), dialog.attendance_url()
-                self._apply(lambda: self.store.update(
-                    lambda data: data.raw.update(rules=rules, export=export, attendance_url=url)))
+                start = dialog.effective_date()
+                self._apply(lambda: self.store.update(lambda data: (
+                    data.set_rules(rules, start), data.raw.update(export=export, attendance_url=url))))
         finally:
             dialog.deleteLater()
 
@@ -982,8 +1023,9 @@ QLabel#worktimeReminderTitle { color: @fg; font-size: 15pt; font-weight: 600; }
         title = QLabel(tr('可以下班了'), card)
         title.setObjectName('worktimeReminderTitle')
         box.addWidget(title)
+        hours = (rules['work_minutes'] - record.taken_minutes) / 60
         self.message = QLabel(tr('今天 {} 上班，已满 {} 小时工时，辛苦了！').format(
-            clock_text(record.first, record.day), f"{rules['work_minutes'] / 60:g}"), card)
+            clock_text(record.first, record.day), f'{hours:g}'), card)
         box.addWidget(self.message)
         box.addSpacing(6)
         row = QHBoxLayout()

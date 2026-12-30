@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from PyQt5.QtWidgets import QApplication
 
-from tabexplorer import i18n, worktime, worktime_holidays, worktime_report
+from tabexplorer import i18n, worktime, worktime_holidays, worktime_month, worktime_report
 from tabexplorer.worktime import ACTIVE, BEIJING, CORE, DONE, INCOMPLETE, SHORT, WEEKEND
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +89,8 @@ class WorkTimeRuleTests(StoreCase):
             data.observe(moment(last, date(2026, 12, day)))
         summary = worktime.summarize(data.month(2026, 12), moment('09:00'))
         self.assertEqual(summary, {'days': 4, 'average_minutes': 420, 'short': 1, 'core': 0, 'done': 1,
-                                   'total_minutes': 900, 'extra_minutes': 60})
+                                   'total_minutes': 900, 'extra_minutes': 60, 'workday_extra_minutes': 0,
+                                   'rest_extra_minutes': 60})
 
     def test_leave_needed_counts_only_lunch_actually_taken(self):
         for first, last, worked, leave in (
@@ -182,6 +183,130 @@ class WorkTimeRuleTests(StoreCase):
                 self.assertEqual(worktime.normalize_url(text), expected)
 
 
+class WorkTimeImprovementTests(StoreCase):
+    def test_rule_change_applies_only_from_effective_date(self):
+        data = worktime.WorkTimeData()
+        for day in (date(2026, 12, 21), MONDAY):
+            data.observe(moment('08:30', day))
+            data.observe(moment('17:00', day))
+        data.set_rules(dict(data.rules, work_minutes=540), MONDAY)
+        self.assertEqual(data.record(date(2026, 12, 21)).status(NEXT_WEEK), DONE)
+        self.assertEqual(data.record(MONDAY).status(NEXT_WEEK), SHORT)
+        self.assertEqual(data.rules['work_minutes'], 540)
+        data.set_rules(dict(data.rules, work_minutes=600), MONDAY)
+        self.assertEqual(len(data.raw['rule_history']), 2)
+        self.assertEqual(data.rules_for(MONDAY)['work_minutes'], 600)
+        reloaded = worktime.WorkTimeData(json.loads(json.dumps(data.raw)))
+        self.assertEqual(reloaded.record(date(2026, 12, 21)).status(NEXT_WEEK), DONE)
+
+    def test_unchanged_rules_do_not_create_history(self):
+        data = worktime.WorkTimeData()
+        data.set_rules(dict(data.rules, notify=False), MONDAY)
+        self.assertEqual(data.raw['rule_history'], [])
+        self.assertFalse(data.rules['notify'])
+
+    def test_hourly_leave_offsets_hours_and_core_time(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('08:30'))
+        data.observe(moment('15:00'))
+        self.assertEqual(data.record(MONDAY).leave_minutes, 120)
+        data.mark([MONDAY], leave=120)
+        record = data.record(MONDAY)
+        self.assertEqual((record.status(NEXT_WEEK), record.leave_minutes, record.taken_minutes), (DONE, 0, 120))
+        self.assertEqual(record.leave_at, moment('15:00'))
+        rows = worktime_report.month_rows(data, 2026, 12, NEXT_WEEK)
+        self.assertIn('已请假 2 小时', next(row for row in rows if row.day == MONDAY).cells[-1])
+        self.assertIn('已请假 2 小时', worktime_report.summary_text(rows, NEXT_WEEK))
+        data.mark([MONDAY], leave=60)
+        self.assertEqual(data.record(MONDAY).status(NEXT_WEEK), SHORT)
+        self.assertEqual(data.record(MONDAY).leave_minutes, 60)
+
+    def test_leave_types_are_saved_and_counted_separately(self):
+        data = worktime.WorkTimeData()
+        tuesday, wednesday = MONDAY + timedelta(days=1), MONDAY + timedelta(days=2)
+        for day in (MONDAY, tuesday, wednesday):
+            data.observe(moment('08:30', day))
+            data.observe(moment('15:00', day))
+        data.edit(MONDAY, leave=120, leave_type='annual')
+        data.edit(tuesday, leave=120, leave_type='sick')
+        data.edit(wednesday, leave=60, leave_type='annual')
+        data.edit(date(2026, 12, 24), leave=480, leave_type='compensatory')
+        self.assertEqual(data.leave_by_type(MONDAY + timedelta(days=offset) for offset in range(-4, 3)),
+                         {'annual': 180, 'sick': 120, 'compensatory': 480})
+        data.edit(MONDAY, leave=0, leave_type='annual')
+        self.assertNotIn('leave_type', data.raw['days'][MONDAY.isoformat()])
+        now = moment('09:00', date(2027, 1, 4))
+        rows = worktime_report.month_rows(data, 2026, 12, now)
+        self.assertIn('已请病假 2 小时', next(row for row in rows if row.day == tuesday).cells[-1])
+        text = worktime_report.summary_text(rows, now, data)
+        self.assertIn('年假 1 小时、病假 2 小时、调休 8 小时', text)
+        page = worktime_month.render_month(data, 2026, 12, now)
+        for label in ('病假', '调休', '工作日加班', '休息日加班'):
+            self.assertIn(label, page)
+        self.assertNotIn('事假', page)
+
+    def test_overtime_is_split_into_workday_and_rest_day(self):
+        data = worktime.WorkTimeData()
+        saturday = MONDAY - timedelta(days=2)
+        data.observe(moment('08:30'))
+        data.observe(moment('19:00'))
+        data.observe(moment('10:00', saturday))
+        data.observe(moment('13:00', saturday))
+        summary = worktime.summarize(data.month(2026, 12), NEXT_WEEK)
+        self.assertEqual((summary['workday_extra_minutes'], summary['rest_extra_minutes']), (120, 150))
+        self.assertEqual(summary['extra_minutes'], 270)
+        text = worktime_report.summary_text(worktime_report.month_rows(data, 2026, 12, NEXT_WEEK), NEXT_WEEK)
+        self.assertIn('工作日加班 2 小时', text)
+        self.assertIn('休息日加班 2 小时 30 分', text)
+
+    def test_morning_leave_moves_core_start(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('11:30'))
+        data.observe(moment('20:00'))
+        data.mark([MONDAY], leave=120)
+        record = data.record(MONDAY)
+        self.assertEqual(record.status(NEXT_WEEK), DONE)
+        self.assertEqual(record.leave_at, moment('18:00'))
+
+    def test_full_day_leave_without_record_is_not_absent(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('08:30', date(2026, 12, 23)))
+        data.observe(moment('17:30', date(2026, 12, 23)))
+        data.mark([date(2026, 12, 24)], leave=480)
+        data.mark([date(2026, 12, 25)], leave=240)
+        issues = data.pending_issues(moment('09:00'))
+        self.assertEqual([(issue.day.day, issue.leave_minutes) for issue in issues], [(25, 240)])
+        self.assertEqual(data.day_status(date(2026, 12, 24), moment('09:00')), worktime.OFF)
+
+    def test_early_morning_overtime_belongs_to_previous_day(self):
+        data = worktime.WorkTimeData()
+        tuesday = MONDAY + timedelta(days=1)
+        for text in ('02:50', '03:10', '03:35'):
+            data.observe(moment(text, tuesday))
+        data.observe(moment('08:30'))
+        self.assertEqual(data.automatic(MONDAY), (moment('08:30'), moment('03:35', tuesday)))
+        self.assertEqual(data.automatic(tuesday), (None, None))
+        data.observe(moment('04:30', tuesday))
+        self.assertEqual(data.automatic(tuesday)[0], moment('04:30', tuesday))
+
+    def test_overtime_continuity_ignores_input_order(self):
+        store = worktime.WorkTimeStore(str(self.root / 'w.json'))
+        tuesday = MONDAY + timedelta(days=1)
+        store.observe([moment('03:20', tuesday), moment('08:30'), moment('02:55', tuesday)])
+        self.assertEqual(store.load().automatic(tuesday), (None, None))
+
+    def test_attendance_check_covers_days_since_last_check(self):
+        data = worktime.WorkTimeData()
+        data.observe(moment('08:30', date(2026, 9, 1)))
+        data.observe(moment('17:30', date(2026, 9, 1)))
+        data.observe(moment('08:30', date(2026, 9, 2)))
+        data.observe(moment('12:00', date(2026, 9, 2)))
+        now = moment('09:00')
+        self.assertNotIn(date(2026, 9, 2), [issue.day for issue in data.pending_issues(now)])
+        data.raw['checked'] = '2026-09-02'
+        self.assertIn(date(2026, 9, 2), [issue.day for issue in data.pending_issues(now)])
+
+
 class WorkTimeStoreTests(StoreCase):
     def test_manual_edit_overrides_and_restores_without_losing_automatic_times(self):
         self.store.observe([moment('09:10'), moment('17:40')])
@@ -239,6 +364,58 @@ class WorkTimeReportTests(StoreCase):
         with patch('tabexplorer.worktime_report.atomic_write_bytes') as write:
             worktime_report.save_reports(self.store, NEXT_WEEK)
         write.assert_not_called()
+
+    def test_monthly_backup_is_written_once_per_month_and_old_ones_pruned(self):
+        self.store.observe([moment('08:30'), moment('17:30')])
+        self.store.update(lambda data: data.raw['export'].update(html=False, txt=False))
+        folder = self.root / '工时记录' / worktime_report.BACKUP_FOLDER
+        folder.mkdir(parents=True)
+        for month in range(1, 26):
+            (folder / f'worktime-{2020 + month // 13}-{(month - 1) % 12 + 1:02d}.json').write_text('{}')
+        worktime_report.save_reports(self.store, NEXT_WEEK)
+        backup = folder / 'worktime-2027-01.json'  # NEXT_WEEK 为 2027-01-04
+        self.assertEqual(json.loads(backup.read_text(encoding='utf-8'))['days'], self.store.load().raw['days'])
+        self.assertEqual(len(list(folder.glob('worktime-*.json'))), worktime_report.BACKUP_KEEP)
+        self.store.observe([moment('18:00')])
+        worktime_report.save_reports(self.store, NEXT_WEEK)
+        self.assertNotIn('18:00', backup.read_text(encoding='utf-8'))
+        worktime_report.save_reports(self.store, moment('09:00', date(2027, 2, 1)))
+        self.assertTrue((folder / 'worktime-2027-02.json').exists())
+
+    def test_backup_failure_does_not_block_reports(self):
+        self.store.observe([moment('08:30')])
+        with patch('tabexplorer.worktime_report.backup_data', side_effect=OSError('disk full')):
+            paths = worktime_report.save_reports(self.store, NEXT_WEEK)
+        self.assertTrue(paths)
+
+    def test_past_months_are_reused_until_their_content_changes(self):
+        self.store.observe([moment('08:30'), moment('17:30'), moment('09:00', date(2026, 11, 30))])
+        now = NEXT_WEEK
+        worktime_report.save_reports(self.store, now)
+        calls = []
+        original = worktime_report.month_rows
+        with patch('tabexplorer.worktime_report.month_rows', side_effect=lambda *args: calls.append(args[1:3])
+                   or original(*args)):
+            worktime_report.save_reports(self.store, now)
+            self.assertNotIn((2026, 11), calls)
+            self.store.update(lambda data: data.edit(date(2026, 11, 30), note='外出'))
+            worktime_report.save_reports(self.store, now)
+        self.assertIn((2026, 11), calls)
+        self.assertIn('外出', (self.root / '工时记录' / '工时记录.txt').read_text(encoding='utf-8-sig'))
+
+    def test_report_generation_does_not_hold_the_record_lock(self):
+        self.store.observe([moment('08:30')])
+        seen = []
+        original = worktime_report.render_txt
+
+        def render(data, now):
+            self.store.observe([moment('08:00')])  # 记录锁若仍被占用，这里会超时
+            seen.append(True)
+            return original(data, now)
+
+        with patch('tabexplorer.worktime_report.render_txt', side_effect=render):
+            worktime_report.save_reports(self.store, NEXT_WEEK)
+        self.assertEqual(seen, [True])
 
     def test_month_report_has_charts_table_and_check_results(self):
         import xml.etree.ElementTree as ElementTree
@@ -298,6 +475,25 @@ class HolidayUpdateTests(StoreCase):
                 self.assertIn(2028, worktime_holidays.load(path).years)
         Path(path).write_text('{broken', encoding='utf-8')
         self.assertEqual(self.store.load().day_type(date(2027, 1, 1)), worktime.HOLIDAY)
+
+    def test_official_schedule_wins_over_downloaded_data(self):
+        wrong = [('2027-01-01', '元旦', True), ('2027-01-04', '元旦', True)] + self.items(2027)
+        calendar = worktime_holidays.HolidayCalendar({2027: worktime_holidays.parse_year(2027, wrong)})
+        self.assertIsNone(calendar.get(date(2027, 1, 4)))
+
+        self.assertEqual(calendar.get(date(2027, 10, 2)).name, '国庆节')
+        self.assertFalse(calendar.get(date(2027, 1, 31)).off)
+
+    def test_checks_daily_until_next_year_is_published(self):
+        path, now = self.store.holiday_path, moment('09:00', date(2027, 10, 20))
+        worktime_holidays.update(path, now, lambda _year: None)
+        self.assertTrue(worktime_holidays.update_due(path, now + timedelta(days=1)))
+        worktime_holidays.update(path, now, self.items)
+        self.assertFalse(worktime_holidays.update_due(path, now + timedelta(days=1)))
+        self.assertTrue(worktime_holidays.update_due(path, now + timedelta(days=7)))
+        summer = moment('09:00', date(2028, 6, 1))
+        worktime_holidays.update(path, summer, lambda _year: None)
+        self.assertFalse(worktime_holidays.update_due(path, summer + timedelta(days=1)))
 
 
 class QtCase(StoreCase):
@@ -383,6 +579,14 @@ class WorkTimeAgentTests(QtCase):
         self.is_locked, self.now = False, moment('08:30')
         agent.tick()
         self.assertEqual(self.times()[0], moment('08:30'))
+
+    def test_suspend_saves_pending_times(self):
+        agent = self.agent(moment('08:30'))
+        self.now = self.input = moment('10:00')
+        agent.tick()
+        self.input = moment('10:01')
+        agent.on_suspend()
+        self.assertEqual(self.times()[1], moment('10:01'))
 
     def test_failed_save_is_retried(self):
         agent = self.agent(moment('08:30'))
@@ -474,6 +678,44 @@ class WorkTimeAgentTests(QtCase):
         self.assertFalse(agent.timer.isActive())
 
 
+class WorkTimeFeatureSwitchTests(QtCase):
+    def test_switch_hides_entries_stops_agent_and_restores(self):
+        from PyQt5.QtWidgets import QAction, QToolButton
+        from tabexplorer.worktime_mixin import WorkTimeMixin
+
+        class Host(WorkTimeMixin):
+            pass
+
+        host = Host()
+        host.config = {'enable_worktime': False}
+        host.worktime_button = QToolButton()
+        host.worktime_action, host.worktime_month_action = QAction(None), QAction(None)
+        self.addCleanup(host.worktime_button.deleteLater)
+        with patch.object(Host, '_start_worktime') as start:
+            host.apply_worktime_config()
+            start.assert_not_called()
+        self.assertFalse(host.worktime_action.isVisible())
+        with patch('tabexplorer.worktime_dialog.WorkTimeDialog') as dialog:
+            host.show_worktime()
+        dialog.assert_not_called()
+        host.config['enable_worktime'] = True
+        with patch.object(Host, '_start_worktime') as start:
+            host.apply_worktime_config()
+            start.assert_called_once_with()
+        self.assertTrue(host.worktime_action.isVisible())
+        from PyQt5.QtCore import QTimer
+        host._worktime_timer = QTimer()
+        host._worktime_timer.start(15000)
+        host.config['enable_worktime'] = False
+        with patch.object(worktime, 'stop_agent') as stop, \
+                patch.object(worktime, 'startup_shortcut_path', return_value=str(self.root / 'none.lnk')):
+            host.apply_worktime_config()
+            time.sleep(0.2)
+        stop.assert_called_once_with()
+        self.assertFalse(host._worktime_timer.isActive())
+        self.assertFalse(host.worktime_month_action.isVisible())
+
+
 class WorkTimeAgentProcessTests(StoreCase):
     def test_real_process_records_answers_quit_and_stays_single(self):
         """真实启动后台进程：能找到隐藏窗口、第二个实例直接退出、收到通知后正常结束。"""
@@ -549,6 +791,11 @@ class WorkTimeDialogTests(QtCase):
         self.assertEqual([item.text(column) for column in range(6)],
                          ['11-30  周一', '08:30', '17:00', '17:30', '8 小时 30 分', '达标'])
         self.assertEqual(dialog.calendar.selectedDate().toPyDate(), date(2026, 11, 30))
+        self.assertTrue(dialog.today_button.isEnabled())
+        dialog.today_button.click()
+        self.assertEqual(dialog.month_label.text(), '2026-12')
+        self.assertEqual(dialog.calendar.selectedDate().toPyDate(), worktime.work_date(moment('15:00')))
+        self.assertFalse(dialog.today_button.isEnabled())
 
     def test_clicking_a_calendar_day_shows_its_hours(self):
         from PyQt5.QtCore import QDate
@@ -606,7 +853,13 @@ class WorkTimeDialogTests(QtCase):
         self.addCleanup(editor.deleteLater)
         editor.note_edit.setText('x')
         editor._save()
-        self.assertEqual(editor.values, (MONDAY, None, None, 'x', ''))
+        self.assertEqual(editor.values, (MONDAY, None, None, 'x', '', 0, ''))
+        self.assertFalse(editor.leave_type_combo.isEnabled())
+        editor.leave_spin.setValue(2)
+        self.assertTrue(editor.leave_type_combo.isEnabled())
+        editor.leave_type_combo.setCurrentIndex(editor.leave_type_combo.findData('sick'))
+        editor._save()
+        self.assertEqual(editor.values[-2:], (120, 'sick'))
         editor.values = None
         editor.last_check.setChecked(True)
         editor.last_edit.setTime(QTime(8, 0))

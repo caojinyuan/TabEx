@@ -18,6 +18,8 @@ from .i18n import tr
 from .paths import get_app_config_path
 
 WM_ENDSESSION = 0x0016
+WM_POWERBROADCAST, PBT_APMSUSPEND = 0x0218, 0x0004
+
 WM_WTSSESSION_CHANGE = 0x02B1
 WTS_SESSION_LOCK, WTS_SESSION_UNLOCK = 7, 8
 TICK_MS = 30 * 1000
@@ -111,7 +113,7 @@ class WorkTimeAgent(QWidget):
         self.locked = bool(locked())
         self.data = self.store.load()
         if self.data.enabled:
-            self.data = self.store.update(lambda data: data.raw.update(agent=worktime.agent_build()))
+            self.data = self.store.update(lambda data: data.raw.update(agent=worktime.agent_build()))
         self.tray = QSystemTrayIcon(clock_icon(), self)
         self.menu = QMenu()
         self._today_action = self.menu.addAction('')
@@ -153,8 +155,11 @@ class WorkTimeAgent(QWidget):
         if moment is None:
             return
         day = worktime.work_date(moment)
-        first, last = self._pending.get(day, (moment, moment))
-        self._pending[day] = min(first, moment), max(last, moment)
+        local = moment.astimezone(worktime.BEIJING)
+        # 凌晨的时刻单独合并：它们可能属于前一天加班，不能被当天稍晚的时刻吞掉
+        key = day, local.date() == day and local.hour < worktime.OVERTIME_LIMIT_HOUR
+        first, last = self._pending.get(key, (moment, moment))
+        self._pending[key] = min(first, moment), max(last, moment)
 
     def flush(self):
         """写入失败时保留在内存中，下次心跳重试。"""
@@ -195,6 +200,12 @@ class WorkTimeAgent(QWidget):
             self._remember(self._last_input())
             self.flush()
         self.locked = True
+
+    def on_suspend(self):
+        """睡眠前立即写盘：合盖或睡眠时未必锁屏，之后可能断电。唤醒后由 tick() 继续记录。"""
+        if self.data.enabled and not self.locked:
+            self._remember(self._last_input())
+        self.flush()
 
     def tick(self):
         self._reload()
@@ -278,7 +289,7 @@ class WorkTimeAgent(QWidget):
         apply_preferences()
         if self._reminder is not None:
             self._reminder.close()
-        reminder = self._reminder = LeaveReminder(record, self.data.rules)
+        reminder = self._reminder = LeaveReminder(record, self.data.rules_for(record.day))
         reminder.setAttribute(Qt.WA_DeleteOnClose, True)
         reminder.opened.connect(self.show_dialog)
         reminder.closed.connect(lambda: self._forget_reminder(reminder))
@@ -289,7 +300,7 @@ class WorkTimeAgent(QWidget):
             self._reminder = None
 
     def _check_attendance(self):
-        """工作日到岗后检查一次本月和上月考勤；休假几天后回来也会一并列出。
+        """工作日到岗后检查一次考勤（上月至今，很久没检查时从上次检查起）；休假回来也会一并列出。
 
         关闭窗口后当天不再弹出；未处理的日期下个工作日继续提醒。"""
         now = self._clock()
@@ -393,6 +404,8 @@ class WorkTimeAgent(QWidget):
                     self.on_lock()
             elif msg.message == WM_ENDSESSION and msg.wParam:
                 self.on_lock()
+            elif msg.message == WM_POWERBROADCAST and msg.wParam == PBT_APMSUSPEND:
+                self.on_suspend()
             elif msg.message == self._quit_message:
                 QTimer.singleShot(0, self.quit)
                 return True, 0

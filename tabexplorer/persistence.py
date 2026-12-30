@@ -124,6 +124,7 @@ class ConfigStore(JsonFileStore):
             "file_op_max_workers": 0,  # 后台文件操作并发数：0=自动
             "file_op_speed_limit": 0,  # 复制/移动总限速（字节/秒）：0=不限
             "show_resource_usage_in_statusbar": False,  # 保留旧配置名，控制顶部 CPU/内存显示
+            "enable_worktime": True,  # 工时记录功能总开关；关闭时隐藏入口并停止后台记录
             "pinned_tabs": [],  # 默认没有固定标签页
             "enable_cache_tabs": True,  # 默认启用缓存标签功能
             "cached_tabs": [],  # 缓存的非固定标签页

@@ -1901,6 +1901,11 @@ _LANG_EN = {
     # ── Work hours ────────────────────────────────────────────────────────
     "工时记录...": "Work Hours...",
     "工时记录": "Work Hours",
+    "其它": "Other",
+    "启用工时记录": "Enable work hours",
+    "关闭后隐藏标题栏和菜单中的工时入口，并停止后台记录；已有记录会保留。":
+        "When off, the work hours entries in the title bar and menu are hidden and background recording stops; "
+        "existing records are kept.",
     "打开工时记录": "Open Work Hours",
     "点击打开工时记录": "Click to open Work Hours",
     "打开 TabEx": "Open TabEx",
@@ -1958,6 +1963,8 @@ _LANG_EN = {
     "开机自动记录": "Record automatically at startup",
     "上个月": "Previous month",
     "下个月": "Next month",
+    "今日": "Today",
+    "回到今天": "Go to today",
     "这个月没有记录": "No records this month",
     "补记...": "Add...",
     "补记": "Add Record",
@@ -2022,9 +2029,38 @@ _LANG_EN = {
     "平均每天": "Daily average",
     "不足或迟到早退": "Short, late or early",
     "需请假合计": "Leave needed",
+    "还需请假": "Leave still needed",
+    "已请假": "Leave taken",
+    "已请假 {}": "{} leave taken",
+    "今天已请假 {}。": "{} of leave taken today.",
+    "登记请假": "Record Leave",
+    "已在考勤系统请过的假，可抵扣工时和核心时间": "Leave approved in the attendance system counts toward hours and core time",
+    "规则生效日期": "Effective from",
+    "工时、午休和核心时间从生效日期起按新规则计算，之前的记录保持原来的结果。":
+        "Hours, lunch and core time use the new rules from the effective date; earlier records keep their results.",
+    "上月至今没有需要处理的日期。": "Nothing to handle since last month.",
+    "检查范围为上月至今（很久没检查时从上次检查起），请假不足 1 小时按 1 小时算。"
+    "在考勤系统请过假的，点“登记请假”即可抵扣；其他情况处理后点“已处理”。未处理的会在下个工作日上班时再次提醒。":
+        "Covers last month to today (or since the last check if that was earlier); leave is rounded up to whole hours. "
+        "If you have requested leave, click \"Record Leave\"; otherwise click \"Handled\" once dealt with. "
+        "The rest will be shown again when you arrive on the next workday.",
+
     "休假 / 无记录": "Off / no record",
     "{} / {} 天": "{} / {} d",
     "超出标准工时": "Beyond standard hours",
+    "年假": "Annual leave",
+    "病假": "Sick leave",
+    "调休": "Time off in lieu",
+    "事假": "Personal leave",
+    "其他": "Other",
+    "已请{} {}": "{} taken: {}",
+    "、": ", ",
+    "（{}）": " ({})",
+    "。": ".",
+    "工作日加班": "Workday overtime",
+    "休息日加班": "Rest-day overtime",
+    "工作日加班 {}": "Workday overtime {}",
+    "休息日加班 {}": "Rest-day overtime {}",
     "考勤检查": "Attendance Check",
     "考勤检查 ({})": "Attendance Check ({})",
     "考勤正常": "Attendance is fine",

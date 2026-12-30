@@ -21,6 +21,9 @@ from .paths import get_app_base_dir, get_app_config_path, get_app_data_path
 
 BEIJING = timezone(timedelta(hours=8), 'UTC+8')
 DAY_START_HOUR = 3  # 每天 03:00 起算新的工作日，之前仍属前一天，加班过零点不会被当成第二天到岗
+OVERTIME_LIMIT_HOUR = 8  # 03:00 后仍在连续使用的，最晚到 08:00 都算前一天加班
+CONTINUOUS_GAP = timedelta(minutes=30)  # 与前一天最后一次使用相隔不超过这个时长算连续
+
 DATA_FILE = 'worktime.json'
 AGENT_ARGUMENT = '--worktime-agent'
 STARTUP_SHORTCUT = 'TabEx WorkTime.lnk'
@@ -33,6 +36,8 @@ DEFAULT_RULES = {
     'notify': True,
     'check': True,
 }
+WORK_RULE_KEYS = ('work_minutes', 'lunch_start', 'lunch_minutes', 'core_start', 'core_end')  # 按生效日期区分的规则
+
 
 ACTIVE, DONE, SHORT, CORE, WEEKEND, INCOMPLETE = 'active', 'done', 'short', 'core', 'weekend', 'incomplete'
 OFF, HOLIDAY, ABSENT = 'off', 'holiday', 'absent'  # 个人休假；法定节假日；工作日全天没有记录
@@ -90,6 +95,22 @@ def normalize_rules(value):
     return rules
 
 
+def normalize_history(value):
+    """规则变更记录 [{from: 生效日期, rules: 工时规则}]，按日期排序，同一天只保留最后一条。"""
+    items = {}
+    for item in value if isinstance(value, list) else ():
+        if not isinstance(item, dict):
+            continue
+        try:
+            start = date.fromisoformat(item.get('from')).isoformat()
+        except (TypeError, ValueError):
+            continue
+        rules = normalize_rules(item.get('rules'))
+        items[start] = {key: rules[key] for key in WORK_RULE_KEYS}
+    return [{'from': start, 'rules': items[start]} for start in sorted(items)]
+
+
+
 def normalize_url(text):
     """考勤系统网址；只接受 http / https，省略协议时按 http 处理。无效时返回空字符串。"""
     from urllib.parse import urlsplit
@@ -124,14 +145,33 @@ def net_minutes(start, end, day, rules):
     return int((end - start - lunch).total_seconds() // 60)
 
 
-def leave_time(first, day, rules):
-    """满足工时与核心时间的最早下班时刻；午休开始后才到岗的，只补剩余的午休。"""
+def leave_time(first, day, rules, taken=0):
+    """满足工时与核心时间的最早下班时刻；午休开始后才到岗的，只补剩余的午休。
+
+    taken 为当天已请假的分钟数，可抵扣工时，也可抵扣核心时间内的缺勤。"""
     lunch_start = at(day, rules['lunch_start'])
     lunch_end = lunch_start + timedelta(minutes=rules['lunch_minutes'])
-    leave = first + timedelta(minutes=rules['work_minutes'])
-    if leave > lunch_start and first < lunch_end:
+    work = max(0, rules['work_minutes'] - taken)
+    leave = first + timedelta(minutes=work)
+    if work and leave > lunch_start and first < lunch_end:
         leave += lunch_end - max(first, lunch_start)
-    return max(leave, at(day, rules['core_end']))
+    core_start, core_end = at(day, rules['core_start']), at(day, rules['core_end'])
+    spare = taken - net_minutes(core_start, min(first, core_end), day, rules)
+    core_leave = core_end if not taken or spare < 0 else _earliest_core_leave(day, rules, spare)
+    return max(leave, core_leave, first)
+
+
+def _earliest_core_leave(day, rules, spare):
+    """核心时间内最早可离开的时刻：此后到核心时间结束的缺勤（不含午休）不超过 spare 分钟。"""
+    core_start, core_end = at(day, rules['core_start']), at(day, rules['core_end'])
+    low, high = 0, int((core_end - core_start).total_seconds() // 60)
+    while low < high:
+        middle = (low + high) // 2
+        if net_minutes(core_start + timedelta(minutes=middle), core_end, day, rules) <= spare:
+            high = middle
+        else:
+            low = middle + 1
+    return core_start + timedelta(minutes=low)
 
 
 @dataclass(frozen=True)
@@ -146,8 +186,9 @@ class DayRecord:
     required_minutes: int
     late_minutes: int  # 晚于核心时间开始
     early_minutes: int  # 早于可下班时间离开
-    missing_minutes: int  # 实际缺勤：工时缺口与核心时间缺勤取较大者，均不含午休
-    leave_minutes: int  # 需请假：实际缺勤按请假单位向上取整，不超过一整天
+    missing_minutes: int  # 实际缺勤：工时缺口与核心时间缺勤取较大者，扣除已请假，均不含午休
+    leave_minutes: int  # 还需请假：实际缺勤按请假单位向上取整，不超过一整天
+    taken_minutes: int  # 已请假
     manual: bool
     note: str
     type: str
@@ -163,7 +204,7 @@ class DayRecord:
             return DONE if _minute(now) >= self.leave_at else ACTIVE
         if self.last <= self.first:
             return INCOMPLETE
-        if self.worked_minutes < self.required_minutes:
+        if self.worked_minutes + self.taken_minutes < self.required_minutes:
             return SHORT
         return CORE if self.missing_minutes else DONE
 
@@ -191,6 +232,23 @@ def round_leave(minutes, work_minutes):
     return min(work_minutes, -(-minutes // LEAVE_UNIT) * LEAVE_UNIT)
 
 
+LEAVE_TYPES = ('annual', 'sick', 'compensatory', 'personal', 'other')  # 年假、病假、调休、事假、其他
+
+
+def entry_leave_type(entry):
+    """当天请假的类型；未设置或无法识别时为“其他”。"""
+    value = entry.get('leave_type') if isinstance(entry, dict) else None
+    return value if value in LEAVE_TYPES else 'other'
+
+
+def entry_leave(entry, rules):
+    """当天已请假的分钟数，不超过一整天的工时。"""
+    value = entry.get('leave') if isinstance(entry, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        return 0
+    return min(value, rules['work_minutes'])
+
+
 def build_record(day, entry, rules, holiday=None):
     """从保存的条目生成 DayRecord；没有可用的首次时间时返回 None。"""
     if not isinstance(entry, dict):
@@ -202,11 +260,12 @@ def build_record(day, entry, rules, holiday=None):
     last = max(manual_last or _parse(entry.get('last')) or first, first)
     start, end = _minute(first), _minute(last)
     core_start, core_end = at(day, rules['core_start']), at(day, rules['core_end'])
-    leave_at = leave_time(start, day, rules)
+    taken = entry_leave(entry, rules)
+    leave_at = leave_time(start, day, rules, taken)
     worked = net_minutes(start, end, day, rules)
     missed_core = (net_minutes(core_start, min(start, core_end), day, rules)
                    + net_minutes(max(end, core_start), core_end, day, rules))
-    missing = min(rules['work_minutes'], max(rules['work_minutes'] - worked, missed_core, 0))
+    missing = max(0, min(rules['work_minutes'], max(rules['work_minutes'] - worked, missed_core, 0)) - taken)
     return DayRecord(
         day=day, first=first, last=last, leave_at=leave_at,
         worked_minutes=worked,
@@ -215,6 +274,7 @@ def build_record(day, entry, rules, holiday=None):
         early_minutes=max(0, int((leave_at - end).total_seconds() // 60)),
         missing_minutes=missing,
         leave_minutes=round_leave(missing, rules['work_minutes']),
+        taken_minutes=taken,
         manual=bool(manual_first or manual_last),
         note=entry.get('note') if isinstance(entry.get('note'), str) else '',
         type=day_type(day, entry_kind(entry), holiday),
@@ -239,6 +299,7 @@ class WorkTimeData:
             raw['days'] = {}
         raw['enabled'] = bool(raw.get('enabled', False))
         raw['rules'] = normalize_rules(raw.get('rules'))
+        raw['rule_history'] = normalize_history(raw.get('rule_history'))
         raw['export'] = normalize_export(raw.get('export'))
         raw['attendance_url'] = normalize_url(raw.get('attendance_url'))
 
@@ -256,7 +317,47 @@ class WorkTimeData:
 
     @property
     def rules(self):
+        """最新的规则；计算某一天时用 rules_for()。"""
         return self.raw['rules']
+
+    def rules_for(self, day):
+        """某天适用的规则：修改规则只影响生效日期之后，历史记录保持原来的结果。"""
+        key = day.isoformat()
+        for item in reversed(self.raw['rule_history']):
+            if item['from'] <= key:
+                return {**self.raw['rules'], **item['rules']}
+        return self.raw['rules']
+
+    def set_rules(self, rules, start):
+        """保存新规则，从 start 起生效；start 及之后已有的变更被替换。"""
+        rules = normalize_rules(rules)
+        work = {key: rules[key] for key in WORK_RULE_KEYS}
+        history = self.raw['rule_history']
+        old = {key: self.raw['rules'][key] for key in WORK_RULE_KEYS}
+        if not history and old != work:
+            history.append({'from': date.min.isoformat(), 'rules': old})
+        key = start.isoformat()
+        history[:] = [item for item in history if item['from'] < key]
+        if history and history[-1]['rules'] != work:
+            history.append({'from': key, 'rules': work})
+        self.raw['rules'] = rules
+
+    def leave(self, day):
+        """当天已请假的分钟数。"""
+        return entry_leave(self.raw['days'].get(day.isoformat()), self.rules_for(day))
+
+    def leave_type(self, day):
+        return entry_leave_type(self.raw['days'].get(day.isoformat()))
+
+    def leave_by_type(self, days):
+        """这些工作日按类型统计的已请假分钟数 {类型: 分钟}，只含有请假的类型。"""
+        totals = {}
+        for day in days:
+            minutes = self.leave(day) if self.day_type(day) == WORK else 0
+            if minutes:
+                kind = self.leave_type(day)
+                totals[kind] = totals.get(kind, 0) + minutes
+        return {kind: totals[kind] for kind in LEAVE_TYPES if kind in totals}
 
     def _days(self):
         """(日期, 条目)，忽略无法识别的内容。"""
@@ -295,7 +396,7 @@ class WorkTimeData:
         if record is not None:
             return record.status(now)
         type_, since = self.day_type(day), self.since()
-        if type_ == OFF:
+        if type_ == OFF or (type_ == WORK and self.leave(day) >= self.rules_for(day)['work_minutes']):
             return OFF
         if since is None or day < since:
             return ''
@@ -312,16 +413,22 @@ class WorkTimeData:
             record, handled = self.record(day), self.handled(day)
             status = self.day_status(day, now)
             if status in (SHORT, CORE, INCOMPLETE, ABSENT) and (include_handled or not handled):
-                leave = (self.rules['work_minutes'] if record is None
+                leave = (self.rules_for(day)['work_minutes'] - self.leave(day) if record is None
                          else None if status == INCOMPLETE else record.leave_minutes)
                 found.append(Issue(day, record, leave, handled))
             day += timedelta(days=1)
         return found
 
     def pending_issues(self, now):
-        """本月和上月尚未处理的日期；包含上月，月初才能提醒到上月最后几天。"""
-        previous = work_date(now).replace(day=1) - timedelta(days=1)
-        return self.issues(previous.replace(day=1), now)
+        """上月 1 日以来尚未处理的日期；包含上月，月初才能提醒到上月最后几天。
+
+        很久没有检查（例如长假）时，从上次检查的日期起，中间的日期不会漏掉。"""
+        start = (work_date(now).replace(day=1) - timedelta(days=1)).replace(day=1)
+        try:
+            start = min(start, date.fromisoformat(self.raw.get('checked')))
+        except (TypeError, ValueError):
+            pass
+        return self.issues(start, now)
 
     def group_issues(self, issues):
         """把中间没有出勤的连续缺勤日合并为一组，跨周末和节假日也算连续。"""
@@ -353,7 +460,7 @@ class WorkTimeData:
                 del self.raw['days'][day.isoformat()]
 
     def record(self, day):
-        return build_record(day, self.raw['days'].get(day.isoformat()), self.rules, self.holidays.get(day))
+        return build_record(day, self.raw['days'].get(day.isoformat()), self.rules_for(day), self.holidays.get(day))
 
     def month(self, year, month):
         """该月全部记录，新的在前。"""
@@ -368,9 +475,20 @@ class WorkTimeData:
             self.raw['days'][key] = {}
         return self.raw['days'][key]
 
+    def owner(self, moment):
+        """使用时刻所属的工作日：03:00 后仍与前一天连续使用的，算前一天加班，不算第二天到岗。"""
+        day = work_date(moment)
+        local = moment.astimezone(BEIJING)
+        if local.date() == day and local.hour < OVERTIME_LIMIT_HOUR:
+            entry = self.raw['days'].get((day - timedelta(days=1)).isoformat())
+            last = _parse(entry.get('last')) if isinstance(entry, dict) else None
+            if last is not None and timedelta() <= moment - last <= CONTINUOUS_GAP:
+                return day - timedelta(days=1)
+        return day
+
     def observe(self, moment):
         """合并一次使用时刻；返回是否有变化。"""
-        entry = self._entry(work_date(moment))
+        entry = self._entry(self.owner(moment))
         first, last = _parse(entry.get('first')), _parse(entry.get('last'))
         changed = False
         if first is None or moment < first:
@@ -379,15 +497,18 @@ class WorkTimeData:
             entry['last'], changed = moment.isoformat(), True
         return changed
 
-    def edit(self, day, first=None, last=None, note='', kind=''):
-        """保存手动修正；传 None 表示沿用自动记录。自动记录始终保留，可随时恢复。"""
+    def edit(self, day, first=None, last=None, note='', kind='', leave=0, leave_type=''):
+        """保存手动修正；传 None 表示沿用自动记录。自动记录始终保留，可随时恢复。
+
+        leave 为已请假分钟数，leave_type 为请假类型（LEAVE_TYPES）。"""
         entry = self._entry(day)
         for key, value in (('manual_first', first), ('manual_last', last)):
             if value is None:
                 entry.pop(key, None)
             else:
                 entry[key] = value.isoformat()
-        self.mark([day], note=note, kind=kind)
+        leave_type = leave_type if leave and leave_type in LEAVE_TYPES and leave_type != 'other' else ''
+        self.mark([day], note=note, kind=kind, leave=leave, leave_type=leave_type)
 
     def manual(self, day):
         """(首次, 最后) 手动修正。"""
@@ -407,6 +528,8 @@ def summarize(records, now):
     today = work_date(now)
     finished = [record for record in records if record.day != today and record.status(now) in (DONE, SHORT, CORE)]
     extra = [record for record in records if record.day != today and not record.workday]
+    workday_extra = sum(max(0, r.worked_minutes - r.required_minutes) for r in finished)
+    rest_extra = sum(r.worked_minutes for r in extra)
     return {
         'days': len(records),
         'average_minutes': round(sum(r.worked_minutes for r in finished) / len(finished)) if finished else None,
@@ -414,8 +537,9 @@ def summarize(records, now):
         'core': sum(r.status(now) == CORE for r in finished),
         'done': sum(r.status(now) == DONE for r in finished),
         'total_minutes': sum(r.worked_minutes for r in finished + extra),
-        'extra_minutes': (sum(max(0, r.worked_minutes - r.required_minutes) for r in finished)
-                          + sum(r.worked_minutes for r in extra)),
+        'extra_minutes': workday_extra + rest_extra,
+        'workday_extra_minutes': workday_extra,  # 工作日超出标准工时的部分
+        'rest_extra_minutes': rest_extra,  # 周末、节假日、休假日上班的全部工时
     }
 
 
@@ -436,10 +560,14 @@ class WorkTimeStore:
         self.path = path or get_app_config_path(DATA_FILE)
         self.holiday_path = os.path.join(os.path.dirname(self.path), worktime_holidays.FILE_NAME)
 
+    def report_lock(self):
+        """生成报表文件用的锁，与记录文件的锁分开；多个进程同时生成时依次进行。"""
+        return self._locked(timeout=30.0, suffix='.report.lock')
+
     @contextmanager
-    def _locked(self, timeout=3.0):
+    def _locked(self, timeout=3.0, suffix='.lock'):
         import msvcrt
-        descriptor = os.open(self.path + '.lock', os.O_RDWR | os.O_CREAT)
+        descriptor = os.open(self.path + suffix, os.O_RDWR | os.O_CREAT)
         try:
             deadline = time.monotonic() + timeout
             while True:
@@ -489,7 +617,7 @@ class WorkTimeStore:
             raise OSError(store.last_error)
 
     def observe(self, moments):
-        moments = list(moments)
+        moments = sorted(moments)  # 按时间先后合并，凌晨加班才能逐条接续前一天
         return self.update(lambda data: any([data.observe(moment) for moment in moments]))
 
     def signature(self):
