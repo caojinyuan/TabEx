@@ -761,6 +761,47 @@ class WorkTimeFeatureSwitchTests(QtCase):
             QApplication.sendEvent(button, QEvent(QEvent.Leave))
             self.assertFalse(card.isVisible())
 
+    def test_status_card_is_reused_until_layout_changes(self):
+        """悬停和数值刷新复用同一张卡片；隐藏期间的更新在下次悬停时显示，且尺寸与新建的卡片一致。"""
+        from PyQt5.QtCore import QEvent
+        from PyQt5.QtWidgets import QLabel, QProgressBar
+        from tabexplorer.status_tip import StatusTip
+        from tabexplorer.titlebar import _StatusButton, _StatusCard
+
+        def tip(cpu, hint='提示', **extra):
+            return StatusTip(f'{cpu}%', 'CPU', (('内存', f'{cpu}%'),), cpu * 10, hint=hint, **extra)
+
+        def texts():
+            return [label.text() for label in button._card.findChildren(QLabel)]
+
+        button = _StatusButton(None)
+        self.addCleanup(button.deleteLater)
+        button.set_status_tip(tip(5))
+        QApplication.sendEvent(button, QEvent(QEvent.Enter))
+        card = button._card
+        button.set_status_tip(tip(42))
+        self.assertIs(button._card, card)
+        self.assertEqual(texts(), ['42%', 'CPU', '内存', '42%', '提示'])
+        self.assertEqual(card.findChild(QProgressBar).value(), 420)
+
+        QApplication.sendEvent(button, QEvent(QEvent.Leave))
+        button.set_status_tip(tip(7, hint='很长的提示' * 20))
+        self.assertFalse(card.isVisible())
+        QApplication.sendEvent(button, QEvent(QEvent.Enter))
+        self.assertIs(button._card, card)
+        for hint in ('很长的提示' * 20, '提示'):
+            button.set_status_tip(tip(7, hint=hint))
+            fresh = _StatusCard(None, tip(7, hint=hint))
+            self.addCleanup(fresh.deleteLater)
+            self.assertEqual(card.size(), fresh.size())
+
+        button.set_status_tip(tip(96, critical=True))
+        self.assertIsNot(button._card, card)
+        self.assertTrue(button._card.isVisible())
+        self.assertFalse(card.isVisible())
+        button.set_status_tip(None)
+        self.assertFalse(button._card.isVisible())
+
     def test_title_and_hover_follow_clock_and_agent(self):
         from tabexplorer.titlebar import _StatusButton
         from tabexplorer.worktime_mixin import WorkTimeMixin

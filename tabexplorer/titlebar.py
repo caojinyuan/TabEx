@@ -25,6 +25,7 @@ class _StatusCard(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setObjectName('statusPopup')
         self.setFont(_theme.ui_font())
+        self._shape = self._shape_of(tip)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         panel = QFrame(self)
@@ -57,44 +58,76 @@ class _StatusCard(QWidget):
             QProgressBar::chunk { background: %s; border-radius: 2px; }
         """ % (tone('#2e7d32'), tone('#946500'), critical, accent, accent))
 
-        def label(text, name=''):
-            widget = QLabel(text, panel)
+        self._labels = []
+
+        def label(name=''):
+            widget = QLabel(panel)
             widget.setObjectName(name)
             widget.setTextFormat(Qt.PlainText)
             widget.ensurePolished()
-            if name in ('heading', 'value'):
-                widget.setText(widget.fontMetrics().elidedText(text, Qt.ElideMiddle, 300))
-            elif widget.fontMetrics().horizontalAdvance(text) > 300:
-                widget.setFixedWidth(300)
-                widget.setWordWrap(True)
+            self._labels.append(widget)
             return widget
 
+        # 标签的创建顺序必须与 _texts_of 一致
         if tip.caption:
-            grid.addWidget(label(tip.title, 'metric'), 0, 0)
-            grid.addWidget(label(tip.caption, 'caption'), 0, 1, Qt.AlignRight | Qt.AlignVCenter)
+            grid.addWidget(label('metric'), 0, 0)
+            grid.addWidget(label('caption'), 0, 1, Qt.AlignRight | Qt.AlignVCenter)
         else:
-            grid.addWidget(label(tip.title, 'heading'), 0, 0, 1, 2)
+            grid.addWidget(label('heading'), 0, 0, 1, 2)
+        self._bar = None
         if tip.progress is not None:
-            bar = QProgressBar(panel)
-            bar.setTextVisible(False)
-            bar.setRange(0, 1000)
-            bar.setValue(tip.progress)
-            bar.setFixedHeight(4)
-            grid.addWidget(bar, 1, 0, 1, 2)
+            self._bar = QProgressBar(panel)
+            self._bar.setTextVisible(False)
+            self._bar.setRange(0, 1000)
+            self._bar.setFixedHeight(4)
+            grid.addWidget(self._bar, 1, 0, 1, 2)
             grid.setRowMinimumHeight(2, 2)
-        for row, (key, value) in enumerate(tip.rows, 3):
-            name = ''
-            if key in tip.critical_rows:
-                name = 'critical'
-            elif key in tip.warning_rows:
-                name = 'warning'
-            elif key in tip.success_rows:
-                name = 'success'
-            grid.addWidget(label(key, name), row, 0)
-            grid.addWidget(label(value, name or 'value'), row, 1, Qt.AlignRight | Qt.AlignVCenter)
+        for row, name in enumerate(self._row_names(tip), 3):
+            grid.addWidget(label(name), row, 0)
+            grid.addWidget(label(name or 'value'), row, 1, Qt.AlignRight | Qt.AlignVCenter)
         if tip.hint:
-            grid.addWidget(label(tip.hint), grid.rowCount(), 0, 1, 2)
+            grid.addWidget(label(), grid.rowCount(), 0, 1, 2)
+        self._panel = panel
+        self._fill(tip)
+
+    @staticmethod
+    def _row_names(tip):
+        return tuple('critical' if key in tip.critical_rows else 'warning' if key in tip.warning_rows
+                     else 'success' if key in tip.success_rows else '' for key, _ in tip.rows)
+
+    @classmethod
+    def _shape_of(cls, tip):
+        """决定控件结构和配色的部分；相同时只需替换文字。"""
+        return (_theme.current_theme_id(), bool(tip.caption), tip.progress is None, cls._row_names(tip),
+                bool(tip.hint), tip.warning, tip.critical)
+
+    @staticmethod
+    def _texts_of(tip):
+        head = (tip.title, tip.caption) if tip.caption else (tip.title,)
+        return (*head, *(text for row in tip.rows for text in row), *((tip.hint,) if tip.hint else ()))
+
+    def _fill(self, tip):
+        for widget, text in zip(self._labels, self._texts_of(tip)):
+            metrics = widget.fontMetrics()
+            if widget.objectName() in ('heading', 'value'):
+                text = metrics.elidedText(text, Qt.ElideMiddle, 300)
+            else:
+                wide = metrics.horizontalAdvance(text) > 300
+                widget.setWordWrap(wide)
+                widget.setMinimumWidth(300 if wide else 0)
+                widget.setMaximumWidth(300 if wide else 16777215)
+            widget.setText(text)
+        if self._bar is not None:
+            self._bar.setValue(tip.progress)
+        self._panel.layout().activate()
         self.adjustSize()
+
+    def update_tip(self, tip):
+        """就地更新内容；结构或主题已变化时返回 False，由调用方重建。"""
+        if self._shape != self._shape_of(tip):
+            return False
+        self._fill(tip)
+        return True
 
     def present(self, button):
         anchor = button.mapToGlobal(QPoint(0, button.height() + 5))
@@ -108,6 +141,8 @@ class _StatusCard(QWidget):
 
 
 class _StatusButton(QToolButton):
+    """悬停显示状态卡片的图标按钮。卡片创建后一直复用：新建半透明窗口并解析样式表要占用主线程十几毫秒。"""
+
     def __init__(self, parent):
         super().__init__(parent)
         self._card = None
@@ -123,22 +158,29 @@ class _StatusButton(QToolButton):
             self._hide_tip()
             return
         self.setAccessibleDescription('\n'.join(filter(None, (tip.title, tip.caption, *(' '.join(row) for row in tip.rows), tip.hint))))
-        if self._card is not None:
-            old, self._card = self._card, None
-            self._show_tip()
+        if self._card is not None and self._card.isVisible():
+            self._present_card()
+
+    def _present_card(self):
+        old = self._card
+        if old is not None and old.update_tip(self._tip):
+            old.present(self)
+            return
+        self._card = _StatusCard(self, self._tip)
+        self._card.present(self)
+        if old is not None:
             old.hide()
             old.deleteLater()
 
     def _show_tip(self):
-        if self._tip and self._card is None and not QApplication.mouseButtons():
-            self._card = _StatusCard(self, self._tip)
-            self._card.present(self)
+        if self._tip is None or QApplication.mouseButtons():
+            return
+        if self._card is None or not self._card.isVisible():
+            self._present_card()
 
     def _hide_tip(self):
         if self._card is not None:
             self._card.hide()
-            self._card.deleteLater()
-            self._card = None
 
     def enterEvent(self, event):
         super().enterEvent(event)
