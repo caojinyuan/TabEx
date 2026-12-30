@@ -648,8 +648,9 @@ class InterfaceTests(unittest.TestCase):
         owner = QWidget()
         owner.resize(800, 600)
         self.addCleanup(owner.deleteLater)
-        accents = {'info': '#2563eb', 'success': '#16a34a', 'warning': '#d97706',
-                   'error': '#dc2626', 'critical': '#dc2626', 'unknown': '#2563eb'}
+        info = self.module.qcolor('focus-border').name()
+        accents = {'info': info, 'success': '#16a34a', 'warning': '#d97706',
+                   'error': '#dc2626', 'critical': '#dc2626', 'unknown': info}
         expected_bg = self.module.qcolor('widget-bg').name()
         expected_fg = self.module.qcolor('widget-fg').name()
         for level, accent in accents.items():
@@ -1277,7 +1278,7 @@ class InterfaceTests(unittest.TestCase):
         bar.close()
 
     def test_git_summary_starts_with_repository_name(self):
-        """Git 摘要以仓库文件夹名开头，再接分支与改动统计；名称强调并转义 HTML。"""
+        """Git 卡片使用纯文本仓库名、分支和改动统计。"""
         import subprocess
         import tabexplorer.workers as workers_mod
         output = subprocess.CompletedProcess(['git'], 0, '## main...origin/main\n M a.py\n?? b.txt\n', '')
@@ -1288,13 +1289,11 @@ class InterfaceTests(unittest.TestCase):
             worker.run()
         self.assertEqual(run.call_args.args[0][:3], ['git', '--no-optional-locks', 'status'])
         summary = results[0][2]
-        from tabexplorer import theme
-        name = '<span style="color:' + theme.titlebar_text(theme.color('link-fg')) + ';font-weight:bold">{}</span>'
-        self.assertTrue(summary.startswith(
-            self.module.tr('仓库: {}').format(name.format('R&amp;D')) + ' | '
-            + self.module.tr('分支: {}').format(name.format('main'))))
-        self.assertIn(self.module.tr('未跟踪'), summary)
-        self.assertNotIn('(Add)', summary)
+        self.assertEqual(summary.title, 'R&D')
+        self.assertEqual(summary.rows, (('分支', 'main'), ('暂存', '0'), ('修改', '1'), ('未跟踪', '1')))
+        self.assertEqual(summary.success_rows, ('暂存',))
+        self.assertEqual(summary.critical_rows, ('修改',))
+        self.assertEqual(summary.warning_rows, ('未跟踪',))
 
         from tabexplorer import i18n
         language = i18n._app_language
@@ -1304,10 +1303,7 @@ class InterfaceTests(unittest.TestCase):
             with patch.object(workers_mod, '_run_git_status_command', return_value=(output, False, False)):
                 worker.run()
             summary = results[0][2]
-            self.assertIn('Staged', summary)
-            self.assertIn('Modified', summary)
-            self.assertIn('Untracked', summary)
-            self.assertNotIn('Pending Add', summary)
+            self.assertEqual(summary.rows, (('Branch', 'main'), ('Staged', '0'), ('Modified', '1'), ('Untracked', '1')))
         finally:
             i18n._set_app_language(language)
 
@@ -1811,8 +1807,8 @@ class InterfaceTests(unittest.TestCase):
         finally:
             theme.set_theme(saved)
 
-    def test_chrome_active_tab_shows_exclusive_top_focus_accent_and_elevated_surface(self):
-        """活动标签独享顶部焦点强调色条与抬升背景，非活动标签保持沉静无顶条。"""
+    def test_chrome_active_tab_has_plain_elevated_surface(self):
+        """活动标签用纯色背景与非活动标签区分，不叠加顶部色条或光晕。"""
         from PyQt5.QtWidgets import QWidget
         from tabexplorer import tabbar, theme
         saved = theme._current.id
@@ -1841,14 +1837,10 @@ class InterfaceTests(unittest.TestCase):
                     dpr = pixmap.devicePixelRatio()
                     r_in = bar.tabRect(0)
                     r_act = bar.tabRect(1)
-                    accent = theme.qcolor('tab-selected-accent')
-                    # 活动标签顶缘绘制焦点强调色条，非活动标签顶缘无该强调色
                     act_top = img.pixelColor(round(r_act.center().x() * dpr), round((r_act.top() + 5) * dpr))
                     in_top = img.pixelColor(round(r_in.center().x() * dpr), round((r_in.top() + 5) * dpr))
-                    dist_act = abs(act_top.red() - accent.red()) + abs(act_top.green() - accent.green()) + abs(act_top.blue() - accent.blue())
-                    dist_in = abs(in_top.red() - accent.red()) + abs(in_top.green() - accent.green()) + abs(in_top.blue() - accent.blue())
-                    self.assertLess(dist_act, 60)
-                    self.assertGreater(dist_in, 100)
+                    self.assertEqual(act_top.name(), theme.qcolor('toolbar-surface-bg').name())
+                    self.assertNotEqual(act_top.name(), in_top.name())
                     tw.close()
         finally:
             theme.set_theme(saved)

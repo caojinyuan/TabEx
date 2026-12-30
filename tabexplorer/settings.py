@@ -97,7 +97,7 @@ class SettingsDialog(QDialog):
         self.resize(780, 620)
         _theme.bind_style(self, _theme.DIALOG_CSS)
         main_layout = QHBoxLayout(self)
-        main_layout.setContentsMargins(16, 14, 16, 14)
+        main_layout.setContentsMargins(18, 16, 18, 16)
         main_layout.setSpacing(12)
 
         # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
@@ -210,7 +210,7 @@ class SettingsDialog(QDialog):
             _theme.bind_style(
                 startup_hint,
                 "QLabel { color: @fg; background: @editor-bg; border: 1px solid @chrome-border;"
-                " border-left: 3px solid #D97706; border-radius: 5px; padding: 6px 8px; }"
+                " border-left: 3px solid #D97706; border-radius: 9px; padding: 7px 10px; }"
             )
             monitor_layout.addWidget(startup_hint)
         self.monitor_cb = QCheckBox(tr("监听新Explorer窗口"), self)
@@ -219,7 +219,7 @@ class SettingsDialog(QDialog):
         # 顶部 CPU/内存占用显示
         self.resource_usage_cb = QCheckBox(tr("顶部显示 CPU/内存占用"), self)
         self.resource_usage_cb.setChecked(config.get("show_resource_usage_in_statusbar", False))
-        self.resource_usage_cb.setToolTip(tr("在界面左上角显示整机 CPU 与内存占用，每2秒刷新"))
+        self.resource_usage_cb.setToolTip(tr("悬停左上角的处理器图标查看 CPU 和内存，每 2 秒刷新；点击查看进程详情。"))
         monitor_layout.addWidget(self.resource_usage_cb)
         # 数值参数对齐网格
         monitor_grid = QGridLayout()
@@ -371,7 +371,7 @@ class SettingsDialog(QDialog):
         _theme.bind_style(
             gesture_help,
             "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
-            " padding: 10px 12px; border-radius: 6px; }"
+            " padding: 10px 12px; border-radius: 10px; }"
         )
         gesture_layout.addWidget(gesture_help)
         gesture_group.setLayout(gesture_layout)
@@ -555,7 +555,7 @@ class SettingsDialog(QDialog):
         _theme.bind_style(
             self.ai_key_tip_label,
             "QLabel { color: @link-fg; background: @editor-bg; border: 1px solid @chrome-border;"
-            " border-left: 3px solid @focus-border; border-radius: 5px; padding: 6px 8px; font-size: 8.5pt; }"
+            " border-left: 3px solid @focus-border; border-radius: 9px; padding: 7px 10px; font-size: 9pt; }"
         )
         self.ai_key_tip_label.setWordWrap(True)
         self.ai_key_tip_label.setVisible(False)
@@ -751,7 +751,7 @@ class SettingsDialog(QDialog):
         _theme.bind_style(
             mcp_security_label,
             "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
-            " border-left: 3px solid #D97706; border-radius: 5px; padding: 6px 8px; font-size: 8.5pt; }"
+            " border-left: 3px solid #D97706; border-radius: 9px; padding: 7px 10px; font-size: 9pt; }"
         )
         mcp_layout.addWidget(mcp_security_label)
 
@@ -1039,7 +1039,7 @@ class SettingsDialog(QDialog):
         _theme.bind_style(
             tip_label,
             "QLabel { color: @fg-muted; background: @editor-bg; border: 1px solid @chrome-border;"
-            " padding: 8px 10px; border-radius: 6px; font-size: 8.5pt; }"
+            " padding: 8px 10px; border-radius: 9px; font-size: 9pt; }"
         )
         rows_layout.addWidget(tip_label)
         reset_button = QPushButton(tr("恢复默认按键"), rows_widget)

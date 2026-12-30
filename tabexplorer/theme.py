@@ -140,6 +140,7 @@ def _complete_colors(dark, prominent, colors):
     put('tab-selected-fg', '#FFFFFF' if dark else _mix(tokens['tab-active-fg'], '#000000', 0.45))
     put('tab-active-icon-fg', tokens['tab-active-fg'] if dark else None)
     put('surface-card', _mix(tokens['editor-bg'], tokens['chrome-bg'], 0.65))
+    put('dialog-bg', tokens['editor-bg'])
     put('drag-grip-fg', _mix(tokens['titlebar-fg'], tokens['titlebar-bg'], 0.58))
     put('pathbar-bg', _mix(tokens['toolbar-surface-bg'], '#000000', 0.30) if dark
         else _mix(tokens['toolbar-surface-bg'], tokens['tab-bar-bg'], 0.58))
@@ -265,16 +266,20 @@ _MONOKAI_COMMENT = '#75715E'
 
 _THEMES = {theme.id: theme for theme in (
     ColorTheme('light', 'Light Modern', 'light', {
-        'editor-bg': '#FFFFFF', 'fg': '#3B3B3B', 'fg-muted': '#6B7079', 'focus-border': '#005FB8',
+        'editor-bg': '#FFFFFF', 'fg': '#3B3B3B', 'fg-muted': '#596970', 'focus-border': '#087F75',
+        'dialog-bg': '#F3F6F7', 'surface-card': '#FFFFFF', 'link-fg': '#076F68',
+        'toolbar-hover-bg': '#DDEBE9', 'toolbar-active-bg': '#CBE3DF',
+        'choice-active-fg': '#075C55',
+        'selection-bg': '#CBEAE5', 'selection-fg': '#093C39',
         'chrome-bg': '#F3F4F6', 'chrome-border': '#E2E5EB', 'titlebar-bg': '#ECEFF4',
         'titlebar-fg': '#1E1E1E', 'icon-fg': None, 'titlebar-border': '#ECEFF4',
         'tab-bar-bg': '#ECEFF4', 'tab-selected-bg': '#FFFFFF', 'toolbar-surface-bg': '#FFFFFF',
         'tab-selected-border': '#D5DAE3', 'tab-selected-fg': '#14171F',
         'tab-inactive-fg': '#5B616C', 'input-border': '#CFD4DD', 'input-placeholder': '#767C87',
-        'button-hover-bg': '#0258A8', 'menu-bg': '#FFFFFF', 'menu-border': '#D5DAE2', 'menu-separator': '#E8EBF0',
-        'menu-selection-bg': '#E6EBF2', 'menu-selection-fg': '#111827', 'choice-active-bg': '#E6EBF2',
-        'list-hover-bg': '#F1F3F6', 'list-active-bg': '#E6EBF2', 'list-active-fg': '#111827',
-        'list-active-border': '#005FB8', 'list-highlight-fg': '#0066BF', 'widget-bg': '#FAFAFC',
+        'button-hover-bg': '#056960', 'menu-bg': '#FFFFFF', 'menu-border': '#D5DAE2', 'menu-separator': '#E8EBF0',
+        'menu-selection-bg': '#E1F2EF', 'menu-selection-fg': '#084A45', 'choice-active-bg': '#DDF1EE',
+        'list-hover-bg': '#EDF6F5', 'list-active-bg': '#DDF1EE', 'list-active-fg': '#093C39',
+        'list-active-border': '#087F75', 'list-highlight-fg': '#076F68', 'widget-bg': '#FAFAFC',
         'widget-border': '#DCE0E8', 'tooltip-border': '#CFD4DD',
     }, native_style=True),
     ColorTheme('alabaster', 'Alabaster', 'light', {
@@ -335,21 +340,23 @@ _THEMES = {theme.id: theme for theme in (
         'palette-button': '#E6DFC8', 'statusbar-emphasis-fg': '#1A6BA0',
     }, remap=_light_remap('#FDF6E3'), tint_view=True),
     ColorTheme('dark', 'Dark Modern', 'dark', {
-        'editor-bg': '#1F1F1F', 'fg': '#D4D6DC', 'fg-muted': '#8E939E', 'focus-border': '#4CA1FF',
-        'chrome-bg': '#15171B', 'chrome-border': '#2D313A', 'link-fg': '#5EA8FF',
+        'editor-bg': '#1F1F1F', 'fg': '#E3E8EA', 'fg-muted': '#A6B1B8', 'focus-border': '#59CDBE',
+        'chrome-bg': '#15171B', 'chrome-border': '#343B40', 'link-fg': '#6EDACB',
+        'dialog-bg': '#171B1E', 'surface-card': '#21272B', 'toolbar-hover-bg': '#293D3E',
+        'toolbar-active-bg': '#304F4D', 'choice-active-bg': '#304041', 'choice-active-fg': '#C5F4ED',
         'titlebar-bg': '#121317', 'titlebar-border': '#121317', 'tab-bar-bg': '#121317',
         'tab-selected-bg': '#323640', 'toolbar-surface-bg': '#323640',
         'tab-selected-border': '#555C6E', 'tab-selected-fg': '#FFFFFF',
         'input-bg': '#22242A', 'input-border': '#383B44', 'input-placeholder': '#8E939E',
-        'button-bg': '#2575D6', 'button-hover-bg': '#1F67C2', 'menu-bg': '#202227',
-        'menu-border': '#363942', 'menu-separator': '#2E3139', 'menu-selection-bg': '#2C3748',
-        'menu-selection-fg': '#FFFFFF', 'menu-selection-border': '#3F526E',
-        'list-hover-bg': '#2A2D34', 'list-active-bg': '#243A57', 'list-active-fg': '#FFFFFF',
-        'list-active-border': '#3B8EEA', 'list-highlight-fg': '#64B2FF', 'widget-bg': '#202227',
+        'button-bg': '#08796F', 'button-hover-bg': '#08685F', 'menu-bg': '#202629',
+        'menu-border': '#394146', 'menu-separator': '#323A40', 'menu-selection-bg': '#23423F',
+        'menu-selection-fg': '#D3FCF5', 'menu-selection-border': '#30534F',
+        'list-hover-bg': '#293538', 'list-active-bg': '#23423F', 'list-active-fg': '#FFFFFF',
+        'list-active-border': '#4FB6A8', 'list-highlight-fg': '#6EDACB', 'widget-bg': '#202629',
         'widget-border': '#343740', 'tooltip-bg': '#1E2025', 'tooltip-border': '#3A3E48',
-        'picker-group-fg': '#64B2FF', 'picker-group-border': '#343740', 'palette-window': '#1F1F1F',
+        'picker-group-fg': '#6EDACB', 'picker-group-border': '#343740', 'palette-window': '#1F1F1F',
         'palette-base': '#17181B', 'palette-alt-base': '#23252A', 'palette-button': '#2B2D34',
-        'selection-bg': '#24528A',
+        'selection-bg': '#21524E',
     }, remap=_dark_remap('#1F1F1F')),
     ColorTheme('obsidian', 'Obsidian Slate', 'dark', {
         'editor-bg': '#181A1F', 'fg': '#E2E6EE', 'fg-muted': '#8890A0', 'focus-border': '#7C9BFF',
@@ -876,12 +883,12 @@ def _indicator_svg_url(kind, hex_color):
 
 # 主窗口及其子窗口共用的提示、标准输入/消息弹窗与细圆角滚动条样式（菜单外观由 ModernMenuStyle 绘制）
 GLOBAL_CSS = """
-QToolTip { background-color: @tooltip-bg; color: @tooltip-fg; border: 1px solid @tooltip-border; border-radius: 6px; padding: 5px 9px; }
-QInputDialog, QMessageBox { background-color: @editor-bg; color: @fg; }
+QToolTip { background-color: @surface-card; color: @fg; border: 1px solid @tooltip-border; border-radius: 8px; padding: 7px 11px; }
+QInputDialog, QMessageBox { background-color: @dialog-bg; color: @fg; }
 QInputDialog QLabel, QMessageBox QLabel { color: @fg; background: transparent; }
 QInputDialog QLineEdit, QInputDialog QComboBox, QInputDialog QSpinBox {
     background-color: @input-bg; color: @input-fg; border: 1px solid @input-border;
-    border-radius: 6px; padding: 5px 10px; min-height: 20px; min-width: 280px;
+    border-radius: 8px; padding: 5px 10px; min-height: 20px; min-width: 280px;
     selection-background-color: @selection-bg; selection-color: @selection-fg;
 }
 QInputDialog QLineEdit:focus, QInputDialog QComboBox:focus, QInputDialog QSpinBox:focus {
@@ -889,7 +896,7 @@ QInputDialog QLineEdit:focus, QInputDialog QComboBox:focus, QInputDialog QSpinBo
 }
 QInputDialog QPushButton, QMessageBox QPushButton {
     background-color: @palette-button; color: @fg; border: 1px solid @chrome-border;
-    border-radius: 6px; padding: 5px 16px; min-width: 68px; min-height: 20px;
+    border-radius: 8px; padding: 5px 16px; min-width: 68px; min-height: 20px;
 }
 QInputDialog QPushButton:hover:!disabled, QMessageBox QPushButton:hover:!disabled {
     background-color: @toolbar-hover-bg; border-color: @input-border;
@@ -912,21 +919,21 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 # 弹窗与面板共用的 Windows 11 Fluent 卡片/表单样式（跟随主题自动换色）
 DIALOG_CSS = GLOBAL_CSS + """
-QDialog { background-color: @editor-bg; color: @fg; }
+QDialog { background-color: @dialog-bg; color: @fg; }
 QScrollArea { background: transparent; border: none; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QGroupBox {
     background-color: @surface-card;
     border: 1px solid @chrome-border;
-    border-radius: 8px;
-    margin-top: 22px;
+    border-radius: 12px;
+    margin-top: 24px;
     padding: 12px 14px 12px 14px;
     color: @fg;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 2px;
+    left: 6px;
     top: 2px;
     padding: 0 2px;
     font-weight: 600;
@@ -974,7 +981,7 @@ QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background-color: @input-bg;
     color: @input-fg;
     border: 1px solid @input-border;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 4px 10px;
     min-height: 20px;
     selection-background-color: @selection-bg;
@@ -1001,8 +1008,8 @@ QComboBox QAbstractItemView {
     background-color: @menu-bg;
     color: @menu-fg;
     border: 1px solid @menu-border;
-    border-radius: 6px;
-    padding: 4px;
+    border-radius: 10px;
+    padding: 5px;
     selection-background-color: @choice-active-bg;
     selection-color: @choice-active-fg;
     outline: 0;
@@ -1027,7 +1034,7 @@ QPushButton {
     background-color: @palette-button;
     color: @fg;
     border: 1px solid @chrome-border;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 5px 14px;
     min-height: 20px;
 }
@@ -1053,20 +1060,20 @@ QPushButton:disabled {
 }
 QToolButton {
     color: @fg;
-    border-radius: 6px;
+    border-radius: 7px;
 }
 QTabWidget::pane {
     border: 1px solid @chrome-border;
-    border-radius: 8px;
-    background-color: @editor-bg;
+    border-radius: 12px;
+    background-color: @surface-card;
     top: -1px;
 }
 QTabWidget > QTabBar::tab {
     background-color: transparent;
     color: @fg-muted;
     border: 1px solid transparent;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
     padding: 7px 15px;
     margin-right: 2px;
 }
@@ -1075,7 +1082,7 @@ QTabWidget > QTabBar::tab:hover:!selected {
     color: @fg;
 }
 QTabWidget > QTabBar::tab:selected {
-    background-color: @editor-bg;
+    background-color: @surface-card;
     color: @fg;
     border: 1px solid @chrome-border;
     border-bottom: 2px solid @focus-border;
@@ -1083,10 +1090,10 @@ QTabWidget > QTabBar::tab:selected {
 }
 QTreeWidget, QTreeView, QTableWidget, QTableView, QListWidget {
     background-color: @editor-bg;
-    alternate-background-color: @surface-card;
+    alternate-background-color: @dialog-bg;
     color: @fg;
     border: 1px solid @chrome-border;
-    border-radius: 8px;
+    border-radius: 10px;
     outline: 0;
     selection-background-color: @selection-bg;
     selection-color: @selection-fg;
@@ -1113,7 +1120,7 @@ QListWidget#tabexSideNav {
 QListWidget#tabexSideNav::item {
     color: @fg-muted;
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 7px 10px;
     margin: 1px 0px;
 }
@@ -1125,6 +1132,7 @@ QListWidget#tabexSideNav::item:selected {
     background-color: @choice-active-bg;
     color: @choice-active-fg;
     border-color: @choice-active-border;
+    font-weight: 600;
 }
 QHeaderView::section {
     background-color: @surface-card;
@@ -1132,24 +1140,20 @@ QHeaderView::section {
     padding: 6px 10px;
     border: none;
     border-bottom: 1px solid @chrome-border;
-    border-right: 1px solid @chrome-border;
     font-weight: 600;
-}
-QHeaderView::section:last {
-    border-right: none;
 }
 QFrame#tabexCard {
     background-color: @surface-card;
     border: 1px solid @chrome-border;
-    border-radius: 8px;
+    border-radius: 12px;
 }
 QLabel#tabexHintBanner {
     color: @fg-muted;
     background-color: @surface-card;
     border: 1px solid @chrome-border;
     border-left: 3px solid @focus-border;
-    border-radius: 6px;
-    padding: 7px 10px;
+    border-radius: 9px;
+    padding: 8px 12px;
 }
 QLabel#tabexMutedLabel {
     color: @fg-muted;
@@ -1479,7 +1483,9 @@ class _ModernMenuStyle(QProxyStyle):
     def pixelMetric(self, metric, option=None, widget=None):
         if metric == QStyle.PM_MenuPanelWidth:
             return 1
-        if metric in (QStyle.PM_MenuHMargin, QStyle.PM_MenuVMargin):
+        if metric == QStyle.PM_MenuHMargin:
+            return 6
+        if metric == QStyle.PM_MenuVMargin:
             return 4
         if metric == QStyle.PM_SmallIconSize:
             return 16
@@ -1492,7 +1498,7 @@ class _ModernMenuStyle(QProxyStyle):
                 if option.text:
                     return QSize(max(result.width() + 24, 140), 26)
                 return QSize(result.width(), 9)
-            return QSize(result.width() + 22, max(result.height(), 30))
+            return QSize(result.width() + 26, max(result.height(), 30))
         return result
 
     def drawPrimitive(self, element, option, painter, widget=None):
@@ -1541,12 +1547,12 @@ class _ModernMenuStyle(QProxyStyle):
         if selected:
             painter.setPen(Qt.NoPen)
             painter.setBrush(qcolor('menu-selection-bg'))
-            painter.drawRoundedRect(pill, 5.0, 5.0)
+            painter.drawRoundedRect(pill, 8.0, 8.0)
             border_col = qcolor('menu-selection-border')
             if border_col.isValid() and border_col.alpha() > 0:
                 painter.setPen(QPen(border_col, 1.0))
                 painter.setBrush(Qt.NoBrush)
-                painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0)
+                painter.drawRoundedRect(pill.adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
 
         fg_col = qcolor('menu-selection-fg') if selected else (qcolor('menu-fg') if enabled else qcolor('fg-disabled'))
         muted_col = qcolor('menu-selection-fg') if selected else qcolor('fg-muted')

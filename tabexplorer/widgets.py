@@ -41,6 +41,7 @@ _TOOL_ICON_FILES = {
     'menu-frequent-dirs': 'star', 'menu-sync-browse': 'link-2', 'menu-workspace': 'layout-grid',
     'menu-undo-workspace': 'rotate-ccw', 'menu-external-tools': 'wrench', 'menu-sliders': 'sliders-horizontal',
     'menu-device-manager': 'cpu', 'menu-system-props': 'monitor-cog',
+    'status-resources': 'cpu', 'status-git': 'git-branch',
     'menu-screenshot': 'scissors', 'menu-screenshot-history': 'images',
     'menu-permanent-delete': 'trash-2', 'menu-diagnostics': 'bug',
     'menu-check-updates': 'download', 'menu-about': 'info', 'menu-worktime': 'clock', 'menu-month-report': 'chart-column',
@@ -335,7 +336,7 @@ class ToastMessage(QWidget):
         self.destroyed.connect(lambda: _active_toasts.remove(self) if self in _active_toasts else None)
 
         accent_map = {
-            "info": "#2563EB",
+            "info": _theme.color('focus-border'),
             "warning": "#D97706",
             "error": "#DC2626",
             "critical": "#DC2626",
@@ -427,7 +428,7 @@ class ToastMessage(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         card = QPainterPath()
-        card.addRoundedRect(rect, 8.0, 8.0)
+        card.addRoundedRect(rect, 12.0, 12.0)
         painter.fillPath(card, _theme.qcolor('widget-bg'))
         painter.save()
         painter.setClipPath(card)

@@ -190,10 +190,10 @@ class NetworkErrorBanner(QFrame):
         "QLabel { background: transparent; color: @fg-muted; }"
         "QLabel#networkBannerTitle { font-weight: 600; color: @fg; }"
         "QPushButton { background: @palette-button; color: @fg; border: 1px solid @chrome-border;"
-        " border-radius: 6px; padding: 4px 12px; }"
+        " border-radius: 8px; padding: 4px 12px; }"
         "QPushButton:hover:!disabled { background: @toolbar-hover-bg; border-color: @input-border; }"
         "QPushButton:disabled { color: @fg-disabled; }"
-        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px; }"
+        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 7px; }"
         "QToolButton:hover { background: @toolbar-hover-bg; border-color: @chrome-border; }"
     )
 

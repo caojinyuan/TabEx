@@ -707,13 +707,11 @@ class CustomTabBar(QTabBar):
     def _paint_chrome_active_tab(self, painter, rect, active_pane):
         """Chrome 式高辨识无缝活动标签：
         1) 柔和侧肩微影使活动纸页自然浮出；
-        2) 顶部 8px 圆角 + 底部 6px 外扩微弧倒角，底边零分割线融进正下方地址栏；
-        3) 顶部与两侧 1px 清晰轮廓微光（底部敞开），暗色/亮色屏下皆轮廓分明；
-        4) 仅活动标签独占顶部 3px 柔光焦点色条 + 极柔顶部光晕（与底部标签分组色轨完全正交）。"""
-        from PyQt5.QtCore import QRectF
-        from PyQt5.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+        2) 顶部 10px 圆角 + 底部 6px 外扩微弧倒角，底边零分割线融进正下方地址栏；
+        3) 顶部与两侧 1px 轮廓，底部敞开。"""
+        from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
         scale = float(getattr(getattr(self, 'main_window', None), 'dpi_scale', 1.0) or 1.0)
-        top_r = max(6.0, 8.0 * scale)
+        top_r = max(6.0, 10.0 * scale)
         foot_r = max(4.0, 6.0 * scale)
         top = float(rect.top() + int(3 * scale))
         bottom = float(self.height())
@@ -755,37 +753,10 @@ class CustomTabBar(QTabBar):
         painter.setBrush(fill)
         painter.drawPath(path)
 
-        # 3) 仅活动侧的当前标签绘制柔和顶部光晕 + 独占 3px 主题焦点指示条
-        if active_pane:
-            accent = _theme.qcolor('tab-selected-accent')
-            if not accent.isValid():
-                accent = _theme.qcolor('focus-border')
-            if accent.isValid():
-                painter.save()
-                painter.setClipPath(path)
-                # 顶部微光渐变向下自然衰减 14px，显著拉开与非活动标签的视觉权重
-                glow_h = max(12.0, 14.0 * scale)
-                grad = QLinearGradient(left, top, left, top + glow_h)
-                top_glow = QColor(accent)
-                top_glow.setAlpha(46 if _theme.is_dark() else 28)
-                end_glow = QColor(accent)
-                end_glow.setAlpha(0)
-                grad.setColorAt(0.0, top_glow)
-                grad.setColorAt(1.0, end_glow)
-                painter.fillRect(QRectF(left, top, right - left, glow_h), grad)
-
-                # 顶部 3px 圆角焦点条（只属于当前选中页，永不与底部分组色轨冲突）
-                bar_h = max(2.6, 3.0 * scale)
-                bar_inset = max(4.0, top_r * 0.55)
-                bar_w = max(8.0, (right - left) - bar_inset * 2.0)
-                bar_rect = QRectF(left + bar_inset, top + 0.5, bar_w, bar_h)
-                bar_path = QPainterPath()
-                bar_path.addRoundedRect(bar_rect, bar_h / 2.0, bar_h / 2.0)
-                painter.fillPath(bar_path, accent)
-                painter.restore()
-
-        # 4) 顶部与两侧 1px 清晰高光描边（底部不封口，保持与地址栏连体无缝）
+        # 3) 顶部与两侧 1px 清晰高光描边（底部不封口，保持与地址栏连体无缝）
         rim = _theme.qcolor('tab-selected-border' if active_pane else 'chrome-border')
+        if active_pane and _theme.is_high_contrast():
+            rim = _theme.qcolor('tab-selected-accent')
         if rim.isValid():
             outline = QPainterPath()
             outline.moveTo(left + 0.5, bottom)
@@ -1458,7 +1429,7 @@ class CustomTabBar(QTabBar):
                 background: transparent;
                 padding: 0px;
                 margin: 0px;
-                border-radius: 4px;
+                border-radius: 6px;
             }
             QToolButton:hover {
                 background: @toolbar-hover-bg;

@@ -1,13 +1,12 @@
 """后台线程：Git 状态、目录大小检查与诊断包导出。"""
 
-import html
 import os
 import subprocess
 import time
 
 from PyQt5.QtCore import pyqtSignal, QMutex, QThread
 
-from . import theme as _theme
+from .status_tip import StatusTip
 from .i18n import tr
 from .constants import FOLDER_CHECK_TIMEOUT, LARGE_FOLDER_THRESHOLD
 from .debuglog import debug_print
@@ -277,27 +276,21 @@ class GitStatusWorker(QThread):
             is_clean = (staged == 0 and modified == 0 and untracked == 0)
             repo_root = os.path.normpath(self.repo_root)
             repo_name = os.path.basename(repo_root) or repo_root  # 仓库在盘符根目录时显示盘符
-            name_color = _theme.titlebar_text(_theme.color('link-fg'))
-
-            def _name(text):
-                return f'<span style="color:{name_color};font-weight:bold">{html.escape(text)}</span>'
-
-            parts = [tr("仓库: {}").format(_name(repo_name))]
+            rows = []
             if branch:
-                parts.append(tr("分支: {}").format(_name(branch)))
+                rows.append((tr('分支'), branch))
             if is_clean:
-                parts.append(f'<span style="color:{_theme.titlebar_text(_theme.fg("#2e7d32"))};font-weight:bold">{tr("✔ 无更改")}</span>')
+                rows.append((tr('状态'), tr('✔ 无更改')))
+                summary = StatusTip(repo_name, rows=tuple(rows), success_rows=(tr('状态'),))
             else:
-                def _color(label, value, color_pos, color_zero='#2e7d32'):
-                    color = _theme.titlebar_text(_theme.fg(color_pos if value > 0 else color_zero))
-                    return f'<span style="color:{color}">{label} {value}</span>'
-                status_parts = [
-                    _color(tr("暂存"), staged, "#d32f2f"),
-                    _color(tr("修改"), modified, "#d32f2f"),
-                    _color(tr("未跟踪"), untracked, "#f9a825"),
-                ]
-                parts.append(' '.join(status_parts))
-            summary = ' | '.join(parts)
+                changes = ((tr('暂存'), staged), (tr('修改'), modified))
+                counts = (*changes, (tr('未跟踪'), untracked))
+                rows.extend((key, str(count)) for key, count in counts)
+                summary = StatusTip(
+                    repo_name, rows=tuple(rows),
+                    success_rows=tuple(key for key, count in counts if not count),
+                    critical_rows=tuple(key for key, count in changes if count),
+                    warning_rows=(tr('未跟踪'),) if untracked else ())
             self.completed.emit(self.dir_path, self.repo_root, summary)
         except Exception:
             self.completed.emit(self.dir_path, self.repo_root, None)

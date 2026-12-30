@@ -9,7 +9,8 @@ from PyQt5.QtCore import QTimer
 from . import worktime
 from .debuglog import debug_print
 from .i18n import tr
-from .worktime_report import ClockTip, clock_tooltip
+from .status_tip import StatusTip
+from .worktime_report import clock_tooltip
 
 
 class WorkTimeMixin:
@@ -90,17 +91,16 @@ class WorkTimeMixin:
                 self._worktime_signature = signature
             except OSError as error:
                 debug_print(f'[WorkTime] cannot read records: {error}')
-                self.worktime_button.set_clock_tip(ClockTip(tr('记录读取失败'), warning=True), str(error))
+                self.worktime_button.set_status_tip(StatusTip(tr('记录读取失败'), warning=True, hint=str(error)))
                 return
         data = self._worktime_data
-        tooltip = ClockTip(tr('工时记录'))
+        tooltip = StatusTip(tr('工时记录'), hint=tr('点击打开工时记录'))
         if data is not None and data.enabled:
             if not worktime.find_agent():
-                self.worktime_button.set_clock_tip(ClockTip(tr('记录已停止'), warning=True),
-                                                   tr('未检测到后台记录程序，请重新开启自动记录。'))
-                return
-            tooltip = clock_tooltip(data, worktime.beijing_now())
-        self.worktime_button.set_clock_tip(tooltip)
+                tooltip = StatusTip(tr('记录已停止'), warning=True, hint=tr('未检测到后台记录程序，请重新开启自动记录。'))
+            else:
+                tooltip = clock_tooltip(data, worktime.beijing_now())
+        self.worktime_button.set_status_tip(tooltip)
 
     def open_worktime_month(self):
         if not self.worktime_feature_enabled():

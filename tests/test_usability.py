@@ -410,18 +410,32 @@ class ContextControlsTests(unittest.TestCase):
 
     def test_titlebar_resources_and_active_pane_git_status(self):
         from tabexplorer.explorer_tab import FileExplorerTab
+        from tabexplorer.status_tip import StatusTip
+        from PyQt5.QtCore import QEvent
+        from PyQt5.QtWidgets import QLabel
 
         w = self.window
         w.resize(1800, 650)
         left, right = self.panes
         left.current_path = r'C:\left'
-        left._git_status_cache = {'path': left.current_path, 'result': '<b>left repo</b>'}
+        left._git_status_cache = {'path': left.current_path, 'result': StatusTip('left repo', rows=(('分支', 'main'),))}
         right.current_path = r'D:\right'
-        right._git_status_cache = {'path': right.current_path, 'result': '<b>right repo</b>'}
+        right._git_status_cache = {'path': right.current_path, 'result': StatusTip('right repo')}
         w._activate_split_layout()
         w.set_active_pane_to_group(w.tab_widget)
         self.qt.processEvents()
-        self.assertEqual(w.git_status_label.text(), '<b>left repo</b>')
+        self.assertEqual(w.git_status_label.text(), '')
+        self.assertFalse(w.git_status_label.icon().isNull())
+        self.qt.sendEvent(w.git_status_label, QEvent(QEvent.Enter))
+        self.assertEqual([item.text() for item in w.git_status_label._card.findChildren(QLabel)],
+                         ['left repo', '分支', 'main'])
+        branch = 'feature/' + 'W' * 120 + '-final'
+        w.git_status_label.set_status_tip(StatusTip('left repo', rows=(('分支', branch),)))
+        value = w.git_status_label._card.findChild(QLabel, 'value')
+        self.assertIn('…', value.text())
+        self.assertTrue(value.text().endswith('-final'))
+        self.assertIn(branch, w.git_status_label.accessibleDescription())
+        self.qt.sendEvent(w.git_status_label, QEvent(QEvent.Leave))
         self.assertTrue(w.resource_label.isHidden())
         left_without_resources = w.git_status_label.geometry().left()
 
@@ -432,19 +446,22 @@ class ContextControlsTests(unittest.TestCase):
             w.apply_resource_usage_config()
         self.qt.processEvents()
         self.assertFalse(w.resource_label.isHidden())
-        self.assertIn('CPU 42%', w.cpu_usage_label.text())
-        self.assertIn('内存 50%', w.memory_usage_label.text())
-        self.assertIn('4.0 / 8.0 GB', w.memory_usage_label.toolTip())
-        self.assertLess(w.cpu_usage_label.height(), w.resource_label.height())
+        self.assertEqual(w.resource_label.text(), '')
+        self.assertFalse(w.resource_label.icon().isNull())
+        self.qt.sendEvent(w.resource_label, QEvent(QEvent.Enter))
+        values = [item.text() for item in w.resource_label._card.findChildren(QLabel)]
+        self.assertEqual(values[:4], ['42%', 'CPU', '内存', '50%'])
+        self.assertIn('4.0 / 8.0 GB', values)
+        self.qt.sendEvent(w.resource_label, QEvent(QEvent.Leave))
         self.assertLess(w.resource_label.geometry().right(), w.git_status_label.geometry().left())
         self.assertGreater(w.git_status_label.geometry().left(), left_without_resources)
 
         w.set_active_pane_to_group(w.split_tab_widget)
-        self.assertEqual(w.git_status_label.text(), '<b>right repo</b>')
+        self.assertEqual(w.git_status_label.accessibleDescription(), 'right repo')
         left.main_window = w
         left._request_git_status_async = Mock()
         FileExplorerTab.update_explorer_status(left)
-        self.assertEqual(w.git_status_label.text(), '<b>right repo</b>')
+        self.assertEqual(w.git_status_label.accessibleDescription(), 'right repo')
         left._request_git_status_async.assert_called_once_with(left.current_path)
 
         right.current_path = 'shell:MyComputerFolder'
@@ -452,7 +469,7 @@ class ContextControlsTests(unittest.TestCase):
         self.assertTrue(w.git_status_label.isHidden())
         right.current_path = r'D:\right'
         w._refresh_context_actions()
-        self.assertEqual(w.git_status_label.toolTip(), 'right repo')
+        self.assertEqual(w.git_status_label.accessibleDescription(), 'right repo')
         self.config['show_resource_usage_in_statusbar'] = False
         w.apply_resource_usage_config()
         self.qt.processEvents()
@@ -468,26 +485,28 @@ class ContextControlsTests(unittest.TestCase):
         original_theme = theme.current_theme_id()
         self.addCleanup(theme.set_theme, original_theme)
         theme.set_theme('light')
-        background = theme.color('resource-chip-bg')
-        for value, expected in ((74, theme.color('titlebar-fg')),
-                                (75, theme.fg('#e67700')),
-                                (90, theme.fg('#d32f2f'))):
+        for value, warning, critical in ((74, False, False), (75, True, False), (90, True, True)):
             with self.subTest(value=value), \
                     patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=value), \
                     patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, value)):
                 w.apply_resource_usage_config()
-                color = theme.titlebar_text(expected, background)
-                self.assertIn(color, w.cpu_usage_label.text())
-                self.assertIn(color, w.memory_usage_label.text())
-                self.assertIn(f'CPU {value}%', w.cpu_usage_label.text())
-                self.assertIn(f'内存 {value}%', w.memory_usage_label.text())
-                self.assertIn('4.0 / 8.0 GB', w.memory_usage_label.toolTip())
+                tip = w.resource_label._tip
+                self.assertEqual((tip.warning, tip.critical), (warning, critical))
+                self.assertEqual(tip.title, f'{value}%')
+                self.assertIn(f'内存 {value}%', w.resource_label.accessibleDescription())
+                self.assertIn('4.0 / 8.0 GB', w.resource_label.accessibleDescription())
+        with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=15), \
+                patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(7782, 8192, 95)):
+            w.apply_resource_usage_config()
+            tip = w.resource_label._tip
+            self.assertFalse(tip.warning or tip.critical)
+            self.assertIn('内存', tip.critical_rows)
         with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=None), \
                 patch('tabexplorer.mainwindow.get_system_memory_status', return_value=None):
             w.apply_resource_usage_config()
-        self.assertIn('CPU --', w.cpu_usage_label.text())
-        self.assertTrue(w.memory_usage_label.isHidden())
-        self.assertEqual(w.memory_usage_label.toolTip(), '')
+        self.assertEqual(w.resource_label._tip.title, '--')
+        self.assertIn('内存 --', w.resource_label.accessibleDescription())
+        self.assertNotIn('GB', w.resource_label.accessibleDescription())
         from tabexplorer import i18n
         original_language = i18n._app_language
         try:
@@ -495,9 +514,8 @@ class ContextControlsTests(unittest.TestCase):
             with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=27), \
                     patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, 50)):
                 w.apply_resource_usage_config()
-            self.assertFalse(w.memory_usage_label.isHidden())
-            self.assertIn('Mem 50%', w.memory_usage_label.text())
-            self.assertIn('Mem: 4.0 / 8.0 GB (50%)', w.memory_usage_label.toolTip())
+            self.assertIn('Mem 50%', w.resource_label.accessibleDescription())
+            self.assertIn('Used / Total 4.0 / 8.0 GB', w.resource_label.accessibleDescription())
         finally:
             i18n._set_app_language(original_language)
 
@@ -513,7 +531,7 @@ class ContextControlsTests(unittest.TestCase):
             w.apply_resource_usage_config()
         w.show()
         self.qt.processEvents()
-        self.assertIn(app.tr('点击查看详细内存占用'), w.memory_usage_label.toolTip())
+        self.assertIn(app.tr('点击查看详细内存占用'), w.resource_label.accessibleDescription())
 
         mem_details = {
             'used_mb': 8192.0, 'avail_mb': 8192.0, 'total_mb': 16384.0, 'percent': 50,
@@ -529,13 +547,18 @@ class ContextControlsTests(unittest.TestCase):
                 patch('tabexplorer.mainwindow.get_process_resources', return_value={
                     'commit_mb': 140.0, 'handles': 420, 'gdi_objects': 60, 'user_objects': 45}), \
                 patch('tabexplorer.mainwindow.get_top_memory_processes', return_value=top_procs):
-            QTest.mouseClick(w.memory_usage_label, Qt.LeftButton)
+            QTest.mouseClick(w.resource_label, Qt.LeftButton)
             self.qt.processEvents()
             popup = getattr(w, '_resource_popup', None)
             self.assertIsNotNone(popup)
             self.assertTrue(popup.isVisible())
             labels_text = '\n'.join(lbl.text() for lbl in popup.findChildren(QLabel))
-            self.assertIn('50%', labels_text)
+            self.assertIn('内存还可用 8.00 GB', labels_text)
+            self.assertIn('已用 50%', labels_text)
+            self.assertIn('已用 8.00 GB，共 16.00 GB', labels_text)
+            self.assertIn('CPU 占用 33%', labels_text)
+            self.assertNotIn('20.00 GB', labels_text)
+            self.assertTrue(any('10.00 GB，上限 20.00 GB' in lbl.toolTip() for lbl in popup.findChildren(QLabel)))
             self.assertIn('180 MB', labels_text)
             self.assertIn('140 MB', labels_text)
             tree = popup.findChild(QTreeWidget)
@@ -544,7 +567,7 @@ class ContextControlsTests(unittest.TestCase):
             self.assertEqual(tree.topLevelItem(0).text(0), 'chrome.exe')
             self.assertEqual(tree.topLevelItem(0).text(1), '6')
             # 再次点击内存芯片关闭弹窗
-            QTest.mouseClick(w.memory_usage_label, Qt.LeftButton)
+            QTest.mouseClick(w.resource_label, Qt.LeftButton)
             self.qt.processEvents()
             self.assertIsNone(getattr(w, '_resource_popup', None))
 
@@ -632,17 +655,18 @@ class ContextControlsTests(unittest.TestCase):
         self.assertIn('Ctrl+P', w.quick_open_action.text())
 
     def test_titlebar_overflow_prioritizes_rightmost_controls(self):
+        from tabexplorer.status_tip import StatusTip
         w = self.window
         self.config['show_resource_usage_in_statusbar'] = True
         with patch('tabexplorer.mainwindow.get_system_cpu_percent', return_value=42), \
                 patch('tabexplorer.mainwindow.get_system_memory_status', return_value=(4096, 8192, 50)):
             w.apply_resource_usage_config()
         pane = self.panes[0]
-        pane._git_status_cache = {'path': pane.current_path, 'result': '<b>' + 'long repository ' * 60 + '</b>'}
+        pane._git_status_cache = {'path': pane.current_path, 'result': StatusTip('long repository ' * 60)}
         w._update_git_status_display()
         w.resize(400, 650)
         self.qt.processEvents()
-        self.assertIn('long repository', w.git_status_label.toolTip())
+        self.assertIn('long repository', w.git_status_label.accessibleDescription())
         scroll = w.toolbar_scroll.horizontalScrollBar()
         self.assertGreater(scroll.maximum(), 0)
         self.assertEqual(scroll.value(), scroll.maximum())

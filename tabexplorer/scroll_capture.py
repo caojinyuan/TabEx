@@ -8,6 +8,7 @@ from PyQt5.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PyQt5.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .debuglog import debug_print
+from . import theme as _theme
 from .i18n import tr
 
 
@@ -191,7 +192,11 @@ class ScrollCapture(QFrame):
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setWindowTitle(tr("长截图"))
         self.setObjectName('scrollCapturePanel')
-        self.setStyleSheet(f"#scrollCapturePanel {{ background: palette(window); border: 1px solid {_BORDER_COLOR}; }}")
+        _theme.bind_style(self, "#scrollCapturePanel { background: @surface-card; border: 1px solid @focus-border;"
+                          " border-radius: 12px; } QLabel { color: @fg; }"
+                          " QPushButton { background: @palette-button; color: @fg; border: 1px solid @chrome-border;"
+                          " border-radius: 8px; padding: 4px 10px; }"
+                          " QPushButton:hover { background: @toolbar-hover-bg; }")
         self._screen, self._source = screen, QRect(source)
         self._geometry, self._dpr = screen.geometry(), screen.devicePixelRatio()
         self._outline = _SelectionOutline(self)

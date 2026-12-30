@@ -383,7 +383,7 @@ class TitleShortcutBar(QWidget):
                 QTimer.singleShot(1500, lambda b=btn, p=path: self._load_icon_deferred(b, p))
             _theme.bind_style(
                 btn,
-                "QToolButton { background: transparent; border: none; border-radius: 4px; padding: 0px; margin: 0px; }"
+                "QToolButton { background: transparent; border: none; border-radius: 7px; padding: 0px; margin: 0px; }"
                 "QToolButton:hover { background: @toolbar-hover-bg; }"
                 "QToolButton:pressed { background: @toolbar-active-bg; }"
             )
@@ -415,31 +415,7 @@ class TitleShortcutBar(QWidget):
         if not path:
             return
         menu = QMenu(self)
-        menu.setStyleSheet(_theme.qss(
-            """
-            QMenu {
-                background-color: #ffffff;
-                border: 1px solid #c7c7c7;
-                border-radius: 6px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 6px 24px 6px 12px;
-                background: transparent;
-                border-radius: 4px;
-                color: #303030;
-                margin: 2px 4px;
-            }
-            QMenu::item:selected {
-                background: #3f5f7a;
-                color: #f6f8fa;
-            }
-            QMenu::item:pressed {
-                background: #324c62;
-                color: #ffffff;
-            }
-            """
-        ))
+        _theme.apply_menu_style(menu)
         open_dir_action = menu.addAction(tr("打开所在目录"))
         remove_action = menu.addAction(tr("移除该快捷方式"))
         action = exec_menu(menu, btn.mapToGlobal(pos))

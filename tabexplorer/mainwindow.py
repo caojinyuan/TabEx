@@ -48,6 +48,7 @@ from .hotkeys import (
 )
 from .title_shortcuts import TitleShortcutBar
 from .titlebar import TitlebarMixin
+from .status_tip import StatusTip
 from .tab_groups import TabGroupsMixin
 from .split_view import SplitViewMixin
 from .named_workspaces import NamedWorkspaceMixin
@@ -1461,7 +1462,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
             for index in range(stack.count()):
                 pane = stack.widget(index)
                 if hasattr(pane, '_git_status_cache'):
-                    pane._git_status_cache = None  # 缓存的 Git 摘要带旧配色
+                    pane._git_status_cache = None
         for pane in (self.get_current_tab_widget(), self.get_active_pane()):
             if pane is not None and hasattr(pane, 'update_explorer_status'):
                 pane.update_explorer_status()
@@ -4053,42 +4054,28 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
             if timer.isActive():
                 timer.stop()
             self.resource_label.hide()
-            self.cpu_usage_label.clear()
-            self.memory_usage_label.clear()
-            self.memory_usage_label.setToolTip('')
+            self.resource_label.set_status_tip(None)
 
     def _update_resource_usage_display(self):
         """在顶部显示整机 CPU/内存占用，占用过高时变色预警。"""
         if not self.config.get("show_resource_usage_in_statusbar", False):
             return
 
-        background = _theme.color('resource-chip-bg')
-
-        def _color(pct):
-            if pct >= RESOURCE_CRIT_PERCENT:
-                value = _theme.fg("#d32f2f")
-            elif pct >= RESOURCE_WARN_PERCENT:
-                value = _theme.fg("#e67700")
-            else:
-                value = _theme.color('titlebar-fg')
-            return _theme.titlebar_text(value, background)
-
         cpu = get_system_cpu_percent()
         mem = get_system_memory_status()
         cpu_text = f"{cpu:.0f}%" if cpu is not None else "--"
-        self.cpu_usage_label.setText(f"<span style='color:{_color(cpu if cpu is not None else 0)}'>CPU {cpu_text}</span>")
+        rows = [(tr('内存'), f'{mem[2]}%' if mem is not None else '--')]
         if mem is not None:
-            used_mb, total_mb, pct = mem
-            self.memory_usage_label.setText(f"<span style='color:{_color(pct)}'>{tr('内存')} {pct}%</span>")
-            self.memory_usage_label.setToolTip(
-                f"{tr('内存')}: {used_mb/1024:.1f} / {total_mb/1024:.1f} GB ({pct}%)\n{tr('点击查看详细内存占用')}")
-            self.memory_usage_label.show()
-            self.resource_separator.show()
-        else:
-            self.memory_usage_label.clear()
-            self.memory_usage_label.setToolTip('')
-            self.memory_usage_label.hide()
-            self.resource_separator.hide()
+            used_mb, total_mb, _ = mem
+            rows.append((tr('已用 / 总量'), f'{used_mb/1024:.1f} / {total_mb/1024:.1f} GB'))
+        memory_percent = mem[2] if mem is not None else 0
+        self.resource_label.set_status_tip(StatusTip(
+            cpu_text, 'CPU', tuple(rows), round(cpu * 10) if cpu is not None else None,
+            warning=cpu is not None and cpu >= RESOURCE_WARN_PERCENT,
+            critical=cpu is not None and cpu >= RESOURCE_CRIT_PERCENT,
+            warning_rows=(tr('内存'),) if memory_percent >= RESOURCE_WARN_PERCENT else (),
+            critical_rows=(tr('内存'),) if memory_percent >= RESOURCE_CRIT_PERCENT else (),
+            hint=tr('点击查看详细内存占用')))
         self.resource_label.show()
 
     def show_resource_details_popup(self, anchor=None):
@@ -4114,24 +4101,19 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         _theme.bind_style(
             popup,
             _theme.DIALOG_CSS +
-            "QFrame#tabexResourcePopup { background: @widget-bg; border: 1px solid @widget-border;"
-            " border-radius: 8px; }"
-            "QTreeWidget { background: @editor-bg; alternate-background-color: @chrome-bg;"
-            " border: 1px solid @chrome-border; border-radius: 6px; color: @fg; outline: 0; }"
-            "QHeaderView::section { background: @chrome-bg; color: @fg; padding: 4px 6px;"
-            " border: none; border-bottom: 1px solid @chrome-border; font-weight: 600; }"
-            "QProgressBar { background: @chrome-bg; border: 1px solid @chrome-border;"
-            " border-radius: 4px; height: 10px; text-align: center; }"
+            "QFrame#tabexResourcePopup { background: @surface-card; border: 1px solid @widget-border;"
+            " border-radius: 12px; }"
+            "QProgressBar { background: @chrome-border; border: none; border-radius: 3px; max-height: 6px; }"
             "QProgressBar::chunk { background: @focus-border; border-radius: 3px; }"
         )
 
         layout = QVBoxLayout(popup)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(10)
 
         header = QHBoxLayout()
         title_lbl = QLabel(tr("内存与系统资源详情"), popup)
-        _theme.bind_style(title_lbl, "QLabel { font-weight: 600; font-size: 10.5pt; color: @widget-fg; }")
+        _theme.bind_style(title_lbl, "QLabel { font-weight: 600; font-size: 13pt; color: @widget-fg; }")
         header.addWidget(title_lbl)
         header.addStretch()
         refresh_btn = QPushButton(tr("刷新"), popup)
@@ -4139,15 +4121,30 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         header.addWidget(refresh_btn)
         layout.addLayout(header)
 
-        sys_summary_lbl = QLabel(popup)
-        sys_summary_lbl.setWordWrap(True)
-        _theme.bind_style(sys_summary_lbl, "QLabel { color: @fg; }")
-        layout.addWidget(sys_summary_lbl)
+        memory_header = QHBoxLayout()
+        available_lbl = QLabel(popup)
+        _theme.bind_style(available_lbl, "QLabel { color: @fg; font-size: 13pt; font-weight: 600; }")
+        memory_header.addWidget(available_lbl)
+        memory_header.addStretch()
+        usage_lbl = QLabel(popup)
+        _theme.bind_style(usage_lbl, "QLabel { color: @fg; font-weight: 600; }")
+        memory_header.addWidget(usage_lbl)
+        layout.addLayout(memory_header)
 
         mem_bar = QProgressBar(popup)
         mem_bar.setRange(0, 100)
         mem_bar.setTextVisible(False)
         layout.addWidget(mem_bar)
+
+        system_row = QHBoxLayout()
+        capacity_lbl = QLabel(popup)
+        capacity_lbl.setCursor(Qt.WhatsThisCursor)
+        _theme.bind_style(capacity_lbl, "QLabel { color: @fg-muted; }")
+        system_row.addWidget(capacity_lbl)
+        system_row.addStretch()
+        cpu_lbl = QLabel(popup)
+        system_row.addWidget(cpu_lbl)
+        layout.addLayout(system_row)
 
         app_summary_lbl = QLabel(popup)
         app_summary_lbl.setWordWrap(True)
@@ -4197,25 +4194,23 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         def _populate():
             details = get_system_memory_details()
             cpu = get_system_cpu_percent()
+            cpu_lbl.setText(tr("CPU 占用 {}").format(f"{cpu:.0f}%" if cpu is not None else "--"))
+            mem_bar.setVisible(bool(details))
+            usage_lbl.setVisible(bool(details))
+            capacity_lbl.setVisible(bool(details))
             if details:
                 mem_bar.setValue(int(details['percent']))
-                cpu_str = f"{cpu:.0f}%" if cpu is not None else "--"
-                sys_summary_lbl.setText(
-                    tr("物理内存: {} / {} ({}%) · 可用 {} | 提交: {} / {} ({}%) | CPU {}")
-                    .format(
-                        _fmt_mb(details['used_mb']),
-                        _fmt_mb(details['total_mb']),
-                        details['percent'],
-                        _fmt_mb(details['avail_mb']),
-                        _fmt_mb(details['commit_used_mb']),
-                        _fmt_mb(details['commit_total_mb']),
-                        details['commit_percent'],
-                        cpu_str,
-                    )
-                )
+                available_lbl.setText(tr("内存还可用 {}").format(_fmt_mb(details['avail_mb'])))
+                usage_lbl.setText(tr("已用 {}%").format(details['percent']))
+                capacity_lbl.setText(tr("已用 {}，共 {}").format(
+                    _fmt_mb(details['used_mb']), _fmt_mb(details['total_mb'])) + "  ⓘ")
+                capacity_lbl.setToolTip(tr(
+                    "系统已承诺分配 {}，上限 {}（已用 {}%）。\n"
+                    "这部分可由内存和硬盘上的分页文件共同承担，不是额外占用的物理内存。"
+                ).format(_fmt_mb(details['commit_used_mb']), _fmt_mb(details['commit_total_mb']),
+                         details['commit_percent']))
             else:
-                mem_bar.setValue(0)
-                sys_summary_lbl.setText(tr("无法读取系统内存详情"))
+                available_lbl.setText(tr("无法读取系统内存详情"))
 
             ws_mb = get_process_memory_usage_mb()
             proc_res = get_process_resources() or {}
@@ -4276,7 +4271,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         _populate()
         popup.adjustSize()
 
-        target = anchor if anchor is not None else getattr(self, 'memory_usage_label', None)
+        target = anchor if anchor is not None else getattr(self, 'resource_label', None)
         if target is not None and target.isVisible():
             pos = target.mapToGlobal(target.rect().bottomLeft())
             pos.setY(pos.y() + 4)
@@ -4302,16 +4297,8 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         path = getattr(pane, 'current_path', '') if pane else ''
         cache = getattr(pane, '_git_status_cache', None) if pane else None
         summary = cache.get('result') if cache and cache.get('path') == path else None
-        label.setText(summary or '')
-        if summary:
-            from PyQt5.QtGui import QTextDocument
-            document = QTextDocument()
-            document.setHtml(summary)
-            label.setToolTip(document.toPlainText())
-            label.show()
-        else:
-            label.setToolTip('')
-            label.hide()
+        label.set_status_tip(summary)
+        label.setVisible(summary is not None)
 
     def _restore_last_active_tab(self):
         return SessionController(self)._restore_last_active_tab()
@@ -4692,7 +4679,7 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         _theme.bind_style(self.split_controls,
                           'QWidget#tabexSplitControls { background: @chrome-bg; border-bottom: 1px solid @chrome-border; }'
                           'QToolButton { padding: 4px 10px; border: 1px solid @chrome-border;'
-                          ' border-radius: 6px; color: @fg; background: @editor-bg; }'
+                          ' border-radius: 8px; color: @fg; background: @surface-card; }'
                           'QToolButton:hover { background: @toolbar-hover-bg; }'
                           'QToolButton:checked { background: @toolbar-checked-bg;'
                           ' border-color: @toolbar-checked-border; font-weight: 600; }'

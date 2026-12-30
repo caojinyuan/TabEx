@@ -11,6 +11,7 @@ from . import i18n, worktime
 
 from .debuglog import debug_print
 from .i18n import tr
+from .status_tip import StatusTip
 from .json_store import atomic_write_bytes
 
 
@@ -305,15 +306,6 @@ def rule_text(rules):
         f"{rules['work_minutes'] / 60:g}", rules['lunch_minutes'], rules['core_start'], rules['core_end'])
 
 
-@dataclass(frozen=True)
-class ClockTip:
-    title: str
-    caption: str = ''
-    rows: tuple[tuple[str, str], ...] = ()
-    progress: int | None = None
-    warning: bool = False
-
-
 def _clock_title(record, now, worked):
     if record.core_gaps(now):
         return tr('核心时间不足')
@@ -335,7 +327,7 @@ def clock_tooltip(data, now):
     day = worktime.work_date(now)
     record = data.record(day)
     if record is None:
-        return ClockTip(today_summary(data, now))
+        return StatusTip(today_summary(data, now), hint=tr('点击打开工时记录'))
 
     rules = data.rules_for(day)
     worked = record.minutes_at(now, rules)
@@ -363,8 +355,8 @@ def clock_tooltip(data, now):
                 core = tr('未开始') if now < worktime.at(day, rules['core_start']) else tr('进行中')
             rows.append((tr('核心时段'), core))
 
-    return ClockTip(title, caption, tuple(rows), progress,
-                    record.status(now) in (worktime.CORE, worktime.SHORT, worktime.INCOMPLETE))
+    return StatusTip(title, caption, tuple(rows), progress,
+                     record.status(now) in (worktime.CORE, worktime.SHORT, worktime.INCOMPLETE))
 
 
 def today_summary(data, now):

@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import theme as _theme
 from .i18n import tr
 from .screenshot_annotate import ACCENT, EFFECT_KINDS, PALETTE, WIDTHS
 from .screenshot_beautify import OPTION_ORDER, normalize
@@ -36,18 +37,26 @@ RATIOS = (('自由', 0.0), ('1:1', 1.0), ('4:3', 4 / 3), ('3:2', 3 / 2), ('16:9'
 BUTTON = 32
 ICON = 20
 TOOLBAR_STYLE = (
-    "#screenshotToolbar { background: #ffffff; border: 1px solid #d0d4da; border-radius: 10px; }"
-    "#screenshotToolbar QToolButton { border: 1px solid transparent; border-radius: 6px; background: transparent; }"
-    "#screenshotToolbar QToolButton:hover { background: #eaf1fe; }"
-    "#screenshotToolbar QToolButton:checked { background: #d6e6ff; border-color: #2f8cff; }"
+    "#screenshotToolbar { background: @surface-card; border: 1px solid @chrome-border; border-radius: 12px; }"
+    "#screenshotToolbar QToolButton { border: 1px solid transparent; border-radius: 8px; background: transparent; }"
+    "#screenshotToolbar QToolButton:hover { background: @toolbar-hover-bg; }"
+    "#screenshotToolbar QToolButton:checked { background: @toolbar-checked-bg; border-color: @focus-border; }"
     "#screenshotToolbar QToolButton:disabled { background: transparent; }"
-    "#screenshotToolbar QLabel { color: #404040; font-size: 12px; }"
-    "#screenshotToolbar QCheckBox { color: #202020; font-size: 12px; spacing: 5px; }"
-    "#screenshotToolbar QSpinBox, #screenshotToolbar QComboBox { background: #ffffff; color: #202020; "
-    "border: 1px solid #c8ccd2; border-radius: 5px; padding: 2px 4px; min-height: 20px; }"
-    "#screenshotToolbar QSpinBox:focus, #screenshotToolbar QComboBox:focus { border-color: #2f8cff; }"
-    "#screenshotToolbar QFrame#toolbarSeparator { background: #e0e3e8; max-width: 1px; min-width: 1px; }"
+    "#screenshotToolbar QLabel { color: @fg; font-size: 12px; }"
+    "#screenshotToolbar QCheckBox { color: @fg; font-size: 12px; spacing: 5px; }"
+    "#screenshotToolbar QSpinBox, #screenshotToolbar QComboBox { background: @input-bg; color: @input-fg; "
+    "border: 1px solid @input-border; border-radius: 7px; padding: 2px 4px; min-height: 20px; }"
+    "#screenshotToolbar QSpinBox:focus, #screenshotToolbar QComboBox:focus { border-color: @focus-border; }"
+    "#screenshotToolbar QFrame#toolbarSeparator { background: @chrome-border; max-width: 1px; min-width: 1px; }"
 )
+
+
+def _refresh_capture_icon(widget):
+    if isinstance(widget, QToolButton) and (name := widget.property('captureIcon')):
+        widget.setIcon(make_icon(name, _theme.color('fg'), disabled_color=_theme.color('fg-disabled')))
+
+
+_theme.add_widget_hook(_refresh_capture_icon)
 
 
 class _GeometrySpin(QSpinBox):
@@ -76,7 +85,7 @@ class _Toolbar(QFrame):
         self.setObjectName('screenshotToolbar')
         self.setAttribute(Qt.WA_NoMousePropagation, True)
         self.setCursor(Qt.ArrowCursor)
-        self.setStyleSheet(TOOLBAR_STYLE)
+        _theme.bind_style(self, TOOLBAR_STYLE)
         self._tool = ''
         self._selected_kind = ''
         self._beautify = normalize(beautify)
@@ -200,7 +209,8 @@ class _Toolbar(QFrame):
 
     def _icon_button(self, icon_name, label, checkable=False):
         button = self._plain_button(checkable)
-        button.setIcon(make_icon(icon_name))
+        button.setProperty('captureIcon', icon_name)
+        _refresh_capture_icon(button)
         button.setIconSize(QSize(ICON, ICON))
         button.setFixedSize(BUTTON, BUTTON)
         text = tr(label)

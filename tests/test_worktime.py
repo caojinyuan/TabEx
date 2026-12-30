@@ -733,10 +733,10 @@ class WorkTimeAgentTests(QtCase):
 class WorkTimeFeatureSwitchTests(QtCase):
     def test_clock_tooltip_keeps_each_cell_on_one_line(self):
         from PyQt5.QtWidgets import QLabel, QProgressBar
-        from tabexplorer.titlebar import _ClockCard
+        from tabexplorer.titlebar import _StatusCard
         data = worktime.WorkTimeData({'enabled': True})
         data.observe(moment('07:22'))
-        card = _ClockCard(None, worktime_report.clock_tooltip(data, moment('14:00')), '')
+        card = _StatusCard(None, worktime_report.clock_tooltip(data, moment('14:00')))
         self.addCleanup(card.deleteLater)
         card.grab()
         self.assertEqual(card.findChild(QProgressBar).value(), 368 * 1000 // 480)
@@ -750,8 +750,9 @@ class WorkTimeFeatureSwitchTests(QtCase):
 
     def test_clock_tooltip_survives_quick_reentry(self):
         from PyQt5.QtCore import QEvent
-        from tabexplorer.titlebar import _WorkTimeButton
-        button = _WorkTimeButton(None)
+        from tabexplorer.titlebar import _StatusButton
+        button = _StatusButton(None)
+        button.set_status_tip(worktime_report.clock_tooltip(worktime.WorkTimeData(), moment('08:30')))
         self.addCleanup(button.deleteLater)
         for _ in range(2):
             QApplication.sendEvent(button, QEvent(QEvent.Enter))
@@ -761,10 +762,10 @@ class WorkTimeFeatureSwitchTests(QtCase):
             self.assertFalse(card.isVisible())
 
     def test_title_and_hover_follow_clock_and_agent(self):
-        from tabexplorer.titlebar import _WorkTimeButton
+        from tabexplorer.titlebar import _StatusButton
         from tabexplorer.worktime_mixin import WorkTimeMixin
         host = WorkTimeMixin()
-        host.worktime_button = _WorkTimeButton(None)
+        host.worktime_button = _StatusButton(None)
         self.addCleanup(host.worktime_button.deleteLater)
         host._worktime_store = self.store
         host._worktime_signature = host._worktime_data = None

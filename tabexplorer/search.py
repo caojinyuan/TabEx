@@ -940,11 +940,11 @@ class SearchDialog(QDialog):
         search_card.setObjectName('tabexSearchCard')
         _theme.bind_style(
             search_card,
-            "QFrame#tabexSearchCard { background-color: @chrome-bg; border: 1px solid @chrome-border;"
-            " border-radius: 8px; }"
+            "QFrame#tabexSearchCard { background-color: @surface-card; border: 1px solid @chrome-border;"
+            " border-radius: 12px; }"
         )
         card_layout = QVBoxLayout(search_card)
-        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setContentsMargins(14, 12, 14, 12)
         card_layout.setSpacing(8)
 
         top_grid = QGridLayout()
@@ -1079,8 +1079,8 @@ class SearchDialog(QDialog):
         self.advanced_filters.setObjectName('tabexSearchAdvanced')
         _theme.bind_style(
             self.advanced_filters,
-            "QFrame#tabexSearchAdvanced { background: @editor-bg; border: 1px solid @chrome-border;"
-            " border-radius: 6px; }"
+            "QFrame#tabexSearchAdvanced { background: @dialog-bg; border: 1px solid @chrome-border;"
+            " border-radius: 9px; }"
         )
         advanced = QVBoxLayout(self.advanced_filters)
         advanced.setContentsMargins(12, 10, 12, 10)
@@ -1206,7 +1206,7 @@ class SearchDialog(QDialog):
                 background-color: @editor-bg;
                 alternate-background-color: @chrome-bg;
                 border: 1px solid @chrome-border;
-                border-radius: 8px;
+                border-radius: 10px;
                 outline: 0;
                 selection-background-color: @selection-bg;
                 selection-color: @selection-fg;

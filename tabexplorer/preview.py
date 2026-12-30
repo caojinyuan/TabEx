@@ -1322,22 +1322,22 @@ class PreviewDialog(QDialog):
         self.setWindowIcon(icon)
         self.resize(900, 650)
         theme.bind_style(self, """
-            QDialog { background: @widget-bg; color: @fg; }
+            QDialog { background: @dialog-bg; color: @fg; }
             QPlainTextEdit, QTextBrowser, QTableWidget, QScrollArea { background: @editor-bg; color: @fg;
-                border: 1px solid @chrome-border; border-radius: 8px; selection-background-color: @selection-bg;
+                border: 1px solid @chrome-border; border-radius: 12px; selection-background-color: @selection-bg;
                 selection-color: @selection-fg; }
             QLineEdit, QComboBox { background: @input-bg; color: @input-fg;
-                border: 1px solid @input-border; border-radius: 6px; padding: 5px 10px; }
+                border: 1px solid @input-border; border-radius: 8px; padding: 5px 10px; }
             QLineEdit:focus, QComboBox:focus { border: 1.5px solid @focus-border; }
             QPushButton { background: @palette-button; color: @fg; border: 1px solid @chrome-border;
-                border-radius: 6px; padding: 5px 12px; }
+                border-radius: 8px; padding: 5px 12px; }
             QPushButton:hover:!disabled { background: @toolbar-hover-bg; border-color: @input-border; }
             QPushButton:checked { border-color: @focus-border; background: @selection-bg; color: @selection-fg; }
             QLabel { color: @fg; }
             QLabel#previewType { background: @surface-card; color: @fg-muted; border: 1px solid @chrome-border;
                 border-radius: 10px; padding: 2px 10px; font-weight: 600; }
             QLabel#previewStatus { color: @fg-muted; }
-            QLabel#previewStateTitle { font-size: 16px; font-weight: 600; }
+            QLabel#previewStateTitle { font-size: 13pt; font-weight: 600; }
             QLabel#previewStateMessage { color: @fg-muted; }
             QPushButton#previewIcon { padding: 4px; min-width: 22px; max-width: 30px; }
         """)

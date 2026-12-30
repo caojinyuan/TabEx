@@ -25,9 +25,9 @@ _ROLE_LABEL, _ROLE_MATCHES, _ROLE_DESCRIPTION, _ROLE_KEYS, _ROLE_GROUP, _ROLE_SE
     Qt.UserRole + offset for offset in range(1, 8))
 
 _QUICK_INPUT_CSS = """
-QFrame#quickInputFrame { background: @widget-bg; border: 1px solid @widget-border; border-radius: 6px; }
-QLineEdit { background: @input-bg; color: @input-fg; border: 1px solid @focus-border; border-radius: 2px;
-            padding: 4px 6px; selection-background-color: @selection-bg; selection-color: @selection-fg; }
+QFrame#quickInputFrame { background: @surface-card; border: 1px solid @widget-border; border-radius: 12px; }
+QLineEdit { background: @input-bg; color: @input-fg; border: 1px solid @focus-border; border-radius: 8px;
+            padding: 4px 10px; selection-background-color: @selection-bg; selection-color: @selection-fg; }
 QTreeWidget { background: transparent; border: none; outline: 0; }
 QTreeWidget::item, QTreeWidget::item:selected, QTreeWidget::item:hover { background: transparent; border: none; }
 QLabel { color: @fg-muted; background: transparent; padding: 0px 4px 2px 4px; }
@@ -728,5 +728,5 @@ class CommandPalette(QDialog):
             layer = QColor(shadow)
             layer.setAlphaF(min(1.0, shadow.alphaF() * 0.14 * (1.0 - step / (steps + 1.0))))
             painter.setBrush(layer)
-            painter.drawRoundedRect(frame.adjusted(-step, -step * 0.4, step, step * 1.2), 6 + step, 6 + step)
+            painter.drawRoundedRect(frame.adjusted(-step, -step * 0.4, step, step * 1.2), 12 + step, 12 + step)
         painter.end()

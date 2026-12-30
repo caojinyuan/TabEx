@@ -26,9 +26,9 @@ from .worktime_report import (
 )
 
 _CSS = _theme.DIALOG_CSS + """
-QLabel#worktimeValue { color: @fg; font-size: 19pt; font-weight: 600; }
-QLabel#worktimeAccent { color: @link-fg; font-size: 19pt; font-weight: 600; }
-QLabel#worktimeTitle { color: @fg; font-size: 11pt; font-weight: 600; }
+QLabel#worktimeValue { color: @fg; font-size: 16pt; font-weight: 500; }
+QLabel#worktimeAccent { color: @link-fg; font-family: "Segoe UI Semibold"; font-size: 21pt; }
+QLabel#worktimeTitle { color: @fg; font-size: 12pt; font-weight: 600; }
 QProgressBar#worktimeProgress { background: @chrome-border; border: none; border-radius: 3px; max-height: 6px; min-height: 6px; }
 QProgressBar#worktimeProgress::chunk { background: @button-bg; border-radius: 3px; }
 QPushButton#worktimeView { padding: 5px 12px; }
@@ -38,7 +38,7 @@ QPushButton#tabexPrimaryBtn:disabled { background: @palette-button; color: @fg-d
 QPushButton#worktimeMore::menu-indicator { image: url(@ui-chevron-down-url); width: 9px; height: 9px;
     subcontrol-origin: padding; subcontrol-position: center right; right: 9px; }
 QTimeEdit, QDateEdit {
-    background-color: @input-bg; color: @input-fg; border: 1px solid @input-border; border-radius: 6px;
+    background-color: @input-bg; color: @input-fg; border: 1px solid @input-border; border-radius: 8px;
     padding: 4px 10px; min-height: 20px;
 }
 QTimeEdit:focus, QDateEdit:focus { border: 1.5px solid @focus-border; }
@@ -1133,7 +1133,7 @@ class LeaveReminder(QWidget):
         card.setObjectName('worktimeReminder')
         _theme.bind_style(card, _CSS + """
 QFrame#worktimeReminder { background: @editor-bg; border: 1px solid @chrome-border; border-left: 4px solid @button-bg;
-    border-radius: 8px; }
+    border-radius: 12px; }
 QLabel#worktimeReminderTitle { color: @fg; font-size: 15pt; font-weight: 600; }
 """)
         outer.addWidget(card)

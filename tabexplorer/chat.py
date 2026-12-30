@@ -171,24 +171,25 @@ class ChatPanel(QWidget):
     def _setup_ui(self):
         from PyQt5.QtWidgets import QTextBrowser, QPlainTextEdit
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
 
         # 标题栏
         header = QWidget()
-        _theme.bind_style(header, "background: #E3F2FD; border-radius: 4px;")
+        _theme.bind_style(header, "background: @surface-card; color: @fg; border-radius: 10px;")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(8, 4, 8, 4)
+        header_layout.setContentsMargins(12, 8, 12, 8)
         title_lbl = QLabel(tr("🤖 AI 助手"))
-        title_lbl.setStyleSheet("font-weight: bold; font-size: 10.5pt; background: transparent;")
+        title_lbl.setStyleSheet("font-weight: 600; font-size: 12pt; background: transparent;")
         header_layout.addWidget(title_lbl)
         header_layout.addStretch()
         clear_btn = QPushButton(tr("清空"))
         clear_btn.setFixedHeight(22)
         _theme.bind_style(
             clear_btn,
-            "QPushButton{background:#fff;border:1px solid #90CAF9;border-radius:3px;font-size:9pt;padding:0 6px;}"
-            "QPushButton:hover{background:#BBDEFB;}"
+            "QPushButton{background:@palette-button;color:@fg;border:1px solid @chrome-border;"
+            "border-radius:7px;font-size:9pt;padding:0 8px;}"
+            "QPushButton:hover{background:@toolbar-hover-bg;}"
         )
         clear_btn.clicked.connect(self.clear_chat)
         header_layout.addWidget(clear_btn)
@@ -198,8 +199,7 @@ class ChatPanel(QWidget):
         self.context_label = QLabel(tr("当前目录: —"))
         _theme.bind_style(
             self.context_label,
-            "color:#555; font-size:8.5pt; padding:2px 6px;"
-            "background:#f0f4f8; border-radius:3px;"
+            "color:@fg-muted; font-size:9pt; padding:3px 8px; background:transparent;"
         )
         self.context_label.setWordWrap(True)
         layout.addWidget(self.context_label)
@@ -212,8 +212,8 @@ class ChatPanel(QWidget):
         )
         _theme.bind_style(
             self.chat_display,
-            "QTextBrowser{background:#fafafa;border:1px solid #e0e0e0;"
-            "border-radius:4px;font-family:'Microsoft YaHei UI','Segoe UI',Arial;"
+            "QTextBrowser{background:@surface-card;color:@fg;border:1px solid @chrome-border;"
+            "border-radius:12px;font-family:'Microsoft YaHei UI','Segoe UI',Arial;"
             "font-size:9.5pt;}"
         )
         self.chat_display.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -229,9 +229,9 @@ class ChatPanel(QWidget):
         self.input_box.setAttribute(Qt.WA_InputMethodEnabled, True)
         _theme.bind_style(
             self.input_box,
-            "QPlainTextEdit{border:1px solid #d0d0d0;border-radius:4px;padding:4px;"
+            "QPlainTextEdit{background:@input-bg;color:@input-fg;border:1px solid @input-border;border-radius:10px;padding:7px;"
             "font-family:'Microsoft YaHei UI','Segoe UI',Arial;font-size:9.5pt;}"
-            "QPlainTextEdit:focus{border:1px solid #42A5F5;}"
+            "QPlainTextEdit:focus{border:1px solid @focus-border;}"
         )
         self.input_box.installEventFilter(self)
         # QPlainTextEdit 的鼠标事件实际落在 viewport 上，这里一并监听
@@ -244,10 +244,10 @@ class ChatPanel(QWidget):
         self.send_btn.setFixedHeight(28)
         _theme.bind_style(
             self.send_btn,
-            "QPushButton{background:#1976D2;color:white;border:none;border-radius:4px;"
+            "QPushButton{background:@button-bg;color:@button-fg;border:none;border-radius:8px;"
             "font-size:9.5pt;font-weight:bold;padding:0 16px;}"
-            "QPushButton:hover{background:#1565C0;}"
-            "QPushButton:disabled{background:#BDBDBD;}"
+            "QPushButton:hover{background:@button-hover-bg;}"
+            "QPushButton:disabled{background:@chrome-bg;color:@fg-disabled;}"
         )
         self.send_btn.clicked.connect(self.send_message)
         self.cancel_btn = QPushButton(tr("取消"))
@@ -282,7 +282,7 @@ class ChatPanel(QWidget):
 
         # 状态提示
         self.status_lbl = QLabel("")
-        _theme.bind_style(self.status_lbl, "color:#888;font-size:8.5pt;")
+        _theme.bind_style(self.status_lbl, "color:@fg-muted;font-size:9pt;")
         layout.addWidget(self.status_lbl)
 
     # ── 鼠标点击：确保焦点转移到输入框 ──────────────────────────────────────
