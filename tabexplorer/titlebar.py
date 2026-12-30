@@ -364,7 +364,8 @@ class TitlebarMixin:
         _set_tool_icon(self.workspace_tools_button, 'workspace-tools', QStyle.SP_FileDialogDetailedView)
         self.workspace_tools_button.setFixedSize(btn_size, btn_size)
         self.workspace_tools_button.setPopupMode(QToolButton.InstantPopup)
-        tools_menu = QMenu(self.workspace_tools_button)
+        # 父对象用主窗口而非按钮，否则会继承标题栏的 `*` 底色样式，分节标题和悬停高亮都画不出来
+        tools_menu = QMenu(self)
         self._populate_workspace_tools_menu(tools_menu)
         _theme.apply_menu_style(tools_menu)
         self.workspace_tools_menu = tools_menu

@@ -201,7 +201,7 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 
 ## 配置、日志与文档
 
-- **配置目录**：`TabEx_config/`（`config.json`、`bookmarks.json`、`frequent_dirs.json`、`worktime.json`、截图历史），默认位于程序同级目录；通过「工具 → 关于 TabEx」查看实际路径。
-- **日志与诊断**：`TabEx_logs/`，遇到异常可通过「工具 → 导出崩溃诊断包...」导出脱敏包后前往 [Issues](https://github.com/caojinyuan/TabEx/issues) 反馈。
+- **配置目录**：`TabEx_config/`（`config.json`、`bookmarks.json`、`frequent_dirs.json`、`worktime.json`、截图历史），默认位于程序同级目录；通过「工具 → 帮助与诊断 → 关于 TabEx」查看实际路径。
+- **日志与诊断**：`TabEx_logs/`，遇到异常可通过「工具 → 帮助与诊断 → 导出崩溃诊断包...」导出脱敏包后前往 [Issues](https://github.com/caojinyuan/TabEx/issues) 反馈。
 - **更多文档**：[功能演示维护指南](docs/FEATURE_DEMOS.md) · [详细用法与架构设计](docs/DESIGN.md) · [发布流程与签名](docs/RELEASING.md) · [更新记录](docs/DESIGN.md#changes)
 

@@ -201,7 +201,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 
 ## Configuration, Logs & Docs
 
-- **Config directory**: `TabEx_config/` (`config.json`, `bookmarks.json`, `frequent_dirs.json`, `worktime.json`, screenshot history) next to the app; check exact paths via **Tools → About TabEx**.
-- **Logs & diagnostics**: `TabEx_logs/`. For issues or slowness, export a redacted bundle via **Tools → Export crash diagnostics…** and open an [Issue](https://github.com/caojinyuan/TabEx/issues).
+- **Config directory**: `TabEx_config/` (`config.json`, `bookmarks.json`, `frequent_dirs.json`, `worktime.json`, screenshot history) next to the app; check exact paths via **Tools → Help and Diagnostics → About TabEx**.
+- **Logs & diagnostics**: `TabEx_logs/`. For issues or slowness, export a redacted bundle via **Tools → Help and Diagnostics → Export crash diagnostics…** and open an [Issue](https://github.com/caojinyuan/TabEx/issues).
 - **More docs**: [Demo & Maintenance Guide](docs/FEATURE_DEMOS.md) · [Detailed Usage & Architecture](docs/DESIGN.md) · [Releasing & Signing](docs/RELEASING.md) · [Changelog](docs/DESIGN.md#changes)
 

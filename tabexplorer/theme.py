@@ -189,6 +189,12 @@ def _complete_colors(dark, prominent, colors):
     put('list-active-border', tokens['list-active-bg'])
     put('list-highlight-fg', tokens['link-fg'])
     put('list-active-highlight-fg', tokens['list-highlight-fg'])
+    # 设置导航、下拉列表和勾选框的选中态：中性色，与标题栏图标和当前标签一致，强调色只留给主按钮和焦点框
+    put('choice-active-bg', tokens['tab-selected-bg'] if dark else _mix(tokens['editor-bg'], tokens['fg'], 0.10))
+    put('choice-active-fg', tokens['tab-selected-fg'])
+    put('choice-active-border', tokens['choice-active-bg'])
+    put('check-active-bg', tokens['fg'])
+    put('check-active-fg', tokens['editor-bg'])
     put('widget-bg', tokens['menu-bg'])
     put('widget-fg', tokens['fg'])
     put('widget-border', tokens['menu-border'])
@@ -266,6 +272,7 @@ _THEMES = {theme.id: theme for theme in (
         'tab-selected-border': '#D5DAE3', 'tab-selected-fg': '#14171F',
         'tab-inactive-fg': '#5B616C', 'input-border': '#CFD4DD', 'input-placeholder': '#767C87',
         'button-hover-bg': '#0258A8', 'menu-bg': '#FFFFFF', 'menu-border': '#D5DAE2', 'menu-separator': '#E8EBF0',
+        'menu-selection-bg': '#E6EBF2', 'menu-selection-fg': '#111827', 'choice-active-bg': '#E6EBF2',
         'list-hover-bg': '#F1F3F6', 'list-active-bg': '#E6EBF2', 'list-active-fg': '#111827',
         'list-active-border': '#005FB8', 'list-highlight-fg': '#0066BF', 'widget-bg': '#FAFAFC',
         'widget-border': '#DCE0E8', 'tooltip-border': '#CFD4DD',
@@ -496,7 +503,8 @@ _THEMES = {theme.id: theme for theme in (
         'button-hover-bg': '#000000', 'menu-bg': '#000000', 'menu-border': '#6FC3DF',
         'menu-selection-bg': '#000000', 'menu-selection-border': '#F38518', 'menu-separator': '#6FC3DF',
         'list-hover-bg': '#FFFFFF1A', 'list-active-bg': '#000000', 'list-active-fg': '#FFFFFF',
-        'list-active-border': '#F38518', 'list-highlight-fg': '#F38518', 'widget-bg': '#0C141F',
+        'list-active-border': '#F38518', 'choice-active-border': '#F38518',
+        'list-highlight-fg': '#F38518', 'widget-bg': '#0C141F',
         'widget-border': '#6FC3DF', 'widget-shadow': '#00000000', 'keybinding-bg': '#000000',
         'keybinding-border': '#6FC3DF', 'keybinding-bottom-border': '#6FC3DF', 'scrollbar-bg': '#6FC3DF99',
         'scrollbar-hover-bg': '#6FC3DFCC', 'scrollbar-active-bg': '#6FC3DF', 'palette-window': '#000000',
@@ -514,7 +522,8 @@ _THEMES = {theme.id: theme for theme in (
         'input-placeholder': '#6D6D6D', 'button-bg': '#0F4A85', 'button-hover-bg': '#0F4A85',
         'menu-bg': '#FFFFFF', 'menu-border': '#0F4A85', 'menu-selection-bg': '#0F4A85',
         'menu-separator': '#0F4A85', 'list-hover-bg': '#0F4A851A', 'list-active-bg': '#FFFFFF',
-        'list-active-fg': '#292929', 'list-active-border': '#006BBD', 'list-highlight-fg': '#0F4A85',
+        'list-active-fg': '#292929', 'list-active-border': '#006BBD', 'choice-active-border': '#006BBD',
+        'list-highlight-fg': '#0F4A85',
         'widget-bg': '#FFFFFF', 'widget-border': '#0F4A85', 'widget-shadow': '#00000000',
         'keybinding-bg': '#FFFFFF', 'keybinding-border': '#0F4A85', 'keybinding-bottom-border': '#0F4A85',
         'scrollbar-bg': '#0F4A8566', 'scrollbar-hover-bg': '#0F4A8599', 'scrollbar-active-bg': '#0F4A85',
@@ -942,8 +951,8 @@ QCheckBox::indicator:hover:!disabled {
     border-color: @focus-border;
 }
 QCheckBox::indicator:checked {
-    background-color: @button-bg;
-    border-color: @button-bg;
+    background-color: @check-active-bg;
+    border-color: @check-active-bg;
     image: url(@ui-check-url);
 }
 QCheckBox::indicator:disabled {
@@ -958,8 +967,8 @@ QRadioButton::indicator {
     background-color: @input-bg;
 }
 QRadioButton::indicator:checked {
-    border: 4.5px solid @button-bg;
-    background-color: @button-fg;
+    border: 4.5px solid @check-active-bg;
+    background-color: @check-active-fg;
 }
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background-color: @input-bg;
@@ -975,6 +984,7 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus,
 QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border: 1.5px solid @focus-border;
 }
+QComboBox { combobox-popup: 0; }
 QComboBox::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: center right;
@@ -993,8 +1003,8 @@ QComboBox QAbstractItemView {
     border: 1px solid @menu-border;
     border-radius: 6px;
     padding: 4px;
-    selection-background-color: @menu-selection-bg;
-    selection-color: @menu-selection-fg;
+    selection-background-color: @choice-active-bg;
+    selection-color: @choice-active-fg;
     outline: 0;
 }
 QSpinBox::up-button, QDoubleSpinBox::up-button,
@@ -1096,6 +1106,26 @@ QListWidget::item:selected {
     background-color: @selection-bg;
     color: @selection-fg;
 }
+QListWidget#tabexSideNav {
+    background-color: @surface-card;
+    padding: 6px;
+}
+QListWidget#tabexSideNav::item {
+    color: @fg-muted;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 7px 10px;
+    margin: 1px 0px;
+}
+QListWidget#tabexSideNav::item:hover:!selected {
+    background-color: @list-hover-bg;
+    color: @fg;
+}
+QListWidget#tabexSideNav::item:selected {
+    background-color: @choice-active-bg;
+    color: @choice-active-fg;
+    border-color: @choice-active-border;
+}
 QHeaderView::section {
     background-color: @surface-card;
     color: @fg-muted;
@@ -1166,7 +1196,7 @@ QPushButton#tabexChipBtn:hover:!disabled {
 
 def _resolve_token(name):
     if name == 'ui-check-url':
-        return _indicator_svg_url('check', color('button-fg') or '#ffffff')
+        return _indicator_svg_url('check', color('check-active-fg') or '#ffffff')
     if name == 'ui-chevron-down-url':
         return _indicator_svg_url('chevron-down', color('fg-muted') or '#666666')
     if name == 'ui-chevron-up-url':
@@ -1530,12 +1560,14 @@ class _ModernMenuStyle(QProxyStyle):
             from PyQt5.QtGui import QIcon
             pixmap = option.icon.pixmap(icon_size, icon_size, QIcon.Normal if enabled else QIcon.Disabled)
             painter.drawPixmap(icon_rect, pixmap)
-        elif option.checked:
-            pen = QPen(qcolor('focus-border') if not selected else fg_col, 1.8)
+        if option.checked:
+            pen = QPen(fg_col, 1.8)
             pen.setCapStyle(Qt.RoundCap)
             pen.setJoinStyle(Qt.RoundJoin)
             painter.setPen(pen)
-            cx, cy = icon_rect.center().x(), icon_rect.center().y()
+            # 左侧已有图标时勾选标记画在行尾，否则看不出开关状态
+            cx = icon_rect.center().x() if option.icon.isNull() else rect.right() - 16
+            cy = icon_rect.center().y()
             painter.drawLine(QPointF(cx - 4.0, cy + 0.5), QPointF(cx - 1.0, cy + 3.5))
             painter.drawLine(QPointF(cx - 1.0, cy + 3.5), QPointF(cx + 4.5, cy - 3.0))
 
@@ -1544,7 +1576,8 @@ class _ModernMenuStyle(QProxyStyle):
         label_text, shortcut_text = (text.split('\t', 1) + [''])[:2]
         label_text = label_text.replace('&', '')
         text_left = icon_rect.right() + 10
-        right_pad = 24 if option.menuItemType == QStyleOptionMenuItem.SubMenu else 14
+        marked = option.menuItemType == QStyleOptionMenuItem.SubMenu or (option.checked and not option.icon.isNull())
+        right_pad = 26 if marked else 14
         painter.setFont(option.font)
         if shortcut_text:
             fm = painter.fontMetrics()

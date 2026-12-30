@@ -838,11 +838,12 @@ class SettingsDialog(QDialog):
         
         # 主布局拼接
         self.settings_navigation = QListWidget(self)
+        self.settings_navigation.setObjectName('tabexSideNav')
         self.settings_navigation.setAccessibleName(tr('设置'))
         labels = [self.settings_tabs.tabText(index) for index in range(self.settings_tabs.count())]
         self.settings_navigation.addItems(labels)
         self.settings_navigation.setFixedWidth(max(118, max(self.fontMetrics().horizontalAdvance(label)
-                                                            for label in labels) + 30))
+                                                            for label in labels) + 48))
         self.settings_tabs.tabBar().hide()
         self.settings_navigation.currentRowChanged.connect(self.settings_tabs.setCurrentIndex)
         self.settings_tabs.currentChanged.connect(self.settings_navigation.setCurrentRow)

@@ -1006,6 +1006,7 @@ class InterfaceTests(unittest.TestCase):
     def test_tools_menu_groups_danger_and_preserves_actions(self):
         """工具菜单按功能分组，并保留原操作连接。"""
         from PyQt5.QtWidgets import QMenu, QToolButton
+        from tabexplorer import theme as _menu_theme
         from tabexplorer.commands import menu_commands
         callbacks = {name: Mock() for name in (
             'show_file_tasks', 'show_directory_compare', 'preview_batch_rename', 'save_named_workspace',
@@ -1020,8 +1021,17 @@ class InterfaceTests(unittest.TestCase):
         menu = QMenu()
         self.addCleanup(menu.deleteLater)
         self.module.MainWindow._populate_workspace_tools_menu(owner, menu)
-        sections = [action.text() for action in menu.actions() if action.isSeparator()]
-        self.assertEqual(sections, ['新建', '文件操作', '撤销', '收集篮', '导航', '系统', '截图', '危险操作', '诊断'])
+        submenus = {action.text(): action.menu() for action in menu.actions() if action.menu() is not None}
+        self.assertEqual(list(submenus), ['文件操作', '撤销与恢复', '视图与分屏', '截图历史与工时', '外部工具',
+                                          '终端与启动工具', '系统工具', '帮助与诊断'])
+        files = [action.text() for action in submenus['文件操作'].actions()]
+        self.assertEqual(files[files.index('危险操作') + 1:], ['强制删除', '永久删除选中项...'])
+        # 1080p 屏幕 150% 缩放时可用高度约 688：一级菜单和最长的子菜单都不超过其三分之二
+        _menu_theme.apply_menu_style(menu)
+        for candidate in (menu, submenus['文件操作']):
+            candidate.ensurePolished()
+            self.assertLessEqual(candidate.sizeHint().height(), 688 * 2 // 3)
+        by_label = {action.text(): action for _label, action in menu_commands(menu)}
         for action in menu.actions():
             if not action.isSeparator():
                 self.assertFalse(action.icon().isNull(), action.text())
@@ -1043,16 +1053,15 @@ class InterfaceTests(unittest.TestCase):
         for label, target, name in (
                 ('打开设备管理器', 'devmgmt.msc', '设备管理器'),
                 ('打开高级系统设置', 'SystemPropertiesAdvanced.exe', '高级系统设置')):
-            next(action for action in menu.actions() if action.text() == label).trigger()
+            by_label[label].trigger()
             callbacks['_open_windows_tool'].assert_called_with(target, name)
-            self.assertIn(label, [text for text, _action in menu_commands(menu)])
         owner.frequent_dirs_action.trigger()
         callbacks['show_frequent_dirs'].assert_called_once()
         self.assertIn('Ctrl+J', owner.frequent_dirs_action.text())
         self.assertTrue(owner.sync_browse_action.isCheckable())
         owner.screenshot_action.trigger()
         callbacks['start_screenshot'].assert_called_once_with(250)
-        next(action for action in menu.actions() if action.text() == '截图历史图库').trigger()
+        by_label['截图历史图库'].trigger()
         callbacks['show_screenshot_history'].assert_called_once()
         workspace_action = next(action for action in menu.actions() if action.text() == '工作区')
         self.assertIsNone(workspace_action.menu())
@@ -1062,7 +1071,7 @@ class InterfaceTests(unittest.TestCase):
         callbacks['configure_external_tools'].assert_called_once()
         owner.export_diagnostics_action.trigger()
         callbacks['export_diagnostics'].assert_called_once()
-        next(action for action in menu.actions() if action.text() == '检查更新...').trigger()
+        by_label['检查更新...'].trigger()
         callbacks['check_for_updates'].assert_called_once_with(manual=True)
         owner.file_tasks_button = QToolButton()
         self.addCleanup(owner.file_tasks_button.deleteLater)
@@ -1487,6 +1496,52 @@ class InterfaceTests(unittest.TestCase):
         self.assertTrue(sec.isSeparator())
         self.assertEqual(sec.text(), '文件操作')
         self.assertGreaterEqual(menu.actionGeometry(sec).height(), 24)
+
+    def test_menu_marks_checked_items_that_also_have_icons(self):
+        """可勾选且带图标的菜单项，勾选后外观必须变化，否则看不出开关状态。"""
+        from PyQt5.QtGui import QIcon, QPixmap
+        from PyQt5.QtWidgets import QMenu
+        from tabexplorer import theme
+        menu = QMenu()
+        self.addCleanup(menu.deleteLater)
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(Qt.red)
+        action = menu.addAction(QIcon(pixmap), 'Bookmarks bar')
+        action.setCheckable(True)
+        theme.apply_menu_style(menu)
+        unchecked = menu.grab().toImage()
+        action.setChecked(True)
+        self.assertNotEqual(unchecked, menu.grab().toImage())
+
+    def test_settings_selected_states_use_neutral_colors(self):
+        """Light Modern / Dark Modern 下设置导航、下拉列表和勾选框的选中底色为中性色，不再是高饱和蓝。"""
+        from tabexplorer import theme
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        saved = theme.current_theme_id()
+        self.addCleanup(theme.set_theme, saved)
+        dialog.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dialog.show()
+        for theme_id in ('light', 'dark'):
+            theme.set_theme(theme_id)
+            self.app.processEvents()
+            nav = dialog.settings_navigation
+            rect = nav.visualItemRect(nav.currentItem())
+            combo = dialog.theme_combo
+            combo.view().window().setAttribute(Qt.WA_DontShowOnScreen, True)
+            combo.showPopup()
+            self.app.processEvents()
+            row = combo.view().visualRect(combo.view().currentIndex())
+            samples = {
+                'navigation': nav.viewport().grab().toImage().pixelColor(rect.right() - 12, rect.center().y()),
+                'dropdown': combo.view().viewport().grab().toImage().pixelColor(row.right() - 6, row.center().y()),
+                'checkbox': theme.qcolor('check-active-bg'),
+            }
+            combo.hidePopup()
+            for name, color in samples.items():
+                spread = max(color.getRgb()[:3]) - min(color.getRgb()[:3])
+                self.assertLessEqual(spread, 24, (theme_id, name, color.name()))
 
     def test_settings_dialog_uses_unified_typography_without_hardcoded_11pt_overrides(self):
         """设置窗口所有复选框不再保留割裂的 11pt 内联样式，统一由 DIALOG_CSS 管理字号与配色。"""
