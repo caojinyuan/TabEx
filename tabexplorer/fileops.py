@@ -22,7 +22,9 @@ from . import theme as _theme
 from .i18n import tr
 from .system import format_file_size
 from .widgets import show_toast
-from .search import _SearchCancelled, _SearchResultQueue
+from .search import (
+    _SearchCancelled, _SearchResultQueue, _SearchTask, detect_ripgrep, iter_search_entries, parse_search_exclusions,
+)
 from .file_task_service import FileTaskService
 
 
@@ -1491,7 +1493,7 @@ def _swap_filenames(paths):
         raise
 
 
-def _compare_directories(left_root, right_root, cancel_event, emit):
+def _compare_directories(left_root, right_root, cancel_event, emit, *, project_mode=False, exclusions=()):
     def equal_contents(left, right, size):
         # 小文件按实际大小读取：每次 read(1 MiB) 都会先分配 1 MiB 缓冲，大量小文件时耗时翻倍。
         block = min(1024 * 1024, size + 1)
@@ -1512,7 +1514,16 @@ def _compare_directories(left_root, right_root, cancel_event, emit):
         def onerror(error):
             raise error
 
-        for directory, directories, filenames in os.walk(root, followlinks=False, onerror=onerror):
+        if project_mode or exclusions:
+            rg = detect_ripgrep()
+            if not rg:
+                raise ValueError(tr("工程模式和排除规则需要 ripgrep，请恢复组件或使用全量搜索"))
+            task = _SearchTask(root, None, 100000, rg, project_mode, exclusions, cancel_event=cancel_event)
+            # Only emit individual files: copying a missing directory wholesale would reintroduce ignored items.
+            stream = iter_search_entries(task)
+        else:
+            stream = os.walk(root, followlinks=False, onerror=onerror)
+        for directory, directories, filenames in stream:
             if cancel_event.is_set():
                 return entries
             for name in directories + filenames:
@@ -1568,7 +1579,7 @@ def _compare_directories(left_root, right_root, cancel_event, emit):
         emit((relative, state, left[2] if left else '', right[2] if right else ''))
 
 
-def plan_compare_copy(rows, left_root, right_root, to_right):
+def plan_compare_copy(rows, left_root, right_root, to_right, *, files_only=False):
     """根据比较结果行规划“复制到另一侧”。
 
     rows: [(相对路径, 差异, 左侧路径, 右侧路径)]。返回 (copies, replaced, skipped)：
@@ -1580,6 +1591,16 @@ def plan_compare_copy(rows, left_root, right_root, to_right):
     chosen, skipped = [], []
     for relative, state, left_path, right_path in rows:
         source = left_path if to_right else right_path
+        if files_only and source:
+            destination = os.path.join(target_root, relative)
+            source_root = left_root if to_right else right_root
+            if (not os.path.isfile(source) or os.path.islink(source)
+                    or os.path.normcase(os.path.realpath(source)) != os.path.normcase(
+                        os.path.join(os.path.realpath(source_root), relative))
+                    or os.path.normcase(os.path.realpath(destination)) != os.path.normcase(
+                        os.path.join(os.path.realpath(target_root), relative))):
+                skipped.append(relative)
+                continue
         if source and state in (only_source, differs):
             chosen.append((relative, state, source))
         else:
@@ -1638,6 +1659,7 @@ class DirectoryCompareDialog(QDialog):
         self.results = None
         self._compared_roots = None
         self._scan_roots = None
+        self._files_only = False
         self.running = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -1672,6 +1694,18 @@ class DirectoryCompareDialog(QDialog):
         self.swap_paths_button.clicked.connect(self.swap_sides)
         card_row.addWidget(self.swap_paths_button)
         layout.addWidget(path_card)
+
+        from PyQt5.QtWidgets import QCheckBox
+        scope = QHBoxLayout()
+        self.project_mode = QCheckBox(tr("工程文件"), self)
+        self.project_mode.setToolTip(tr("工程模式遵守 Git/ripgrep 忽略规则，排除隐藏项、依赖和构建目录；只返回文件"))
+        self.exclusions_input = QLineEdit(self)
+        self.exclusions_input.setPlaceholderText(tr("排除规则，如 build/;*.log;vendor/**"))
+        self.exclusions_input.setToolTip(tr("启用工程模式或排除规则时，仅比较和复制匹配的文件，不包含空目录。"))
+        self.exclusions_input.setClearButtonEnabled(True)
+        scope.addWidget(self.project_mode)
+        scope.addWidget(self.exclusions_input, 1)
+        layout.addLayout(scope)
 
         self.table = QTreeWidget(self)
         self.table.setHeaderLabels([tr("相对路径"), tr("差异"), tr("左侧"), tr("右侧")])
@@ -1746,6 +1780,8 @@ class DirectoryCompareDialog(QDialog):
         self.timer.timeout.connect(self.consume_results)
         for edit in self.paths:
             edit.textChanged.connect(self._invalidate_comparison)
+        self.project_mode.toggled.connect(self._invalidate_comparison)
+        self.exclusions_input.textChanged.connect(self._invalidate_comparison)
         self.update_diff_action()
 
     def swap_sides(self):
@@ -1760,7 +1796,7 @@ class DirectoryCompareDialog(QDialog):
             self.stop_compare()
         self._scan_roots = self._compared_roots = None
         self.table.clear()
-        self.status.setText(tr("目录已更改，请重新比较。"))
+        self.status.setText(tr("目录或规则已更改，请重新比较。"))
         self.update_diff_action()
 
     def browse(self, target):
@@ -1774,7 +1810,15 @@ class DirectoryCompareDialog(QDialog):
             return
         left, right = [edit.text().strip() for edit in self.paths]
         if not left or not right:
+            self.status.setText(tr("请选择左右两个目录"))
             return
+        project = self.project_mode.isChecked()
+        try:
+            exclusions = parse_search_exclusions(self.exclusions_input.text())
+        except ValueError as error:
+            self.status.setText(str(error))
+            return
+        self._files_only = project or bool(exclusions)
         left, right = os.path.abspath(left), os.path.abspath(right)
         self._compared_roots = None
         self._scan_roots = (left, right)
@@ -1790,7 +1834,8 @@ class DirectoryCompareDialog(QDialog):
 
         def work():
             try:
-                _compare_directories(left, right, cancel_event, lambda row: results.put(('row', row)))
+                _compare_directories(left, right, cancel_event, lambda row: results.put(('row', row)),
+                                     project_mode=project, exclusions=exclusions)
                 results.put(('done', ''))
             except _SearchCancelled:
                 pass
@@ -1888,7 +1933,7 @@ class DirectoryCompareDialog(QDialog):
             show_toast(self, tr("目录同步"), tr("请先在比较结果中选择要复制的项"), level="info")
             return
         left, right = roots
-        copies, replaced, skipped = plan_compare_copy(rows, left, right, to_right)
+        copies, replaced, skipped = plan_compare_copy(rows, left, right, to_right, files_only=self._files_only)
         total = sum(len(sources) for sources in copies.values())
         if not total:
             show_toast(self, tr("目录同步"), tr("选中项没有可复制到该侧的内容"), level="info")

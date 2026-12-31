@@ -17,7 +17,9 @@ from . import debuglog as _debuglog
 from .debuglog import dbg_exc, debug_print
 from .git_overlay import GitOverlayCoordinator
 from .paths import is_slow_path, is_zip_shell_path
-from .shell_operations import browse_ieb_pidl, refresh_ieb_shell_view, translate_ieb_accelerator
+from .shell_operations import (
+    browse_ieb_pidl, capture_view_state, refresh_ieb_shell_view, restore_view_state, translate_ieb_accelerator,
+)
 from .system import _retain_thread_until_finished
 from .hotkeys import _hotkey_reserved_combos
 
@@ -632,6 +634,10 @@ class IExplorerBrowserWidget(QWidget):
         self._pending_nav_timer = QTimer(self)
         self._pending_nav_timer.setSingleShot(True)
         self._pending_nav_timer.timeout.connect(self._initialize_pending_browser)
+        self._sleep_state = None
+        self._restore_timer = QTimer(self)
+        self._restore_timer.setSingleShot(True)
+        self._restore_timer.timeout.connect(self._restore_sleep_state)
         self._git_overlay = GitOverlayCoordinator(self)
         # Force native HWND creation; IExplorerBrowser::Initialize needs a real HWND
         self.setAttribute(Qt.WA_NativeWindow, True)
@@ -903,13 +909,22 @@ class IExplorerBrowserWidget(QWidget):
                 self._warmup_refresh_path = norm
         url  = 'file:///' + quote(norm.replace('\\', '/'), safe='/:')
         self._location_url = url
+        generation = self._nav_generation
         self.NavigateComplete2.emit(None, url)
+        if getattr(self, '_sleep_state', None):
+            if generation == self._nav_generation and self._sleep_state[0] == os.path.normcase(norm):
+                self._restore_generation = self._nav_generation
+                self._restore_attempts = 8
+                self._restore_timer.start(100)
+            else:
+                self._sleep_state = None
         self._git_overlay.schedule(norm)
         for delay in (150, 900):
             QTimer.singleShot(delay, self._sync_tree_colors)
 
     def _on_nav_failed(self, path):
         """Shell 报告导航失败（如在已断开的共享中打开子文件夹）。"""
+        self._sleep_state = None
         norm = os.path.normpath(path)
         if (self._warmup_path is not None
                 and os.path.normcase(os.path.normpath(self._warmup_path)) == os.path.normcase(norm)):
@@ -1099,6 +1114,8 @@ class IExplorerBrowserWidget(QWidget):
 
     def cleanup(self):
         self._pending_nav_timer.stop()
+        self._restore_timer.stop()
+        self._sleep_state = None
         self._git_overlay.cancel()
         # 作废任何在途的后台 PIDL 解析，并断开信号，避免结果回调已销毁的 COM 浏览器
         self._nav_generation += 1
@@ -1147,9 +1164,30 @@ class IExplorerBrowserWidget(QWidget):
         """销毁 Shell 视图以释放资源；下次显示时在 showEvent 中按 path 重建。"""
         if not self._init_ok or not path:
             return False
+        state = None
+        key = os.path.normcase(os.path.normpath(path))
+        if (getattr(self, '_has_view', False) and os.path.isabs(path)
+                and os.path.normcase(os.path.normpath(self._url_to_path(self._location_url))) == key):
+            state = capture_view_state(self._browser)
         self.cleanup()
+        if state is not None:
+            self._sleep_state = (key, state)
         self._pending_path = path
         return True
+
+    def _restore_sleep_state(self):
+        if not self._sleep_state or self._restore_generation != self._nav_generation:
+            self._sleep_state = None
+            return
+        self._restore_attempts -= 1
+        if restore_view_state(self._browser, self._sleep_state[1], waking=True,
+                              wait_for_items=self._restore_attempts > 0):
+            self._sleep_state = None
+        elif self._restore_attempts:
+            self._restore_timer.start(150)
+        else:
+            debug_print('[Hibernate] Folder view did not become ready in time')
+            self._sleep_state = None
 
     def closeEvent(self, event):
         self.cleanup()

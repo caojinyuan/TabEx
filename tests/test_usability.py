@@ -819,6 +819,39 @@ class ContextControlsTests(unittest.TestCase):
         w.add_new_tab.assert_called_with(r'C:\gone', is_shell=False, target_tabwidget=w.get_active_group_tabwidget())
         self.assertEqual(w.closed_tabs_history, [])
 
+    def test_workspace_and_group_prefixes_share_search_roots(self):
+        w = self.window
+        pane = self.panes[0]
+        pane.bookmark_group_color = '#64B5F6'
+        pane.tab_group_name = 'Sources'
+        pane.tab_group_collapsed = True
+        self.config['named_workspaces'] = {'Tooling': {'groups': [
+            {'tabs': [{'path': r'C:\src'}, {'path': 'shell:RecycleBinFolder'}]},
+            {'tabs': [{'path': r'D:\docs'}]}]}}
+        with patch.object(w, '_refresh_tab_labels'):
+            picker = CommandPalette(w, quick_open=w._quick_open_entries)
+        self.addCleanup(picker.deleteLater)
+        with patch.object(w, 'switch_named_workspace') as switch:
+            picker.query.setText('@tool')
+            picker.choose_current()
+            picker.selected_entry['run']()
+            switch.assert_called_once_with('Tooling')
+        with patch.object(w, 'set_tab_group_collapsed') as expand, patch.object(w, '_activate_pane') as activate:
+            picker.query.setText('#src')
+            picker.choose_current()
+            picker.selected_entry['run']()
+            expand.assert_called_once_with(pane, w.tab_widget, False)
+            activate.assert_called_once_with(pane)
+
+        dialog = app.SearchDialog(pane.current_path, w)
+        self.addCleanup(dialog.close)
+        dialog._rebuild_roots_menu()
+        menus = {a.text(): a.menu() for a in dialog.roots_menu.actions() if a.menu()}
+        menus[app.tr('工作区')].actions()[0].trigger()
+        self.assertEqual(dialog.path_input.text().split(' | '), [r'C:\src', r'D:\docs'])
+        menus[app.tr('标签组')].actions()[0].trigger()
+        self.assertEqual(dialog.path_input.text(), pane.current_path)
+
     def test_color_theme_picker_previews_then_reverts_or_saves(self):
         """主题选择：上下键即时预览；Esc 恢复原主题且不保存，Enter 保存并保持所选主题。"""
         w = self.window

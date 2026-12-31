@@ -377,6 +377,29 @@ class PerformanceContractTests(unittest.TestCase):
             box.setDetailedText.assert_called_once_with(r'C:\work\new.txt')
             tab._run_file_batch_op.assert_called_once_with('permanent_delete', [r'C:\work\new.txt'])
 
+    def test_advanced_delete_requires_separate_confirmation_for_the_same_selection(self):
+        from PyQt5.QtWidgets import QMessageBox, QWidget
+        from tabexplorer.mainwindow import MainWindow
+        host = QWidget()
+        self.addCleanup(host.deleteLater)
+        tab = types.SimpleNamespace(_get_selected_paths=Mock(return_value=[r'C:\work\one.txt']),
+                                    _run_file_batch_op=Mock())
+        host.get_active_pane = lambda: tab
+        host._guard_shortcuts_after_modal = Mock()
+
+        def enable_force(box):
+            self.assertFalse(box.checkBox().isChecked())
+            box.checkBox().setChecked(True)
+            return QMessageBox.Yes
+
+        with patch.object(QMessageBox, 'exec_', enable_force), \
+                patch.object(QMessageBox, 'warning', side_effect=[QMessageBox.No, QMessageBox.Yes]) as confirm:
+            MainWindow.permanently_delete_selected(host)
+            tab._run_file_batch_op.assert_not_called()
+            MainWindow.permanently_delete_selected(host)
+        self.assertEqual(confirm.call_args.args[-1], QMessageBox.No)
+        tab._run_file_batch_op.assert_called_once_with('force_delete', [r'C:\work\one.txt'])
+
     def test_permanent_delete_dialog_localization_default_and_cancel(self):
         from PyQt5.QtCore import Qt
         from PyQt5.QtTest import QTest

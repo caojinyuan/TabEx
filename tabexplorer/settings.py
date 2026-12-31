@@ -3,7 +3,7 @@
 import os
 import sys
 
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton, QVBoxLayout
 
 from . import theme as _theme
@@ -88,7 +88,7 @@ class ModelListWorker(QThread):
 class SettingsDialog(QDialog):
 
     def __init__(self, config, parent=None):
-        from PyQt5.QtWidgets import QDialogButtonBox, QLabel, QGroupBox, QComboBox, QHBoxLayout, QVBoxLayout, QCheckBox, QSpinBox
+        from PyQt5.QtWidgets import QLabel, QGroupBox, QComboBox, QHBoxLayout, QVBoxLayout, QCheckBox, QSpinBox
         super().__init__(parent)
         self.setWindowTitle(tr("设置"))
         # 设置为不可调边框的对话框
@@ -100,8 +100,7 @@ class SettingsDialog(QDialog):
         main_layout.setContentsMargins(18, 16, 18, 16)
         main_layout.setSpacing(12)
 
-        # 按类型分页：常规 / 手势与快捷键 / 工具集成 / AI 助手 / 高级
-        from PyQt5.QtWidgets import QFrame, QGridLayout, QListWidget, QScrollArea, QTabWidget, QWidget
+        from PyQt5.QtWidgets import QFrame, QGridLayout, QScrollArea, QTabWidget, QWidget
         self.settings_tabs = QTabWidget(self)
         self._component_workers = {}
 
@@ -124,18 +123,6 @@ class SettingsDialog(QDialog):
         tools_page_layout = QVBoxLayout(tools_page)
         tools_page_layout.setContentsMargins(14, 12, 14, 12)
         tools_page_layout.setSpacing(10)
-
-        ai_page = QWidget()
-        ai_page_layout = QVBoxLayout(ai_page)
-        ai_page_layout.setContentsMargins(14, 12, 14, 12)
-        ai_page_layout.setSpacing(10)
-        self.ai_page = ai_page
-
-        mcp_page = QWidget()
-        mcp_page_layout = QVBoxLayout(mcp_page)
-        mcp_page_layout.setContentsMargins(14, 12, 14, 12)
-        mcp_page_layout.setSpacing(10)
-        self.mcp_page = mcp_page
 
         advanced_page = QWidget()
         advanced_layout = QVBoxLayout(advanced_page)
@@ -347,7 +334,7 @@ class SettingsDialog(QDialog):
         self.tab_hibernate_spin.setRange(0, 1440)
         self.tab_hibernate_spin.setMinimumWidth(92)
         self.tab_hibernate_spin.setValue(int(config.get("tab_hibernate_minutes", 30) or 0))
-        self.tab_hibernate_spin.setToolTip(tr("后台标签超过该时间未访问时释放文件视图，切回时重新加载（滚动位置和选中项不保留）"))
+        self.tab_hibernate_spin.setToolTip(tr("休眠后释放文件视图，切回时尝试恢复选中项、焦点和滚动位置。"))
         hibernate_layout.addWidget(self.tab_hibernate_spin)
         hibernate_layout.addStretch(1)
         tabs_layout.addLayout(hibernate_layout)
@@ -492,7 +479,32 @@ class SettingsDialog(QDialog):
         # 手势与快捷键页放快捷键设置组
         input_layout.addWidget(hotkey_group)
 
-            # AI 助手设置组
+        self._add_update_group(config, general_layout, compact_groupbox)
+        general_layout.addStretch(1)
+        input_layout.addStretch(1)
+        tools_page_layout.addStretch(1)
+        advanced_layout.addStretch(1)
+
+        self.settings_tabs.addTab(general_scroll, tr("常规"))
+        self.settings_tabs.addTab(browsing_page, tr('浏览与恢复'))
+        self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
+        self.settings_tabs.addTab(tools_page, tr("工具集成"))
+        if ENABLE_AI_MCP:
+            self._add_assistant_pages(config, compact_groupbox)
+        self.settings_tabs.addTab(other_page, tr('其它'))
+        self.settings_tabs.addTab(advanced_page, tr('关于与诊断'))
+        self._finish_layout(main_layout)
+
+    def _add_assistant_pages(self, config, compact_groupbox):
+        from PyQt5.QtWidgets import QGroupBox, QHBoxLayout, QWidget
+        self.ai_page = QWidget()
+        self.mcp_page = QWidget()
+        ai_page_layout = QVBoxLayout(self.ai_page)
+        mcp_page_layout = QVBoxLayout(self.mcp_page)
+        for layout in (ai_page_layout, mcp_page_layout):
+            layout.setContentsMargins(14, 12, 14, 12)
+            layout.setSpacing(10)
+
         ai_group = QGroupBox(tr("AI 助手设置"))
         ai_layout = QVBoxLayout()
         ai_layout.setSpacing(6)
@@ -768,34 +780,13 @@ class SettingsDialog(QDialog):
         compact_groupbox(mcp_group)
         mcp_page_layout.addWidget(mcp_group)
 
-        # 各页末尾加弹性空间
-        general_layout.addStretch(1)
-        input_layout.addStretch(1)
-        tools_page_layout.addStretch(1)
         ai_page_layout.addStretch(1)
         mcp_page_layout.addStretch(1)
-        advanced_layout.addStretch(1)
+        self.settings_tabs.addTab(self.ai_page, tr("AI 助手"))
+        self.settings_tabs.addTab(self.mcp_page, tr("MCP"))
 
-        # 组装分页
-        self.settings_tabs.addTab(general_scroll, tr("常规"))
-        self.settings_tabs.addTab(browsing_page, tr('浏览与恢复'))
-        self.settings_tabs.addTab(input_page, tr("手势与快捷键"))
-        self.settings_tabs.addTab(tools_page, tr("工具集成"))
-        if ENABLE_AI_MCP:
-            self.settings_tabs.addTab(ai_page, tr("AI 助手"))
-            self.settings_tabs.addTab(mcp_page, tr("MCP"))
-        self.settings_tabs.addTab(other_page, tr('其它'))
-        self.settings_tabs.addTab(advanced_page, tr('关于与诊断'))
-
-        # 创建主垂直布局，放置内容和底部区域
-        main_vertical_layout = QVBoxLayout()
-        main_vertical_layout.addWidget(self.settings_tabs, 1)
-        
-        # 底部区域（横跨整个宽度）
-        bottom_layout = QVBoxLayout()
-        bottom_layout.setSpacing(8)
-
-        # 版本与更新卡片（保持链接与复选框左对齐）
+    def _add_update_group(self, config, general_layout, compact_groupbox):
+        from PyQt5.QtWidgets import QGroupBox, QHBoxLayout
         update_group = QGroupBox(tr("版本与更新"))
         update_group_layout = QVBoxLayout()
         update_link = QLabel()
@@ -822,9 +813,14 @@ class SettingsDialog(QDialog):
         update_group_layout.addWidget(self.auto_update_cb)
         update_group.setLayout(update_group_layout)
         compact_groupbox(update_group)
-        general_layout.insertWidget(general_layout.count() - 1, update_group)
+        general_layout.addWidget(update_group)
 
-        # 按钮区域
+    def _finish_layout(self, main_layout):
+        from PyQt5.QtWidgets import QDialogButtonBox, QHBoxLayout, QLineEdit, QListWidget, QToolButton
+        main_vertical_layout = QVBoxLayout()
+        main_vertical_layout.addWidget(self.settings_tabs, 1)
+        bottom_layout = QVBoxLayout()
+        bottom_layout.setSpacing(8)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
         ok_btn = buttons.button(QDialogButtonBox.Ok)
         cancel_btn = buttons.button(QDialogButtonBox.Cancel)
@@ -856,13 +852,103 @@ class SettingsDialog(QDialog):
         self.settings_navigation.currentRowChanged.connect(self.settings_tabs.setCurrentIndex)
         self.settings_tabs.currentChanged.connect(self.settings_navigation.setCurrentRow)
         self.settings_navigation.setCurrentRow(0)
-        main_layout.addWidget(self.settings_navigation)
+        sidebar = QVBoxLayout()
+        sidebar.setSpacing(6)
+        self.settings_search = QLineEdit(self)
+        self.settings_search.setPlaceholderText(tr('搜索设置'))
+        self.settings_search.setClearButtonEnabled(True)
+        self.settings_search.setFixedWidth(self.settings_navigation.width())
+        self.settings_search.installEventFilter(self)
+        self.settings_search.textChanged.connect(self._search_settings)
+        sidebar.addWidget(self.settings_search)
+        self.match_controls = QHBoxLayout()
+        self.match_count = QLabel(self)
+        self.match_controls.addWidget(self.match_count, 1)
+        for step, text in ((-1, '↑'), (1, '↓')):
+            button = QToolButton(self)
+            button.setText(text)
+            button.setAccessibleName(tr("上一项") if step < 0 else tr("下一项"))
+            button.clicked.connect(lambda checked=False, delta=step: self._step_setting(delta))
+            self.match_controls.addWidget(button)
+        sidebar.addLayout(self.match_controls)
+        sidebar.addWidget(self.settings_navigation, 1)
+        main_layout.addLayout(sidebar)
         main_layout.addLayout(main_vertical_layout, 1)
+        self._setting_highlight = None
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.timeout.connect(self._reveal_setting)
+        self._search_settings('')
 
         self._auto_height_timer = QTimer(self)
         self._auto_height_timer.setSingleShot(True)
         self._auto_height_timer.timeout.connect(self._apply_auto_height)
         self._auto_height_timer.start(0)
+
+    def eventFilter(self, watched, event):
+        if (watched is getattr(self, 'settings_search', None) and event.type() == QEvent.KeyPress
+                and watched.text()):
+            if event.key() == Qt.Key_Escape:
+                watched.clear()
+                return True
+            if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Enter, Qt.Key_Return):
+                self._step_setting(-1 if event.key() == Qt.Key_Up else 1)
+                return True
+        return super().eventFilter(watched, event)
+
+    def _search_settings(self, text):
+        from PyQt5.QtWidgets import QGroupBox, QKeySequenceEdit
+        words = text.casefold().split()
+        self._setting_matches = []
+        self._setting_index = 0
+        for i in range(self.match_controls.count()):
+            self.match_controls.itemAt(i).widget().setVisible(bool(words))
+        if words:
+            for page_index in range(self.settings_tabs.count()):
+                page = self.settings_tabs.widget(page_index)
+                for widget in page.findChildren((QGroupBox, QCheckBox, QPushButton, QLabel, QKeySequenceEdit)):
+                    if not widget.isVisibleTo(page):
+                        continue
+                    if isinstance(widget, QGroupBox):
+                        value = widget.title()
+                    elif isinstance(widget, QKeySequenceEdit):
+                        value = widget.keySequence().toString()
+                    else:
+                        value = widget.text()
+                    if value and all(word in value.casefold() for word in words):
+                        self._setting_matches.append((page_index, widget))
+        self._step_setting(0)
+
+    def _step_setting(self, delta):
+        from PyQt5.QtWidgets import QFrame
+        self._reveal_timer.stop()
+        if self._setting_highlight is not None:
+            self._setting_highlight.hide()
+            self._setting_highlight.deleteLater()
+            self._setting_highlight = None
+        total = len(self._setting_matches)
+        if not total:
+            self.match_count.setText(tr("无匹配"))
+            return
+        self._setting_index = (self._setting_index + delta) % total
+        self.match_count.setText(f'{self._setting_index + 1} / {total}')
+        page_index, target = self._setting_matches[self._setting_index]
+        self.settings_tabs.setCurrentIndex(page_index)
+        highlight = self._setting_highlight = QFrame(target)
+        highlight.setAttribute(Qt.WA_TransparentForMouseEvents)
+        _theme.bind_style(highlight, 'QFrame { border: 2px solid @focus-border; border-radius: 5px; }')
+        self._reveal_timer.start(0)
+
+    def _reveal_setting(self):
+        from PyQt5.QtWidgets import QScrollArea
+        target = self._setting_highlight.parentWidget()
+        parent = target.parentWidget()
+        while parent is not None and parent is not self:
+            if isinstance(parent, QScrollArea):
+                parent.ensureWidgetVisible(target)
+            parent = parent.parentWidget()
+        self._setting_highlight.setGeometry(target.rect())
+        self._setting_highlight.show()
 
     def _apply_auto_height(self):
         from PyQt5.QtWidgets import QApplication

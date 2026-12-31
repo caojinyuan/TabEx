@@ -4,11 +4,137 @@ import ctypes
 import ctypes.wintypes
 import os
 import time
+from dataclasses import dataclass
+
+import pywintypes
 
 from .debuglog import debug_print
 
 
 _IID_SHELL_VIEW = None
+
+
+@dataclass
+class ViewState:
+    count: int
+    selected: list
+    focused: list | None
+    bottom: list | None
+
+
+def _folder_view(browser):
+    import pythoncom
+    from comtypes import COMError, GUID
+    from win32com.shell import shell
+
+    try:
+        raw = browser.GetCurrentView(ctypes.byref(GUID(str(shell.IID_IFolderView))))
+    except COMError as error:
+        raise OSError(str(error)) from error
+    if not raw:
+        raise OSError('No active folder view')
+    try:
+        return pythoncom.ObjectFromAddress(raw, shell.IID_IFolderView)
+    finally:
+        # ObjectFromAddress adds a reference; release the one returned by GetCurrentView.
+        methods = ctypes.cast(raw, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(methods[2])(raw)
+
+
+def _bottom_visible_index(hwnd, count):
+    import win32con
+    import win32gui
+
+    indices = []
+
+    def inspect(child, _):
+        kind = win32gui.GetClassName(child)
+        if kind == 'ScrollBar' and win32gui.GetWindowLong(child, win32con.GWL_STYLE) & win32con.SBS_VERT:
+            # DirectUI exposes a scaled scrollbar rather than a list-view row number.
+            _, low, high, page, pos, _ = win32gui.GetScrollInfo(child, win32con.SB_CTL)
+            if pos > low and page:
+                indices.append((pos - low + page) * count // (high - low + 1))
+        elif kind == 'SysListView32':
+            first = win32gui.SendMessage(child, 0x1027, 0, 0)  # LVM_GETTOPINDEX
+            if first > 0:
+                indices.append(first + win32gui.SendMessage(child, 0x1028, 0, 0) - 1)
+
+    win32gui.EnumChildWindows(hwnd, inspect, None)
+    return min(indices[0], count - 1) if indices else None
+
+
+def capture_view_state(browser):
+    """Copy relative Shell identifiers, not row numbers or live COM interfaces."""
+    if not browser:
+        return None
+    import pythoncom
+    import win32clipboard
+    from win32com.shell import shell
+    try:
+        folder = _folder_view(browser)
+        view = folder.QueryInterface(shell.IID_IShellView)
+        count = folder.ItemCount(2)
+        if not count:
+            return None
+        selected = []
+        if folder.ItemCount(1):
+            data = view.GetItemObject(1, pythoncom.IID_IDataObject)
+            format_id = win32clipboard.RegisterClipboardFormat('Shell IDList Array')
+            medium = data.GetData((format_id, None, pythoncom.DVASPECT_CONTENT, -1, pythoncom.TYMED_HGLOBAL))
+            _, selected = shell.StringAsCIDA(medium.data)
+        focused = folder.GetFocusedItem()
+        bottom = _bottom_visible_index(view.GetWindow(), count)
+        return ViewState(count, selected, [folder.Item(focused)] if focused is not None and focused >= 0 else None,
+                         [folder.Item(bottom)] if bottom is not None else None)
+    except (OSError, pywintypes.com_error, pywintypes.error, ValueError) as error:
+        debug_print(f'[Shell view] Cannot capture view state: {error}')
+        return None
+
+
+def preview_view_item(browser, name):
+    if not browser:
+        return False
+    from win32com.shell import shell
+    try:
+        folder = _folder_view(browser)
+        _, pidl, _ = folder.GetFolder(shell.IID_IShellFolder).ParseDisplayName(0, None, name)
+        folder.QueryInterface(shell.IID_IShellView).SelectItem(pidl, 0x40000000 | 1 | 4 | 8 | 16)
+        return True
+    except (OSError, pywintypes.com_error, ValueError) as error:
+        debug_print(f'[Quick Find] Cannot preview item: {error}')
+        return False
+
+
+def restore_view_state(browser, state, *, waking=False, wait_for_items=False):
+    """Return False while the new Shell view is still being populated."""
+    if not browser:
+        return False
+    from win32com.shell import shell
+    no_focus = 0x40000000  # SVSI_NOTAKEFOCUS: never steal keyboard focus from a popup or another pane.
+    try:
+        folder = _folder_view(browser)
+        count = folder.ItemCount(2)
+        if not count or (wait_for_items and count < state.count):
+            return False
+        view = folder.QueryInterface(shell.IID_IShellView)
+        if waking and (folder.ItemCount(1) or _bottom_visible_index(view.GetWindow(), count) is not None):
+            return True
+        folder.SelectItem(0, no_focus | 4 | 8)
+        for item, flags in ((state.bottom, 8), (state.focused, 16)):
+            if item:
+                try:
+                    view.SelectItem(item, no_focus | flags)
+                except pywintypes.com_error as error:
+                    debug_print(f'[Shell view] Anchor no longer available: {error}')
+        for item in state.selected:
+            try:
+                view.SelectItem(item, no_focus | 1)
+            except pywintypes.com_error as error:
+                debug_print(f'[Shell view] Selection no longer available: {error}')
+        return True
+    except (OSError, pywintypes.com_error, pywintypes.error, ValueError) as error:
+        debug_print(f'[Shell view] Cannot restore view state: {error}')
+        return False
 
 
 def translate_ieb_accelerator(browser, message):

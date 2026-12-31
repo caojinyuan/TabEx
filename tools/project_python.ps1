@@ -86,7 +86,7 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed.' }
             }
             'Run' {
-                & $python -X utf8 -c 'import PyQt5, comtypes, win32api, requests, send2trash'
+                & $python -X utf8 -c 'import PyQt5, comtypes, win32api, requests, send2trash, pypinyin'
                 if ($LASTEXITCODE -ne 0) { throw 'Run 0_install_requirements.bat before starting TabEx.' }
                 Start-Process -FilePath (Join-Path $installation 'pythonw.exe') -WorkingDirectory $root -ArgumentList ('-OO "' + (Join-Path $root 'TabEx.py') + '"')
             }

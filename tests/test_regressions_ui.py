@@ -1029,7 +1029,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(list(submenus), ['文件操作', '撤销与恢复', '视图与分屏', '截图历史与工时', '外部工具',
                                           '终端与启动工具', '系统工具', '帮助与诊断'])
         files = [action.text() for action in submenus['文件操作'].actions()]
-        self.assertEqual(files[files.index('危险操作') + 1:], ['强制删除', '永久删除选中项...'])
+        self.assertEqual(files[files.index('危险操作') + 1:], ['永久删除选中项...'])
         # 1080p 屏幕 150% 缩放时可用高度约 688：一级菜单和最长的子菜单都不超过其三分之二
         _menu_theme.apply_menu_style(menu)
         for candidate in (menu, submenus['文件操作']):
@@ -1531,6 +1531,32 @@ class InterfaceTests(unittest.TestCase):
             following = nav.visualItemRect(nav.item(row + 1))
             self.assertLess(selected.bottom(), following.top(), nav.currentItem().text())
 
+    def test_settings_search_reveals_shortcut_and_skips_disabled_pages(self):
+        from PyQt5.QtTest import QTest
+        from PyQt5.QtWidgets import QScrollArea
+        with patch('tabexplorer.settings.ENABLE_AI_MCP', False), \
+                patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        dialog.setAttribute(Qt.WA_DontShowOnScreen, True)
+        dialog.show()
+        self.app.processEvents()
+        self.assertFalse(hasattr(dialog, 'ai_page'))
+        self.assertFalse(hasattr(dialog, 'mcp_enabled_cb'))
+        dialog.settings_search.setText('Ctrl+Alt+Z')
+        self.app.processEvents()
+        edit = dialog.hotkey_edits['screenshot']
+        self.assertIs(dialog._setting_highlight.parentWidget(), edit)
+        scroll = dialog._hotkey_group.findChild(QScrollArea)
+        self.assertTrue(scroll.viewport().rect().contains(edit.mapTo(scroll.viewport(), edit.rect().center())))
+        dialog.settings_search.setText('Ctrl+')
+        QTest.keyClick(dialog.settings_search, Qt.Key_Down)
+        self.assertEqual(dialog._setting_index, 1)
+        QTest.keyClick(dialog.settings_search, Qt.Key_Escape)
+        self.assertIsNone(dialog._setting_highlight)
+        self.assertTrue(dialog.isVisible())
+        dialog.close()
+
     def test_settings_selected_states_use_neutral_colors(self):
         """Light Modern / Dark Modern 下设置导航、下拉列表和勾选框的选中底色为中性色，不再是高饱和蓝。"""
         from tabexplorer import theme
@@ -1870,7 +1896,7 @@ class InterfaceTests(unittest.TestCase):
         from tabexplorer.bookmarks import BookmarkManager, BookmarkManagerDialog
         from tabexplorer.batch_rename import BatchRenameDialog
         from tabexplorer.fileops import DirectoryCompareDialog
-        from tabexplorer.search import QuickFindResultsDialog
+        from tabexplorer.commands import QuickFindPalette
 
         with tempfile.TemporaryDirectory() as tmp:
             bm_path = os.path.join(tmp, 'bookmarks.json')
@@ -1917,12 +1943,19 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(cmp_dlg.paths[1].text(), 'C:\\Left')
             cmp_dlg.close()
 
-            qf = QuickFindResultsDialog([os.path.join(tmp, 'alpha.py'), os.path.join(tmp, 'beta.md')])
+            (Path(tmp) / '配置文件.md').touch()
+            preview = Mock()
+            qf = QuickFindPalette(None, tmp, preview)
             self.addCleanup(qf.deleteLater)
-            qf.filter_input.setText('beta')
-            self.assertEqual(qf.table.rowCount(), 1)
-            self.assertEqual(qf.table.item(0, 0).text(), 'beta.md')
-            qf.close()
+            qf.setAttribute(Qt.WA_DontShowOnScreen, True)
+            qf.show()
+            qf.query.setText('alpha')
+            qf.query.setText('pzwj')
+            self.pump_until(lambda: preview.called)
+            preview.assert_called_with('配置文件.md')
+            self.assertEqual(qf.results.topLevelItemCount(), 1)
+            qf.choose_current()
+            self.assertEqual(qf.selected_entry, '配置文件.md')
 
     def test_breadcrumb_middle_click_alt_d_new_folder_and_swap_split_panes(self):
         """面包屑中键新标签打开、Alt+D 聚焦地址栏、新建文件夹与左右分屏交换工作正常。"""

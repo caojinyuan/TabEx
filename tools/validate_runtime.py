@@ -38,6 +38,11 @@ def validate(command, report, seconds=10, tabs=10, scenario='smoke', cycles=3, w
         data = Path(temporary) / 'data'
         data.mkdir()
         (data / 'navigation' / 'nested').mkdir(parents=True)
+        if scenario == 'lifecycle':
+            restore = data / 'navigation' / 'restore-view'
+            restore.mkdir()
+            for index in range(200):
+                (restore / f'item{index:03}.txt').touch()
         (data / 'fixture').mkdir()
         (data / 'fixture' / 'sample.bin').write_bytes(b'sample payload\n' * 65536)
         (data / 'fixture' / 'match.txt').write_text('first line\nsample match\n', encoding='utf-8')

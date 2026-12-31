@@ -64,8 +64,8 @@ from .updates import (
     _open_release_page, UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_S, UPDATE_RELEASES_PAGE,
     UpdateCheckWorker, _version_tuple, show_update_dialog,
 )
-from .workers import DiagnosticExportWorker, FolderSizeWorker, QuickFindWorker, OpenPathWorker
-from .search import apply_runtime_performance_config, QuickFindResultsDialog, _search_cache, SearchDialog
+from .workers import DiagnosticExportWorker, FolderSizeWorker, OpenPathWorker
+from .search import apply_runtime_performance_config, _search_cache, SearchDialog
 from .fileops import (
     _confirm_file_preview, CopyConflictDialog, DirectoryCompareDialog, FileTaskPanel, _find_copy_conflicts,
     _plan_swap_filenames, _swap_filenames,
@@ -142,6 +142,27 @@ def _request_live_tab_selection(window, tab, on_success):
         tab.request_selected_paths(selected, failed)
     else:
         selected(tab._get_selected_paths())
+
+
+def _confirm_force_delete(window, tab, paths):
+    from PyQt5.QtWidgets import QMessageBox
+    paths = [path for path in (paths or []) if isinstance(path, str) and os.path.isabs(path)
+             and not path.startswith(('shell:', '::'))]
+    if not paths:
+        show_toast(window, tr("提示"), tr("请先选择文件或文件夹"), level="warning")
+        return
+    message = tr('选中的文件将永久删除，不进入回收站，无法撤销。是否继续？')
+    message += '\n\n' + tr('可能需要管理员权限，受占用的项目可能在重启后删除。')
+    message += '\n\n' + '\n'.join(paths[:8])
+    if len(paths) > 8:
+        message += f'\n… ({len(paths)})'
+    try:
+        confirmed = QMessageBox.warning(window, tr('强制删除'), message,
+                                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+    finally:
+        window._guard_shortcuts_after_modal()
+    if confirmed == QMessageBox.Yes and tab is window.get_active_pane():
+        tab._run_file_batch_op('force_delete', paths)
 
 
 class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, SplitViewMixin, NamedWorkspaceMixin, ExplorerMonitorMixin, BookmarkBarMixin, WorkTimeMixin):
@@ -522,6 +543,26 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         """VS Code Ctrl+P：在已开标签、书签、常用目录和最近关闭的标签之间跳转。"""
         self._show_quick_input('')
 
+    def tab_group_choices(self):
+        for side, (_tabs, stack) in enumerate(self._all_groups()):
+            if stack is None:
+                continue
+            panes = [stack.widget(i) for i in range(stack.count())]
+            for start, end, _color in tab_group_runs(panes):
+                head = panes[start]
+                label = (getattr(head, 'tab_group_name', '') or
+                         os.path.basename(head.current_path.rstrip('\\/')) or head.current_path)
+                prefix = tr("右侧") if side else tr("左侧")
+                yield f'{label} · {prefix} {start + 1}–{end + 1}', panes[start:end + 1]
+
+    def saved_workspace_choices(self):
+        workspaces = self.config.get('named_workspaces', {})
+        if not isinstance(workspaces, dict):
+            return
+        for name, state in workspaces.items():
+            if SessionController.valid_workspace(state):
+                yield name, state
+
     def _show_quick_input(self, prefix):
         from .commands import CommandPalette, action_command_key
         if getattr(self, '_quick_input_open', False):
@@ -630,7 +671,33 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
             path = str(info.get('path', ''))
             add(tr('最近关闭'), str(info.get('title', '') or path), path,
                 lambda info=info: self._reopen_closed_entry(info))
+        from .file_tags import COLORS, tag_icon, tagged_paths
+        for path, color in tagged_paths(getattr(self, 'config', {})).values():
+            folder, name = os.path.split(path)
+            add(tr('文件颜色标签'), name or path, path,
+                lambda folder=folder, name=name: self.add_new_tab(
+                    folder, select_file=name, target_tabwidget=self.get_active_group_tabwidget()),
+                tag_icon(color), aliases=tr(COLORS[color][0]))
+        for name, state in self.saved_workspace_choices():
+            entries.append({'prefix': '@', 'group': tr('工作区'), 'label': name,
+                            'description': tr('{} 个标签页').format(sum(len(g['tabs']) for g in state['groups'])),
+                            'explanation': tr('Enter 切换工作区，替换当前布局，可撤销。'),
+                            'run': lambda name=name: self.switch_named_workspace(name)})
+        for label, panes in self.tab_group_choices():
+            entries.append({'prefix': '#', 'group': tr('标签组'), 'label': label,
+                            'description': panes[0].current_path,
+                            'aliases': ' '.join(pane.current_path for pane in panes),
+                            'run': lambda pane=panes[0]: self._activate_tab_group(pane)})
         return entries
+
+    def _activate_tab_group(self, pane):
+        from PyQt5 import sip
+        for tabs, stack in self._all_groups():
+            if not sip.isdeleted(pane) and stack.indexOf(pane) >= 0:
+                if getattr(pane, 'tab_group_collapsed', False):
+                    self.set_tab_group_collapsed(pane, tabs, False)
+                return self._activate_pane(pane)
+        show_toast(self, tr("提示"), tr("标签或目录已更改，已取消操作"), level="warning")
 
     def _iter_bookmark_nodes(self):
         """按书签栏顺序列出可打开的书签节点及其所在文件夹名。"""
@@ -1652,30 +1719,10 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
 
     def quick_delete_selected_items(self):
         """确认后强制删除选中项。"""
-        from PyQt5.QtWidgets import QMessageBox
         tab = self.get_active_pane()
         if tab is None or not hasattr(tab, '_get_selected_paths'):
             return
-
-        def selected(paths):
-            paths = [path for path in (paths or []) if isinstance(path, str) and os.path.isabs(path)
-                     and not path.startswith(('shell:', '::'))]
-            if not paths:
-                return
-            message = tr('选中的文件将永久删除，不进入回收站，无法撤销。是否继续？')
-            message += '\n\n' + tr('可能需要管理员权限，受占用的项目可能在重启后删除。')
-            message += '\n\n' + '\n'.join(paths[:8])
-            if len(paths) > 8:
-                message += f'\n… ({len(paths)})'
-            try:
-                confirmed = QMessageBox.warning(self, tr('强制删除'), message,
-                                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            finally:
-                self._guard_shortcuts_after_modal()
-            if confirmed == QMessageBox.Yes:
-                tab._run_file_batch_op('force_delete', paths)
-
-        _request_live_tab_selection(self, tab, selected)
+        _request_live_tab_selection(self, tab, lambda paths: _confirm_force_delete(self, tab, paths))
 
     def swap_selected_filenames(self):
         from PyQt5.QtWidgets import QMessageBox
@@ -1893,11 +1940,10 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         show_toast(self, tr("提示"), tr("当前没有可取消的后台复制/删除任务"), level="info")
 
     def quick_find_in_current_directory(self):
-        """通过关键字快速检索当前目录下的文件或文件夹名，并在当前目录中选中目标。"""
-        previous = getattr(self, '_quick_find_worker', None)
-        if previous is not None and previous.isRunning():
-            previous.requestInterruption()
-            show_toast(self, tr("提示"), tr("正在取消上一次检索，请稍后重试"), level="info")
+        from PyQt5 import sip
+        from .commands import QuickFindPalette
+        from .shell_operations import capture_view_state, preview_view_item, restore_view_state
+        if getattr(self, '_quick_input_open', False):
             return
         current_tab = self.get_active_pane()
         if not current_tab or not hasattr(current_tab, 'current_path'):
@@ -1908,71 +1954,42 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         if not isinstance(search_root, str) or not search_root or search_root.startswith('shell:') or '::' in search_root:
             show_toast(self, tr("提示"), tr("当前路径不支持快捷检索"), level="warning")
             return
-        keyword, ok = QInputDialog.getText(self, tr("快捷定位"), tr("请输入要检索的文件或文件夹关键字："))
-        self._guard_shortcuts_after_modal()
-        if not ok:
-            return
+        generation = getattr(current_tab, '_shell_navigation_generation', 0)
 
-        keyword = keyword.strip()
-        if not keyword:
-            show_toast(self, tr("提示"), tr("请输入搜索关键词"), level="warning")
-            return
+        def unchanged():
+            return (not sip.isdeleted(current_tab) and current_tab is self.get_active_pane()
+                    and current_tab.current_path == search_root
+                    and generation == getattr(current_tab, '_shell_navigation_generation', 0))
 
-        import weakref
-        from PyQt5.QtWidgets import QProgressDialog
-        worker = QuickFindWorker(search_root, keyword, parent=self)
-        worker.tab_ref = weakref.ref(current_tab)
-        progress = QProgressDialog(tr("正在检索"), tr("取消"), 0, 0, self)
-        progress.setWindowTitle(tr("快捷定位"))
-        progress.setWindowModality(Qt.NonModal)
-        progress.canceled.connect(worker.requestInterruption)
-        worker.dialog = progress
-        self._quick_find_worker = worker
-        worker.completed.connect(self._quick_find_completed)
-        worker.finished.connect(self._quick_find_finished)
-        progress.show()
-        worker.start()
-        _retain_thread_until_finished(worker)
+        def browser():
+            return getattr(getattr(current_tab, 'explorer', None), '_browser', None)
 
-    def _quick_find_finished(self):
-        worker = self.sender()
-        worker.dialog.close()
-        worker.dialog.deleteLater()
-        if worker is getattr(self, '_quick_find_worker', None):
-            self._quick_find_worker = None
+        previous = None
 
-    def _quick_find_completed(self, search_root, matched_paths, error):
-        from PyQt5 import sip
-        worker = self.sender()
-        if worker is not getattr(self, '_quick_find_worker', None) or worker.isInterruptionRequested():
-            return
-        current_tab = worker.tab_ref()
-        if (current_tab is None or sip.isdeleted(current_tab) or current_tab is not self.get_active_pane()
-                or current_tab.current_path != search_root):
-            return
-        worker.dialog.hide()
-        if error:
-            show_toast(self, tr("错误"), tr("快捷检索失败: {}").format(error), level="error")
-            return
-        if not matched_paths:
-            show_toast(self, tr("提示"), tr("未找到匹配项"), level="info")
-            return
-
-        selected_path = matched_paths[0]
-        if len(matched_paths) > 1:
-            picker = QuickFindResultsDialog(matched_paths, self)
-            picker.setWindowTitle(tr("选择匹配项（共 {} 项）").format(len(matched_paths)))
-            ok = picker.exec_()
-            self._guard_shortcuts_after_modal()
-            if not ok or not picker.selected_path:
+        def preview(name):
+            nonlocal previous
+            if not unchanged():
+                palette.reject()
                 return
-            selected_path = picker.selected_path
+            if previous is None:
+                previous = capture_view_state(browser())
+            if previous is not None and preview_view_item(browser(), name):
+                current_tab._arm_selection_guard()
 
-        if sip.isdeleted(current_tab) or current_tab.current_path != search_root or current_tab is not self.get_active_pane():
-            return
-        selected_name = os.path.basename(selected_path)
-        current_tab.select_file_in_explorer(selected_name)
-        show_toast(self, tr("快捷定位"), tr("已选中: {}").format(selected_name), level="info")
+        palette = self._quick_find_palette = QuickFindPalette(self, search_root, preview)
+        self._quick_input_open = True
+        try:
+            accepted = palette.run(self._palette_anchor())
+            if unchanged():
+                if accepted and palette.selected_entry:
+                    current_tab.select_file_in_explorer(palette.selected_entry)
+                elif previous is not None:
+                    restore_view_state(browser(), previous)
+        finally:
+            self._quick_input_open = False
+            self._quick_find_palette = None
+            self._guard_shortcuts_after_modal()
+            palette.deleteLater()
     
     def keyPressEvent(self, event):
         """处理快捷键（备用方案，主要使用QShortcut）"""
@@ -2444,12 +2461,13 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         self.copy_to_other_pane_action = add(files, 'copy_to_other_pane', 'menu-copy-pane', QStyle.SP_ArrowForward)
         self.move_to_other_pane_action = add(files, 'move_to_other_pane', 'menu-move-pane', QStyle.SP_ArrowRight)
         self.folder_size_action = add(files, 'folder_size', 'menu-folder-size', QStyle.SP_DriveHDIcon)
+        add(files, 'file_tags', 'menu-theme', QStyle.SP_FileDialogListView)
         files.addSection(tr('收集篮'))
         add(files, 'basket_add', 'menu-basket-add', QStyle.SP_FileDialogNewFolder)
         add(files, 'basket', 'menu-basket', QStyle.SP_DirIcon)
         files.addSection(tr('危险操作'))
-        add(files, 'quick_delete', 'menu-permanent-delete', QStyle.SP_TrashIcon)
-        add(files, 'permanent_delete', 'menu-permanent-delete', QStyle.SP_MessageBoxWarning, tone='danger')
+        delete = add(files, 'permanent_delete', 'menu-permanent-delete', QStyle.SP_MessageBoxWarning, tone='danger')
+        delete.setToolTip(tr("高级选项：强制删除（需再次确认）"))
 
         recovery = submenu(tr('撤销与恢复'), 'edit-undo', QStyle.SP_BrowserReload)
         self.undo_file_op_action = add(recovery, 'undo_file_op', 'edit-undo', QStyle.SP_BrowserReload)
@@ -2846,6 +2864,17 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         else:
             panel.show()
 
+    def show_file_tags(self, paths=None):
+        from .file_tags import FileTagsDialog
+        if paths is None:
+            pane = self.get_active_pane()
+            if pane is not None and not getattr(pane, 'current_path', '').startswith(('shell:', '::')):
+                _request_live_tab_selection(self, pane, lambda selected: self.show_file_tags(selected or []))
+                return
+        dialog = FileTagsDialog(self, paths or [])
+        dialog.exec_()
+        dialog.deleteLater()
+
     def get_file_basket(self):
         from .file_basket import FileBasketDialog
         if getattr(self, '_file_basket', None) is None:
@@ -2883,19 +2912,23 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         _request_live_tab_selection(self, pane, selected)
 
     def permanently_delete_selected(self):
-        from PyQt5.QtWidgets import QMessageBox
+        from PyQt5.QtWidgets import QCheckBox, QMessageBox
         tab = self.get_active_pane()
         if tab is None:
             return
 
         def selected(paths):
             if not paths:
+                show_toast(self, tr("提示"), tr("请先选择文件或文件夹"), level="warning")
                 return
             box = QMessageBox(self)
             box.setIcon(QMessageBox.Warning)
             box.setWindowTitle(tr("永久删除"))
             box.setText(tr("选中的文件将永久删除，不进入回收站，无法撤销。是否继续？"))
             box.setDetailedText('\n'.join(paths))
+            force = QCheckBox(tr("高级选项：强制删除（需再次确认）"))
+            force.setToolTip(tr("可能需要管理员权限，受占用的项目可能在重启后删除。"))
+            box.setCheckBox(force)
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
             box.button(QMessageBox.Yes).setText(tr("是"))
             box.button(QMessageBox.No).setText(tr("否"))
@@ -2919,8 +2952,13 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
 
             details_button.clicked.connect(update_details_text)
             confirmed = box.exec_() == QMessageBox.Yes
+            use_force = force.isChecked()
             box.deleteLater()
-            if confirmed:
+            if not confirmed or tab is not self.get_active_pane():
+                return
+            if use_force:
+                _confirm_force_delete(self, tab, paths)
+            else:
                 tab._run_file_batch_op('permanent_delete', paths)
 
         _request_live_tab_selection(self, tab, selected)
@@ -5069,10 +5107,9 @@ class MainWindow(QMainWindow, TitlebarMixin, AssistantMixin, TabGroupsMixin, Spl
         comparison = getattr(self, '_directory_compare_dialog', None)
         if comparison is not None:
             comparison.close()
-        quick_find = getattr(self, '_quick_find_worker', None)
+        quick_find = getattr(self, '_quick_find_palette', None)
         if quick_find is not None:
-            quick_find.requestInterruption()
-            self._quick_find_worker = None
+            quick_find.reject()
         folder_size = getattr(self, '_folder_size_worker', None)
         if folder_size is not None:
             folder_size.requestInterruption()

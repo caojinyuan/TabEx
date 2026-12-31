@@ -3,6 +3,7 @@
 import os
 import subprocess
 import time
+from functools import lru_cache
 
 from PyQt5.QtCore import pyqtSignal, QMutex, QThread
 
@@ -35,6 +36,12 @@ class OpenPathWorker(QThread):
                 self.completed.emit('', str(error))
 
 
+@lru_cache(maxsize=4096)
+def _name_initials(name):
+    from pypinyin import Style, lazy_pinyin
+    return ''.join(lazy_pinyin(name, style=Style.FIRST_LETTER)).casefold()
+
+
 class QuickFindWorker(QThread):
     completed = pyqtSignal(str, object, str)
 
@@ -51,12 +58,14 @@ class QuickFindWorker(QThread):
                 for entry in entries:
                     if self.isInterruptionRequested():
                         return
-                    if self.keyword in entry.name.casefold():
+                    if (self.keyword in entry.name.casefold()
+                            or (self.keyword.isascii() and not entry.name.isascii()
+                                and self.keyword in _name_initials(entry.name))):
                         matches.append(entry.path)
                         if len(matches) >= self.limit:
                             break
             matches.sort(key=lambda path: os.path.basename(path).casefold())
-        except OSError as exception:
+        except (ImportError, OSError) as exception:
             error = str(exception)
         if not self.isInterruptionRequested():
             self.completed.emit(self.directory, matches, error)

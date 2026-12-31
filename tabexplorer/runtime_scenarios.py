@@ -83,12 +83,31 @@ def lifecycle_steps(check):
         w._merge_split_back()
         if w._sync_browse or not w.split_controls.isHidden():
             raise AssertionError('Split state survived merge')
+        from .shell_operations import _folder_view, capture_view_state, get_ieb_selected_paths
+        restore_root = root / 'navigation' / 'restore-view'
+        w.tab_widget.setCurrentIndex(w.content_stack.indexOf(right))
+        right.navigate_to(str(restore_root))
+        yield 'native view ready for hibernation', lambda: (
+            ready(right, restore_root) and _folder_view(right.explorer._browser).ItemCount(2) == 200)
+        _folder_view(right.explorer._browser).SelectItem(160, 0x1D)
+        _folder_view(right.explorer._browser).SelectItem(155, 1)
+        yield 'selection scrolls into view', wait(0.3)
+        before = capture_view_state(right.explorer._browser)
+        selected = get_ieb_selected_paths(right.explorer._browser)
+        if before is None or before.bottom is None or len(selected) != 2:
+            raise AssertionError('Could not establish native selection and scroll anchor')
         w.tab_widget.setCurrentIndex(0)
         yield 'background tab inactive', lambda: not right.isVisible() and not right._refresh_active
         if not right.hibernate_shell_view():
             raise AssertionError('Background Shell view did not hibernate')
         w.tab_widget.setCurrentIndex(w.content_stack.indexOf(right))
-        yield 'hibernated view wakes', lambda: ready(right, root)
+        yield 'hibernated view wakes', lambda: (
+            ready(right, restore_root) and right.explorer._sleep_state is None)
+        yield 'restored scroll settles', wait(0.3)
+        after = capture_view_state(right.explorer._browser)
+        if (after is None or set(get_ieb_selected_paths(right.explorer._browser)) != set(selected)
+                or after.focused != before.focused or after.bottom != before.bottom):
+            raise AssertionError('Hibernation lost selection, focus or scroll position')
         w.close_tab(w.content_stack.indexOf(right))
         yield 'tab closed', lambda: w.tab_widget.count() == 1 and ready(left, root)
 
@@ -160,12 +179,13 @@ def lifecycle_steps(check):
         rn_dlg.apply_preset('lower')
         rn_dlg.close()
         rn_dlg.deleteLater()
-        from .search import QuickFindResultsDialog
-        qf_dlg = QuickFindResultsDialog([str(root / 'fixture' / 'match.txt')], w)
-        qf_dlg.filter_input.setText('match')
-        if qf_dlg.table.rowCount() != 1:
-            raise AssertionError('QuickFindResultsDialog filter failed')
-        qf_dlg.close()
+        from .commands import QuickFindPalette
+        qf_dlg = QuickFindPalette(w, str(root / 'fixture'), lambda _name: None)
+        qf_dlg.query.setText('match')
+        yield 'quick find filters current folder', lambda: qf_dlg.results.topLevelItemCount() == 1
+        qf_dlg.choose_current()
+        if qf_dlg.selected_entry != 'match.txt':
+            raise AssertionError('Quick Find selected the wrong file')
         qf_dlg.deleteLater()
         w.show_resource_details_popup()
         popup = getattr(w, '_resource_popup', None)

@@ -2,6 +2,7 @@
 
 菜单、工具栏和快捷键共享窗口命令；快速打开的条目由主窗口提供。"""
 
+import os
 import re
 from dataclasses import dataclass
 
@@ -88,6 +89,7 @@ WINDOW_COMMANDS = (
     WindowCommand('move_to_other_pane', '移动选中项到另一侧', 'move_selection_to_other_pane'),
     WindowCommand('undo_file_op', '撤销上次文件操作', 'undo_last_file_operation'),
     WindowCommand('folder_size', '计算选中文件夹大小', 'calculate_selected_folder_size'),
+    WindowCommand('file_tags', '文件颜色标签', 'show_file_tags'),
     WindowCommand('cancel_file_op', '取消后台复制/删除', 'quick_cancel_background_file_operation'),
     WindowCommand('copy_filename', '复制选中文件名（含后缀）', 'copy_selected_filename', kwargs=(('mode', 'filename'),)),
     WindowCommand('copy_filepath', '复制文件路径\\文件名', 'copy_selected_filename', kwargs=(('mode', 'path'),)),
@@ -495,7 +497,7 @@ class CommandPalette(QDialog):
             self._mode = mode
             self.query.setPlaceholderText({
                 'commands': tr('输入功能名称或快捷键，例如：同步、比较、工作区'),
-                'files': tr('搜索标签、书签和常用目录（输入 > 查找功能，? 查看帮助）'),
+                'files': tr('搜索标签、书签、目录 · @ 工作区 · # 标签组 · > 功能 · ? 帮助'),
                 'help': '',
                 'themes': tr('选择颜色主题（上下键预览）'),
             }[mode])
@@ -530,14 +532,19 @@ class CommandPalette(QDialog):
 
     def _file_rows(self, query):
         rows = []
+        prefix = query[0] if query.startswith(('@', '#')) else ''
+        if prefix:
+            query = query[1:].lstrip()
         path = query.strip().strip('"')
-        if self._open_path is not None and _PATH_QUERY.match(path):
+        if not prefix and self._open_path is not None and _PATH_QUERY.match(path):
             rows.append({'data': {'run': lambda target=path: self._open_path(target)}, 'label': tr('打开路径'),
                          'description': path, 'group': tr('路径')})
         if self._entries is None:
             self._entries = list(self._quick_open() or [])
         groups = {}
         for position, entry in enumerate(self._entries):
+            if entry.get('prefix', '') != prefix:
+                continue
             match = fuzzy_match(query, entry.get('label', ''),
                                 ' '.join((entry.get('description', ''), entry.get('aliases', ''))))
             if match is not None:
@@ -548,6 +555,7 @@ class CommandPalette(QDialog):
             for _score, _position, entry, matches in items:
                 rows.append({'data': entry, 'label': entry.get('label', ''), 'matches': matches, 'group': group,
                              'description': entry.get('description', ''), 'icon': entry.get('icon'),
+                             'explanation': entry.get('explanation', ''),
                              'tooltip': entry.get('description', '')})
                 if len(rows) >= MAX_QUICK_OPEN_ROWS:
                     return rows
@@ -555,7 +563,8 @@ class CommandPalette(QDialog):
 
     def _help_rows(self, query):
         rows = []
-        for prefix, text in (('', tr('转到标签、书签和常用目录')), ('>', tr('显示并运行命令'))):
+        for prefix, text in (('', tr('转到标签、书签和常用目录')), ('>', tr('显示并运行命令')),
+                             ('@', tr('切换已保存的工作区')), ('#', tr('展开并转到标签组'))):
             if fuzzy_match(query, text) is not None:
                 rows.append({'data': prefix, 'label': prefix or '…', 'description': text})
         return rows
@@ -595,7 +604,8 @@ class CommandPalette(QDialog):
             self.results.setCurrentItem(self.results.topLevelItem(0))
         else:
             self.explanation.setText({'commands': tr('没有匹配的功能'), 'files': tr('没有匹配的标签、书签或目录'),
-                                      'help': tr('没有匹配的功能'), 'themes': tr('没有匹配的主题')}[self._mode])
+                                      'help': tr('没有匹配的功能'), 'themes': tr('没有匹配的主题'),
+                                      'locate': tr('未找到匹配项')}[self._mode])
         self._update_size()
 
     def _row(self, item):
@@ -667,7 +677,7 @@ class CommandPalette(QDialog):
                 if modifiers & Qt.ShiftModifier:
                     if not text.startswith('>'):
                         self.query.setText('>' + text)
-                elif text.startswith('>'):
+                elif text.startswith(('>', '@', '#')):
                     self.query.setText(text[1:].lstrip())
                 else:
                     self._move(1)
@@ -730,3 +740,76 @@ class CommandPalette(QDialog):
             painter.setBrush(layer)
             painter.drawRoundedRect(frame.adjusted(-step, -step * 0.4, step, step * 1.2), 12 + step, 12 + step)
         painter.end()
+
+
+class QuickFindPalette(CommandPalette):
+    """Keep typing, preview and selection in one overlay; scans never own the UI."""
+
+    def __init__(self, parent, directory, preview):
+        self.directory = directory
+        self.preview = preview
+        self._worker = None
+        super().__init__(parent)
+        self.setWindowTitle(tr("快捷定位"))
+        self.query.setPlaceholderText(tr("输入文件名或拼音首字母，↑↓ 定位，Enter 确定"))
+        self._scan_timer = QTimer(self)
+        self._scan_timer.setSingleShot(True)
+        self._scan_timer.setInterval(100)
+        self._scan_timer.timeout.connect(self._scan)
+        self.results.currentItemChanged.connect(self._schedule_preview)
+
+    def _schedule_preview(self, current, _previous):
+        if current is not None:
+            self._preview_timer.start()
+
+    def _preview_current(self):
+        item = self.results.currentItem()
+        if item is not None and self.isVisible():
+            self.preview(self._row(item)['data'])
+
+    def _cancel_scan(self):
+        self._preview_timer.stop()
+        if hasattr(self, '_scan_timer'):
+            self._scan_timer.stop()
+        if self._worker is not None:
+            self._worker.requestInterruption()
+            self._worker = None
+
+    def filter_commands(self, *args):
+        self._mode = 'locate'
+        self._cancel_scan()
+        self._populate([])
+        if self.query.text().strip():
+            self.explanation.setText(tr("正在检索"))
+            self._scan_timer.start()
+        else:
+            self.explanation.setText(self.directory)
+        self._update_size()
+
+    def _scan(self):
+        from .system import _retain_thread_until_finished
+        from .workers import QuickFindWorker
+        worker = self._worker = QuickFindWorker(self.directory, self.query.text().strip())
+        worker.completed.connect(self._scanned)
+        worker.start()
+        _retain_thread_until_finished(worker)
+
+    def _scanned(self, directory, paths, error):
+        if self._worker is None or self.sender() is not self._worker:
+            return
+        self._worker = None
+        if error:
+            self.explanation.setText(tr("快捷检索失败: {}").format(error))
+            self._update_size()
+            return
+        rows = []
+        for path in paths:
+            name = os.path.basename(path)
+            match = fuzzy_match(self.query.text(), name)
+            rows.append({'label': name, 'data': name, 'tooltip': path, 'matches': match[1] if match else [],
+                         'explanation': directory})
+        self._populate(rows)
+
+    def done(self, result):
+        self._cancel_scan()
+        super().done(result)

@@ -10,19 +10,22 @@ import threading
 import time
 from collections import OrderedDict
 
-from PyQt5.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QStringListModel, Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMenu, QPushButton,
-    QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QStyledItemDelegate, QTableView, QVBoxLayout, QWidget,
 )
 
 from . import debuglog as _debuglog
 from . import theme as _theme
 from .constants import ENABLE_AI_MCP
+from .file_tags import COLORS, tagged_paths
 from .menus import clear_menu, exec_menu
 from .i18n import tr
 from .debuglog import debug_print
-from .system import detect_notepad_plus_plus, format_file_size, launch_detached, launch_detached_async
+from .system import (
+    _retain_thread_until_finished, detect_notepad_plus_plus, format_file_size, launch_detached, launch_detached_async,
+)
 from .widgets import _set_tool_icon, show_toast
 
 
@@ -445,9 +448,9 @@ def iter_search_entries(task):
 
 
 def iter_ripgrep_matches(task, keyword, search_path, extensions=(), match_case=False,
-                        match_whole_word=False, use_regex=False, flush_callback=None):
+                        match_whole_word=False, use_regex=False, flush_callback=None, *, max_count=1):
     from contextlib import closing
-    command = [task.ripgrep_path, '--no-config', '--json', '--line-buffered', '--max-count', '1',
+    command = [task.ripgrep_path, '--no-config', '--json', '--line-buffered', '--max-count', str(max_count),
                '-s' if match_case else '-i']
     if not use_regex:
         command.append('-F')
@@ -513,14 +516,20 @@ class _SearchResultQueue(queue.Queue):
 
 class _SearchTask:
     def __init__(self, search_path, everything_path, max_results, ripgrep_path=None,
-                 project_mode=False, exclusions=()):
-        self.search_path = os.path.abspath(search_path)
+                 project_mode=False, exclusions=(), *, cancel_event=None, extra_paths=()):
+        roots = {}
+        for path in (search_path, *extra_paths):
+            absolute = os.path.abspath(path)
+            roots.setdefault(os.path.normcase(absolute), absolute)
+        self.roots = tuple(roots.values())
+        self.search_path = self.roots[0]
+        self._seen = set() if len(self.roots) > 1 else None
         self.everything_path = everything_path
         self.ripgrep_path = ripgrep_path
         self.max_results = max_results
         self.project_mode = project_mode
         self.exclusions = tuple(exclusions)
-        self.cancel_event = threading.Event()
+        self.cancel_event = cancel_event if cancel_event is not None else threading.Event()
         self.result_queue = _SearchResultQueue(self.cancel_event)
         self.queue_overflow_count = 0
         self._running = True
@@ -534,6 +543,18 @@ class _SearchTask:
         self._running = bool(value)
 
     def add_search_results_batch(self, items, timeout=0.5):
+        if self._seen is not None:
+            unique = []
+            for item in items:
+                if len(self._seen) >= self.max_results:
+                    break
+                key = os.path.normcase(os.path.normpath(item['path']))
+                if key not in self._seen:
+                    self._seen.add(key)
+                    unique.append(item)
+            if not unique:
+                return
+            items = unique
         self.result_queue.put({'type': 'result_batch', 'items': items})
 
     def search_with_everything(self, *args, **kwargs):
@@ -541,9 +562,36 @@ class _SearchTask:
 
     def run(self, *args):
         try:
-            if not os.path.isdir(self.search_path):
-                raise ValueError(tr("路径不是文件夹:") + self.search_path)
-            SearchDialog.do_search(self, *args)
+            warnings = []
+            for index, path in enumerate(self.roots, 1):
+                if not self.is_searching:
+                    return
+                self.search_path = path
+                if not os.path.isdir(path):
+                    warnings.append(tr("路径不是文件夹:") + path)
+                    continue
+                if self._seen is not None:
+                    self.result_queue.put({'type': 'status', 'text': f'{index}/{len(self.roots)}  {path}'})
+                try:
+                    issues = SearchDialog.do_search(self, *args)
+                except (OSError, ValueError) as error:
+                    warnings.append(f'{path}: {error}')
+                else:
+                    if issues:
+                        warnings.extend(f'{path}: {message}' for message in issues)
+                if self._seen is not None and len(self._seen) >= self.max_results:
+                    break
+            if self._seen is not None or warnings:
+                message = ''
+                if self._seen is not None:
+                    message = tr("联合搜索：{} 个目录，{} 个不重复结果").format(len(self.roots), len(self._seen))
+                    if len(self._seen) >= self.max_results:
+                        message += tr("（已达结果上限）")
+                if warnings:
+                    message += '\n' + '\n'.join(warnings[:3])
+                    if len(warnings) > 3:
+                        message += f'\n… (+{len(warnings) - 3})'
+                self.result_queue.put({'type': 'status', 'text': message.strip()})
         except _SearchCancelled:
             pass
         except Exception as error:
@@ -558,90 +606,72 @@ class _SearchTask:
                     pass
 
 
-class QuickFindResultsDialog(QDialog):
-    def __init__(self, matched_paths, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(tr("选择匹配项"))
-        self.resize(740, 460)
-        _theme.bind_style(self, _theme.DIALOG_CSS)
-        self.selected_path = None
-        self._all_paths = list(matched_paths)
+class _MatchLinesWorker(QThread):
+    ready = pyqtSignal(object, str)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+    def __init__(self, path, options, rg):
+        super().__init__()
+        self.path = path
+        self.keyword, self.case, self.whole, self.regex = options
+        self.task = _SearchTask(os.path.dirname(path), None, MAX_SEARCH_RESULTS, rg)
 
-        top_row = QHBoxLayout()
-        top_row.setSpacing(8)
-        self.filter_input = QLineEdit(self)
-        self.filter_input.setClearButtonEnabled(True)
-        self.filter_input.setPlaceholderText(tr("按名称或路径筛选匹配项..."))
-        self.filter_input.textChanged.connect(self._populate_rows)
-        top_row.addWidget(self.filter_input, 1)
-        self.count_label = QLabel(self)
-        self.count_label.setObjectName('tabexMutedLabel')
-        top_row.addWidget(self.count_label)
-        layout.addLayout(top_row)
+    def _python_lines(self):
+        from .preview import _WIDE_BOMS, _guess_wide_encoding
+        pattern = compile_search_pattern(self.keyword, self.case, self.whole, self.regex)
+        if pattern is None:
+            pattern = re.compile(re.escape(self.keyword), 0 if self.case else re.IGNORECASE)
+        with open(self.path, 'rb') as source:
+            sample = source.read(8192)
+        wide = next((encoding for bom, encoding in _WIDE_BOMS if sample.startswith(bom)), None)
+        wide = wide or _guess_wide_encoding(sample)
+        for encoding in ((wide,) if wide else ('utf-8-sig', 'gb18030')):
+            rows = []
+            try:
+                with open(self.path, encoding=encoding) as source:
+                    for number, line in enumerate(iter(lambda: source.readline(1024 * 1024 + 1), ''), 1):
+                        if not self.task.is_searching:
+                            raise _SearchCancelled()
+                        if len(line) > 1024 * 1024:
+                            raise ValueError(tr("匹配行过长，仅显示文件；请在编辑器中搜索"))
+                        match = pattern.search(line.rstrip('\r\n'))
+                        if match:
+                            start = max(0, match.start() - 120)
+                            rows.append(dict(line=number, column=match.start() + 1,
+                                             preview=line[start:start + 500].rstrip('\r\n')))
+                            if len(rows) >= self.task.max_results:
+                                break
+                return rows
+            except UnicodeDecodeError:
+                if encoding != 'utf-8-sig':
+                    raise
 
-        self.table = QTableWidget(self)
-        self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels([tr("名称"), tr("类型"), tr("完整路径")])
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSortingEnabled(False)
-        self.table.setShowGrid(False)
-        self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(30)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.itemDoubleClicked.connect(self._accept_current_selection)
-        layout.addWidget(self.table, 1)
-
-        button_layout = QHBoxLayout()
-        button_layout.setSpacing(8)
-        button_layout.addStretch(1)
-        ok_btn = QPushButton(tr("确定"), self)
-        ok_btn.setObjectName('tabexPrimaryBtn')
-        ok_btn.setDefault(True)
-        ok_btn.setMinimumWidth(84)
-        cancel_btn = QPushButton(tr("取消"), self)
-        cancel_btn.setMinimumWidth(84)
-        ok_btn.clicked.connect(self._accept_current_selection)
-        cancel_btn.clicked.connect(self.reject)
-        button_layout.addWidget(ok_btn)
-        button_layout.addWidget(cancel_btn)
-        layout.addLayout(button_layout)
-        self._populate_rows('')
-
-    def _populate_rows(self, text=''):
-        query = str(text or '').strip().casefold()
-        visible = [p for p in self._all_paths if not query or query in p.casefold()]
-        self.table.setRowCount(len(visible))
-        for row, path in enumerate(visible):
-            name_item = QTableWidgetItem(os.path.basename(path))
-            type_item = QTableWidgetItem(tr("文件夹") if os.path.isdir(path) else tr("文件"))
-            path_item = QTableWidgetItem(path)
-            name_item.setData(Qt.UserRole, path)
-            self.table.setItem(row, 0, name_item)
-            self.table.setItem(row, 1, type_item)
-            self.table.setItem(row, 2, path_item)
-        if visible:
-            self.table.selectRow(0)
-        self.count_label.setText(tr("共 {} 项").format(len(visible)))
-
-    def _accept_current_selection(self):
-        current_row = self.table.currentRow()
-        if current_row < 0:
+    def run(self):
+        from contextlib import closing
+        try:
+            if not os.path.isfile(self.path):
+                raise FileNotFoundError(self.path)
+            rows = {}
+            if self.task.ripgrep_path:
+                try:
+                    with closing(iter_ripgrep_matches(
+                            self.task, self.keyword, self.path, match_case=self.case, match_whole_word=self.whole,
+                            use_regex=self.regex, max_count=self.task.max_results)) as matches:
+                        for match in matches:
+                            if 'line' not in match:
+                                raise ValueError(match['preview'])
+                            rows.setdefault(match['line'], match)
+                            if len(rows) >= self.task.max_results:
+                                break
+                except (OSError, ValueError, KeyError) as error:
+                    debug_print(f'[Search] Falling back to text preview: {error}')
+                    rows.clear()
+            result = [rows[line] for line in sorted(rows)] if rows else self._python_lines()
+            if self.task.is_searching:
+                self.ready.emit(result, '')
+        except _SearchCancelled:
             return
-        current_item = self.table.item(current_row, 0)
-        if current_item is None:
-            return
-        self.selected_path = current_item.data(Qt.UserRole)
-        if self.selected_path:
-            self.accept()
+        except (OSError, ValueError, re.error) as error:
+            self.ready.emit([], str(error))
 
 
 # 自定义委托：在文件名列实现省略号在开头
@@ -659,10 +689,16 @@ class ElideLeftDelegate(QStyledItemDelegate):
             opt.text = ''
             style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
             fm = painter.fontMetrics()
-            elided_text = fm.elidedText(text, Qt.ElideLeft, max(10, opt.rect.width() - 20))
+            left = 10
+            color = index.data(Qt.UserRole + 1)
+            if color:
+                from PyQt5.QtGui import QColor
+                painter.fillRect(opt.rect.left() + 7, opt.rect.center().y() - 5, 10, 10, QColor(color))
+                left = 24
+            elided_text = fm.elidedText(text, Qt.ElideLeft, max(10, opt.rect.width() - left - 10))
             role = opt.palette.HighlightedText if (opt.state & QStyle.State_Selected) else opt.palette.Text
             painter.setPen(opt.palette.color(role))
-            painter.drawText(opt.rect.adjusted(10, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
+            painter.drawText(opt.rect.adjusted(left, 0, -10, 0), Qt.AlignLeft | Qt.AlignVCenter, elided_text)
             painter.restore()
         else:
             super().paint(painter, option, index)
@@ -676,6 +712,7 @@ class SearchResultsTableModel(QAbstractTableModel):
         self._all_rows = []
         self._rows = []
         self._filter_tokens = ()
+        self.tags = {}
 
     @property
     def HEADERS(self):
@@ -712,6 +749,9 @@ class SearchResultsTableModel(QAbstractTableModel):
             return row.get('path', '')
         elif role == Qt.UserRole:
             return row.get('path', '')
+        elif role == Qt.UserRole + 1 and self.tags:
+            tag = self.tags.get(os.path.normcase(os.path.normpath(row.get('path', ''))))
+            return COLORS[tag[1]][1] if tag else None
         elif role == Qt.TextAlignmentRole and column == 0:
             return int(Qt.AlignLeft | Qt.AlignVCenter)
         return None
@@ -990,8 +1030,18 @@ class SearchDialog(QDialog):
         top_grid.addWidget(QLabel(tr("搜索路径:"), search_card), 1, 0)
         self.path_input = QLineEdit(search_path, search_card)
         self.path_input.setClearButtonEnabled(True)
-        self.path_input.setPlaceholderText(tr("输入要搜索的文件夹路径..."))
-        top_grid.addWidget(self.path_input, 1, 1)
+        self.path_input.setPlaceholderText(tr("多个目录用 | 分隔"))
+        path_row = QHBoxLayout()
+        path_row.addWidget(self.path_input, 1)
+        self.roots_button = QToolButton(search_card)
+        self.roots_button.setText(tr("多目录"))
+        self.roots_button.setPopupMode(QToolButton.InstantPopup)
+        self.roots_menu = QMenu(self.roots_button)
+        _theme.apply_menu_style(self.roots_menu)
+        self.roots_menu.aboutToShow.connect(self._rebuild_roots_menu)
+        self.roots_button.setMenu(self.roots_menu)
+        path_row.addWidget(self.roots_button)
+        top_grid.addLayout(path_row, 1, 1)
 
         self.presets_btn = QToolButton(search_card)
         self.presets_btn.setText(tr("常用搜索"))
@@ -1173,6 +1223,7 @@ class SearchDialog(QDialog):
         
         # 结果表格
         self.result_model = SearchResultsTableModel(self)
+        self.result_model.tags = tagged_paths(getattr(self.main_window, 'config', {}))
         self.result_list = QTableView()
         self.result_list.setModel(self.result_model)
         self.result_list.horizontalHeader().setStretchLastSection(False)
@@ -1243,13 +1294,29 @@ class SearchDialog(QDialog):
         """)
         layout.addWidget(self.result_list)
 
-        from PyQt5.QtWidgets import QPlainTextEdit
+        from PyQt5.QtWidgets import QListView, QPlainTextEdit
+        self._match_worker = None
+        self._match_options = None
+        self._expanded_rows = []
         self.match_preview = QPlainTextEdit(self)
         self.match_preview.setReadOnly(True)
         self.match_preview.setMaximumHeight(110)
         self.match_preview.setPlaceholderText(tr("选择内容搜索结果查看匹配行"))
         layout.addWidget(self.match_preview)
         self.match_preview.hide()
+        self.match_lines = QListView(self)
+        self.match_lines.setUniformItemSizes(True)
+        self.match_lines.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.match_lines.setMaximumHeight(180)
+        self.match_lines.setModel(QStringListModel(self.match_lines))
+        self.match_lines.clicked.connect(self.open_match_in_editor)
+        layout.addWidget(self.match_lines)
+        self.match_lines.hide()
+        self.expand_matches = QPushButton(tr("展开匹配行"), self)
+        self.expand_matches.setCheckable(True)
+        self.expand_matches.setAutoDefault(False)
+        self.expand_matches.hide()
+        self.expand_matches.toggled.connect(self._toggle_match_lines)
         self.open_match_button = QPushButton(tr("在 VS Code 中打开匹配行"), self)
         self.open_match_button.setEnabled(False)
         self.open_match_button.clicked.connect(self.open_match_in_editor)
@@ -1259,6 +1326,7 @@ class SearchDialog(QDialog):
         self.basket_button.clicked.connect(self.add_selected_results_to_basket)
         result_actions.addWidget(self.basket_button)
         result_actions.addStretch(1)
+        result_actions.addWidget(self.expand_matches)
         result_actions.addWidget(self.open_match_button)
         layout.addLayout(result_actions)
         self.result_list.selectionModel().currentRowChanged.connect(self.update_match_preview)
@@ -1270,6 +1338,10 @@ class SearchDialog(QDialog):
         self.ui_update_timer = QTimer(self)
         self.ui_update_timer.timeout.connect(self.update_ui_from_queue)
         self.ui_update_timer.start(80)  # 搜索时动态提速，空闲时降频
+
+    def refresh_file_tags(self):
+        self.result_model.tags = tagged_paths(self.main_window.config)
+        self.result_list.viewport().update()
 
     def _on_result_filter_changed(self, text):
         self.result_model.set_filter_text(text)
@@ -1288,7 +1360,10 @@ class SearchDialog(QDialog):
                 break
 
     def update_match_preview(self, *args):
+        self.expand_matches.setChecked(False)
         result = self.result_model.result_for_row(self.result_list.currentIndex().row())
+        self.expand_matches.setVisible(bool(self._match_options and
+                                            (result.get('line') or result.get('preview') or result.get('content_hit'))))
         line = result.get('line')
         preview = result.get('preview', '')
         self.match_preview.setPlainText(
@@ -1296,9 +1371,49 @@ class SearchDialog(QDialog):
         self.match_preview.setVisible(bool(line or preview))
         self.open_match_button.setEnabled(bool(line))
 
+    def _toggle_match_lines(self, expanded):
+        if self._match_worker is not None:
+            self._match_worker.task.cancel_event.set()
+            self._match_worker = None
+        self.match_lines.hide()
+        self.match_lines.model().setStringList([])
+        self._expanded_rows = []
+        if not expanded:
+            self.expand_matches.setText(tr("展开匹配行"))
+            self.update_match_preview()
+            return
+        path = self.result_model.path_for_row(self.result_list.currentIndex().row())
+        self.expand_matches.setText(tr("收起匹配行"))
+        self.match_preview.setPlainText(tr("正在检索"))
+        self.match_preview.show()
+        self.open_match_button.setEnabled(False)
+        worker = self._match_worker = _MatchLinesWorker(path, self._match_options, self.ripgrep_path)
+        worker.ready.connect(self._show_match_lines)
+        worker.start()
+        _retain_thread_until_finished(worker)
+
+    def _show_match_lines(self, rows, error):
+        if self._match_worker is None or self.sender() is not self._match_worker:
+            return
+        self._match_worker = None
+        self._expanded_rows = rows
+        if not rows:
+            self.match_preview.setPlainText(error or tr("未找到匹配项"))
+            return
+        self.match_preview.hide()
+        self.match_lines.model().setStringList([f"{row['line']}:  {row['preview']}" for row in rows])
+        self.match_lines.setCurrentIndex(self.match_lines.model().index(0))
+        self.match_lines.show()
+        self.open_match_button.setEnabled(True)
+        count = str(len(rows)) + ('+' if len(rows) >= MAX_SEARCH_RESULTS else '')
+        self.expand_matches.setText(tr("收起匹配行") + f' ({count})')
+
     def open_match_in_editor(self):
         from .context_tools import ToolContext, configured_tools, launch_context_tool
         result = self.result_model.result_for_row(self.result_list.currentIndex().row())
+        current = self.match_lines.currentIndex().row()
+        if 0 <= current < len(self._expanded_rows):
+            result.update(self._expanded_rows[current])
         if not result.get('line'):
             return
         config = getattr(self.main_window, 'config', {})
@@ -1328,6 +1443,7 @@ class SearchDialog(QDialog):
 
     def _release_search_resources(self):
         self.is_searching = False
+        self.expand_matches.setChecked(False)
         task = getattr(self, '_search_task', None)
         if task:
             task.cancel_event.set()
@@ -1523,6 +1639,43 @@ class SearchDialog(QDialog):
         return filters if any(value is not None for value in filters.values()) else None
 
     # ── 常用搜索（保存在 config.json 的 search_presets，不含搜索路径） ──────────────
+    def _rebuild_roots_menu(self):
+        from PyQt5.QtWidgets import QFileDialog
+        menu = self.roots_menu
+        clear_menu(menu)
+
+        def append_root():
+            path = QFileDialog.getExistingDirectory(self, tr("选择目录"))
+            if path:
+                current = self.path_input.text().strip()
+                self.path_input.setText(f'{current} | {path}' if current else path)
+
+        menu.addAction(tr("添加目录..."), append_root)
+        owner = self.main_window
+        if not hasattr(owner, '_all_groups'):
+            return
+
+        def choice(target, title, paths):
+            roots = list(dict.fromkeys(p for p in paths if p and os.path.isabs(p)))
+            action = target.addAction(title, lambda: self.path_input.setText(' | '.join(roots)))
+            action.setEnabled(bool(roots))
+            action.setToolTip('\n'.join(roots))
+
+        stacks = [stack for _, stack in owner._all_groups() if stack is not None]
+        choice(menu, tr("当前目录"), [getattr(owner.get_active_pane(), 'current_path', '')])
+        if len(stacks) > 1:
+            choice(menu, tr("左右分屏"), [getattr(s.currentWidget(), 'current_path', '') for s in stacks])
+        choice(menu, tr("全部标签"), [getattr(s.widget(i), 'current_path', '')
+                                       for s in stacks for i in range(s.count())])
+        groups = menu.addMenu(tr("标签组"))
+        for label, panes in owner.tab_group_choices():
+            choice(groups, label, [pane.current_path for pane in panes])
+        groups.setEnabled(not groups.isEmpty())
+        workspaces = menu.addMenu(tr("工作区"))
+        for name, state in owner.saved_workspace_choices():
+            choice(workspaces, name, [entry['path'] for group in state['groups'] for entry in group['tabs']])
+        workspaces.setEnabled(not workspaces.isEmpty())
+
     def _search_presets(self):
         config = getattr(self.main_window, 'config', None)
         if not isinstance(config, dict):
@@ -1634,18 +1787,19 @@ class SearchDialog(QDialog):
             return
         
         # 获取并验证搜索路径
-        search_path = self.path_input.text().strip()
-        if not search_path:
+        roots = [part.strip().strip('"') for part in self.path_input.text().split('|')]
+        if not all(roots):
             show_toast(self, tr("提示"), tr("请输入搜索路径"), level="warning")
             return
         
         # 检查是否是特殊路径（不支持搜索）
-        if search_path.startswith('shell:'):
+        if any(path.lower().startswith(('shell:', '::')) for path in roots):
             show_toast(self, tr("不支持"), tr("不支持搜索特殊路径（shell:）"), level="warning")
             return
         
         # 更新搜索路径
-        self.search_path = search_path
+        search_path = roots[0]
+        self.search_path = self.path_input.text().strip()
         use_regex = self.use_regex_cb.isChecked() and not keyword_is_empty
         try:
             compile_search_pattern(keyword, self.match_case_cb.isChecked(), self.match_whole_word_cb.isChecked(), use_regex)
@@ -1671,7 +1825,9 @@ class SearchDialog(QDialog):
             previous_task.cancel_event.set()
         self.is_searching = False
         self._search_task = _SearchTask(search_path, self.everything_path, self.max_results,
-                                       self.ripgrep_path, project_mode, exclusions)
+                                       self.ripgrep_path, project_mode, exclusions, extra_paths=roots[1:])
+        self._match_options = (keyword, self.match_case_cb.isChecked(), self.match_whole_word_cb.isChecked(),
+                               use_regex) if do_search_content else None
         self.result_queue = self._search_task.result_queue
         
         # 获取文件类型过滤
@@ -1690,7 +1846,9 @@ class SearchDialog(QDialog):
             use_everything,
             extra=extra_key,
         )
-        cached_results = _search_cache.get(cache_key)
+        if len(self._search_task.roots) > 1:
+            cache_key = None
+        cached_results = _search_cache.get(cache_key) if cache_key else None
         
         if cached_results is not None:
             # 使用缓存结果
@@ -1863,6 +2021,9 @@ class SearchDialog(QDialog):
     
     def do_search(self, keyword, search_filename, search_content, file_types="", cache_key=None, use_everything=False, match_case=False, match_whole_word=False,
                   use_regex=False, filters=None):
+        multi_root = getattr(self, '_seen', None) is not None
+        if multi_root:
+            cache_key = None
         scoped = getattr(self, 'project_mode', False) or getattr(self, 'exclusions', ())
         if scoped and (use_everything or not getattr(self, 'ripgrep_path', None)):
             raise ValueError(tr("工程模式和排除规则需要 ripgrep，请恢复组件或使用全量搜索"))
@@ -1990,7 +2151,11 @@ class SearchDialog(QDialog):
                     degrade_note += tr("（已达结果上限）")
                 self.result_queue.put({'type': 'status', 'text': tr("Everything搜索完成，共找到 {} 个结果{}").format(final_count, degrade_note)})
                 
+            except _SearchCancelled:
+                raise
             except Exception as e:
+                if multi_root:
+                    return [str(e)]
                 self.result_queue.put({'type': 'error', 'text': f'Everything搜索错误: {str(e)}'})
             
             return
@@ -2298,7 +2463,8 @@ class SearchDialog(QDialog):
                             match_type = "📄"
 
                     # 搜索文件内容（智能检测文本文件）
-                    if search_content and not matched and rg_matches is None:
+                    scan_contents = search_content and not matched and rg_matches is None
+                    if scan_contents:
                         # 1. 首先检查黑名单（明确的二进制文件）
                         if file_ext in binary_file_extensions:
                             skipped_binary_files += 1
@@ -2440,6 +2606,7 @@ class SearchDialog(QDialog):
                         
                         result_item = {
                             'path': file_path,
+                            'content_hit': scan_contents,
                             'name': f"{match_type} {path_without_ext}",
                             'full_path': f"{match_type} {file_path}",
                             'file_type': file_type,
@@ -2483,6 +2650,8 @@ class SearchDialog(QDialog):
             _search_cache.put(cache_key, cached_results)
             debug_print(f"[Search] 已将 {len(cached_results)} 个结果存入缓存")
         
+        if multi_root:
+            return search_warnings
         # 重置搜索状态（先重置，避免后续更新被跳过）
         self.is_searching = False
         self.queue_overflow_count = 0  # 重置溢出计数
@@ -2602,6 +2771,8 @@ class SearchDialog(QDialog):
         open_folder_action.triggered.connect(lambda: self._open_result_parent_folder(file_path))
         basket_action = menu.addAction(tr("添加选中项到收集篮"), self.add_selected_results_to_basket)
         basket_action.setEnabled(hasattr(self.main_window, 'add_paths_to_basket'))
+        if hasattr(self.main_window, 'show_file_tags'):
+            menu.addAction(tr("文件颜色标签"), lambda: self.main_window.show_file_tags(self.selected_result_paths()))
 
         if os.path.isfile(file_path):
             from .context_tools import ToolContext, configured_tools, populate_tools_menu

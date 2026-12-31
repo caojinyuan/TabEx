@@ -3,10 +3,12 @@
 import json
 import os
 import time
+from collections import Counter
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QThread, QUrl
 from PyQt5.QtWidgets import (
-    QDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QCheckBox, QDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QTreeWidgetItemIterator, QVBoxLayout,
 )
 
 from . import theme as _theme
@@ -14,6 +16,8 @@ from .paths import get_app_config_path, translate_common_path
 from .i18n import tr
 from .debuglog import debug_print
 from .json_store import JsonFileStore, _preserve_unreadable_file
+from .netstatus import is_network_path, network_root
+from .system import _retain_thread_until_finished
 from .widgets import show_toast
 
 
@@ -542,6 +546,55 @@ class _GroupAwareBookmarkTree(QTreeWidget):
             pass
 
 
+def _bookmark_health(path, check_network):
+    if not path or '\0' in path:
+        return tr("无效路径")
+    if not os.path.isabs(path) or path.startswith(('::', '\\\\.\\')):
+        return tr("非文件系统位置")
+    remote = is_network_path(path)
+    if remote and not check_network:
+        return tr("网络位置（未检查）")
+    try:
+        os.stat(path)
+    except PermissionError:
+        return tr("无访问权限")
+    except (FileNotFoundError, NotADirectoryError):
+        # A disconnected drive/share must not be flagged as a missing bookmark.
+        root = network_root(path)
+        if root:
+            try:
+                os.stat(root + '\\')
+            except OSError:
+                return tr("网络不可达或无法确认") if remote else tr("驱动器不可用")
+        return tr("路径已失效")
+    except OSError as error:
+        return tr("网络不可达或无法确认") if remote else str(error)
+    return tr("可用")
+
+
+class _BookmarkCheck(QThread):
+    def __init__(self, urls, check_network):
+        super().__init__()
+        self.urls = urls
+        self.check_network = check_network
+        self.results = {}
+
+    def run(self):
+        paths = {}
+        for url in self.urls:
+            path = QUrl(url).toLocalFile() if url.lower().startswith('file:') else url
+            paths[url] = os.path.normcase(os.path.normpath(path)) if path else ''
+        counts = Counter(paths[url] for url in self.urls)
+        statuses = {}
+        for url, path in paths.items():
+            if self.isInterruptionRequested():
+                return
+            if path not in statuses:
+                statuses[path] = _bookmark_health(path, self.check_network)
+            duplicate = tr("重复书签") + ' · ' if path and counts[path] > 1 else ''
+            self.results[url] = duplicate + statuses[path]
+
+
 class BookmarkManagerDialog(QDialog):
     def _is_group_separator_node(self, node):
         return bool(isinstance(node, dict) and node.get('type') == 'url' and node.get('is_group_separator'))
@@ -973,11 +1026,15 @@ class BookmarkManagerDialog(QDialog):
 
         # 使用标准树形控件（拖拽不自动保存）
         self.tree = _GroupAwareBookmarkTree(self)
-        self.tree.setHeaderLabels([tr("名称"), tr("类型"), tr("路径")])
+        self.tree.setHeaderLabels([tr("名称"), tr("类型"), tr("路径"), tr("检查结果")])
         self.tree.setAlternatingRowColors(True)
         self.tree.setUniformRowHeights(True)
-        self.tree.header().setStretchLastSection(True)
+        self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.tree.setColumnHidden(3, True)
+        self._health_worker = None
         self.tree.setColumnWidth(0, 260)
 
         # 启用拖拽
@@ -1009,6 +1066,12 @@ class BookmarkManagerDialog(QDialog):
         self.import_btn.clicked.connect(self.import_bookmarks)
         footer.addWidget(self.import_btn)
 
+        self.health_btn = QPushButton(tr("健康检查"))
+        self.health_btn.setToolTip(tr("检查重复书签和失效路径，不修改书签。可按检查结果筛选。"))
+        self.health_btn.clicked.connect(self._toggle_health_check)
+        footer.addWidget(self.health_btn)
+        self.check_network = QCheckBox(tr("检查网络位置"))
+        footer.addWidget(self.check_network)
         footer.addStretch(1)
 
         self.save_btn = QPushButton(tr("保存"), self)
@@ -1025,12 +1088,61 @@ class BookmarkManagerDialog(QDialog):
         footer.addWidget(close_btn)
         layout.addLayout(footer)
 
+    def _health_items(self):
+        iterator = QTreeWidgetItemIterator(self.tree)
+        while iterator.value():
+            item = iterator.value()
+            if item.data(0, Qt.UserRole):
+                yield item
+            iterator += 1
+
+    def _cancel_health_check(self):
+        if self._health_worker is not None:
+            self._health_worker.requestInterruption()
+            self._health_worker = None
+            self.health_btn.setText(tr("健康检查"))
+            self.check_network.setEnabled(True)
+
+    def _toggle_health_check(self):
+        if self._health_worker is not None:
+            self._cancel_health_check()
+            return
+        urls = [item.text(2) for item in self._health_items()]
+        if not urls:
+            show_toast(self, tr("健康检查"), tr("没有可检查的书签"), level="info")
+            return
+        self.health_btn.setText(tr("取消检查"))
+        self.check_network.setEnabled(False)
+        worker = self._health_worker = _BookmarkCheck(urls, self.check_network.isChecked())
+        worker.finished.connect(self._apply_health_result)
+        worker.start()
+        _retain_thread_until_finished(worker)
+
+    def _apply_health_result(self):
+        worker = self.sender()
+        if worker is not self._health_worker:
+            return
+        self._health_worker = None
+        self.health_btn.setText(tr("健康检查"))
+        self.check_network.setEnabled(True)
+        for item in self._health_items():
+            status = worker.results.get(item.text(2), '')
+            item.setText(3, status)
+            item.setToolTip(3, status)
+        self.tree.setColumnHidden(3, False)
+        self.filter_input.setPlaceholderText(tr("筛选名称、路径或检查结果..."))
+        self._apply_filter(self.filter_input.text())
+
+    def done(self, result):
+        self._cancel_health_check()
+        super().done(result)
+
     def _apply_filter(self, text):
         """按关键字即时过滤书签树（父文件夹包含匹配子项时保持展开可见）。"""
         query = str(text or '').strip().casefold()
 
         def _filter_node(item):
-            haystack = f"{item.text(0)} {item.text(2)}".casefold()
+            haystack = f"{item.text(0)} {item.text(2)} {item.text(3)}".casefold()
             self_match = (not query) or (query in haystack)
             child_match = False
             for idx in range(item.childCount()):
@@ -1130,6 +1242,8 @@ class BookmarkManagerDialog(QDialog):
                 main_window.populate_bookmark_bar_menu()
 
     def populate_tree(self):
+        self._cancel_health_check()
+        self.tree.setColumnHidden(3, True)
         self.tree.clear()
         tree = self.bookmark_manager.get_tree()
         bookmark_bar = tree.get('bookmark_bar')
@@ -1148,6 +1262,7 @@ class BookmarkManagerDialog(QDialog):
             elif node.get('type') == 'url':
                 item = QTreeWidgetItem([f"📑 {node.get('name', '')}", tr('书签'), node.get('url', '')])
                 item.setData(0, 1, node.get('id'))
+                item.setData(0, Qt.UserRole, not (self._is_group_separator_node(node) or is_builtin_bookmark(node)))
                 if parent_item:
                     parent_item.addChild(item)
                 else:

@@ -124,6 +124,47 @@ class ProjectSearchTests(QtTests):
         with self.assertRaises(ValueError):
             search.parse_search_exclusions('!*.txt')
 
+    def test_joined_search_deduplicates_nested_roots_and_keeps_other_results_on_error(self):
+        other = self.root / 'other'
+        other.mkdir()
+        (other / 'note.txt').write_text('needle')
+        with patch.object(search, 'detect_everything', return_value=None):
+            dialog = search.SearchDialog(str(self.root))
+        self.addCleanup(dialog.close)
+        dialog.path_input.setText(' | '.join(map(str, (self.root / 'src', self.root / 'missing', self.root))))
+        dialog.scope_combo.setCurrentIndex(1)
+        dialog.file_type_input.setText('*.txt')
+        dialog.search_filename_cb.setChecked(False)
+        dialog.search_content_cb.setChecked(True)
+        dialog.search_input.setCurrentText('needle')
+        dialog.start_search()
+        self.wait_for(lambda: not dialog.is_searching)
+        self.assertCountEqual([Path(row['path']).name for row in dialog.result_model.snapshot_rows()],
+                              ['a.txt', 'note.txt'])
+        self.assertIn('missing', dialog.status_label.text())
+
+    def test_expand_uses_original_search_and_opens_selected_line(self):
+        path = self.root / 'src' / 'a.txt'
+        path.write_text('first needle\nNEEDLE\nthird needle\n', encoding='utf-8')
+        dialog = search.SearchDialog(str(path.parent))
+        self.addCleanup(dialog.close)
+        dialog.search_content_cb.setChecked(True)
+        dialog.match_case_cb.setChecked(True)
+        dialog.search_input.setCurrentText('needle')
+        dialog.start_search()
+        self.wait_for(lambda: not dialog.is_searching)
+        dialog.search_input.setCurrentText('changed')
+        dialog.expand_matches.click()
+        self.wait_for(lambda: dialog._match_worker is None)
+        self.assertEqual([row['line'] for row in dialog._expanded_rows], [1, 3])
+        dialog.match_lines.setCurrentIndex(dialog.match_lines.model().index(1))
+        with patch.object(tools, 'launch_context_tool') as launch:
+            dialog.open_match_button.click()
+        context = launch.call_args.args[2]
+        self.assertEqual((context.selected, context.line, context.column), ((str(path),), 3, 7))
+        dialog.expand_matches.click()
+        self.assertTrue(dialog.match_lines.isHidden())
+
     def test_filename_listing_and_python_regex_fallback_keep_identical_scope(self):
         task = search._SearchTask(str(self.root), None, 100, self.rg, True)
         entries = list(search.iter_search_entries(task))
@@ -224,6 +265,77 @@ class ToolReadinessTests(QtTests):
             launch.assert_not_called()
 
 
+class LabelsAndBookmarksTests(QtTests):
+    def test_colors_round_trip_filter_locate_and_remove_without_touching_files(self):
+        from tabexplorer.file_tags import FileTagsDialog
+        from tabexplorer.persistence import ConfigStore
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = QWidget()
+            self.addCleanup(owner.deleteLater)
+            store = ConfigStore(os.path.join(tmp, 'config.json'))
+            owner.config = {}
+            owner.save_config = lambda immediate: store.save(owner.config)
+            owner.add_new_tab = Mock()
+            owner.get_active_group_tabwidget = Mock(return_value=None)
+            source = Path(tmp) / 'item.txt'
+            source.write_text('keep')
+            dialog = FileTagsDialog(owner, [str(source), tmp])
+            dialog.apply_button.click()
+            self.addCleanup(i18n._set_app_language, i18n._app_language)
+            owner.config = store.load()
+            dialog = FileTagsDialog(owner, [str(source).upper()])
+            dialog.color.setCurrentIndex(dialog.color.findData('blue'))
+            dialog.apply_button.click()
+            self.assertEqual(dialog.table.topLevelItemCount(), 2)
+            dialog.filter_color.setCurrentIndex(dialog.filter_color.findData('red'))
+            self.assertEqual(dialog.table.topLevelItemCount(), 1)
+            self.assertEqual(dialog.table.topLevelItem(0).text(2), tmp)
+            dialog.filter_color.setCurrentIndex(0)
+            dialog.filter_text.setText('item')
+            dialog.table.setCurrentItem(dialog.table.topLevelItem(0))
+            dialog.remove_button.click()
+            self.assertEqual(store.load()['file_color_tags'], {tmp: 'red'})
+            self.assertEqual(source.read_text(), 'keep')
+            dialog.filter_text.clear()
+            dialog.table.itemDoubleClicked.emit(dialog.table.topLevelItem(0), 0)
+            owner.add_new_tab.assert_called_once_with(os.path.dirname(tmp), select_file=os.path.basename(tmp),
+                                                       target_tabwidget=None)
+
+    def test_bookmark_check_normalizes_urls_skips_separators_and_filters_without_edits(self):
+        from tabexplorer.bookmarks import BookmarkManagerDialog
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = [
+                {'type': 'url', 'url': tmp, 'name': 'A'},
+                {'type': 'url', 'url': Path(tmp).as_uri(), 'name': 'B'},
+                {'type': 'url', 'url': os.path.join(tmp, 'missing'), 'name': 'C'},
+                {'type': 'url', 'url': tmp, 'name': 'Group', 'is_group_separator': True},
+            ]
+            manager = Mock()
+            manager.get_tree.return_value = {'bookmark_bar': {'children': entries}}
+            dialog = BookmarkManagerDialog(manager)
+            self.addCleanup(dialog.deleteLater)
+            dialog.health_btn.click()
+            self.wait_for(lambda: dialog._health_worker is None)
+            rows = [dialog.tree.topLevelItem(i) for i in range(4)]
+            self.assertIn(i18n.tr("重复书签"), rows[0].text(3))
+            self.assertIn(i18n.tr("重复书签"), rows[1].text(3))
+            self.assertEqual(rows[2].text(3), i18n.tr("路径已失效"))
+            self.assertEqual(rows[3].text(3), '')
+            dialog.filter_input.setText(i18n.tr("路径已失效"))
+            self.assertEqual([r for r in rows if not r.isHidden()], [rows[2]])
+            manager.save_bookmarks.assert_not_called()
+
+    def test_offline_share_is_not_treated_as_missing_and_network_check_is_opt_in(self):
+        from tabexplorer.bookmarks import _bookmark_health
+        url = r'\\server\share\folder'
+        with patch('tabexplorer.bookmarks.os.stat', side_effect=FileNotFoundError) as probe:
+            self.assertEqual(_bookmark_health(url, False), i18n.tr("网络位置（未检查）"))
+            probe.assert_not_called()
+            self.assertEqual(_bookmark_health(url, True), i18n.tr("网络不可达或无法确认"))
+        with patch('tabexplorer.bookmarks.os.stat', side_effect=[FileNotFoundError(), Mock()]):
+            self.assertEqual(_bookmark_health(url, True), i18n.tr("路径已失效"))
+
+
 class CompareAndBasketTests(QtTests):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -244,6 +356,29 @@ class CompareAndBasketTests(QtTests):
         self.owner.show_file_tasks = Mock()
         self.owner.add_paths_to_basket = Mock()
         self.addCleanup(self.owner.deleteLater)
+
+    def test_project_comparison_copies_only_included_files_and_invalidates_on_rule_change(self):
+        for name in ('src/new.c', 'src/temp.log', 'src/build/output.c', 'ignored.c'):
+            path = self.left / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text('new')
+        (self.left / '.gitignore').write_text('ignored.c\n')
+        dialog = DirectoryCompareDialog(self.owner, str(self.left), str(self.right))
+        self.addCleanup(dialog.close)
+        dialog.project_mode.setChecked(True)
+        dialog.exclusions_input.setText('*.log')
+        dialog.start_compare()
+        self.wait_for(lambda: not dialog.running)
+        rows = [dialog.table.topLevelItem(i) for i in range(dialog.table.topLevelItemCount())]
+        self.assertCountEqual([r.text(0) for r in rows], ['same.txt', os.path.join('src', 'new.c')])
+        dialog.table.setCurrentItem(next(r for r in rows if r.text(0).endswith('.c')))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+            dialog.copy_selected(True)
+        self.wait_for(lambda: not self.panel.service.has_running_tasks())
+        self.assertEqual([p.name for p in (self.right / 'src').iterdir()], ['new.c'])
+        dialog.project_mode.setChecked(False)
+        self.assertEqual(dialog.table.topLevelItemCount(), 0)
+        self.assertFalse(dialog.copy_right_button.isEnabled())
 
     def test_compare_filters_and_opens_exact_file_pair_without_copying(self):
         dialog = DirectoryCompareDialog(self.owner, str(self.left), str(self.right))
@@ -526,6 +661,21 @@ class MenuLifecycleTests(QtTests):
         self.assertEqual(window._minimize_paused_tabs, [])
 
 class ShellSelectionBoundaryTests(QtTests):
+    def test_sleep_restore_waits_for_items_but_never_follows_a_new_navigation(self):
+        from tabexplorer.shellview import IExplorerBrowserWidget
+        view = IExplorerBrowserWidget()
+        self.addCleanup(view.deleteLater)
+        state = object()
+        view._sleep_state = (r'c:\old', state)
+        view._restore_generation = view._nav_generation
+        view._restore_attempts = 3
+        with patch('tabexplorer.shellview.restore_view_state', return_value=False) as restore:
+            view._restore_sleep_state()
+            self.assertTrue(view._restore_timer.isActive())
+            view._nav_generation += 1
+            self.wait_for(lambda: view._sleep_state is None)
+            restore.assert_called_once_with(view._browser, state, waking=True, wait_for_items=True)
+
     def test_select_updates_focus_and_guards_only_after_shell_success(self):
         from tabexplorer.explorer_tab import FileExplorerTab
         from tabexplorer.shellview import IExplorerBrowserWidget

@@ -176,10 +176,11 @@ def main():
         dialog.deleteLater()
 
     def quick_find_dialog():
-        from tabexplorer.search import QuickFindResultsDialog
-        dialog = QuickFindResultsDialog([str(temporary / 'src' / 'a.bin')], owner)
-        dialog.filter_input.setText('a')
-        dialog.close()
+        from tabexplorer.commands import QuickFindPalette
+        dialog = QuickFindPalette(owner, str(temporary / 'src'), lambda _name: None)
+        dialog.query.setText('a')
+        pump(lambda: dialog.results.topLevelItemCount() > 0)
+        dialog.reject()
         dialog.deleteLater()
 
     def compare_dialog():

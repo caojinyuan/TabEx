@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.68-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.69-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -137,9 +137,10 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | Area | Highlights |
 |---|---|
 | **UI & Themes** | Chrome-style two-layer surface UI, 16 built-in themes (including **Alabaster** and **Obsidian Slate**, with system-follow & live preview), Fluent typography & unified dialogs, permanent title-bar drag grips + blank-area window drag, main-window bottom-right Toast anchoring, Chinese/English UI |
-| **Tabs & Workspaces** | Multi-tab & optional multi-row wrapping, per-tab history, pinned tabs, bottom color-rail grouping (`F4`), mouse gestures, automatic session restore, named workspaces with undo, idle tab hibernation |
-| **Split View & Navigation** | Symmetric dual-pane split (`F3` / `F6`), one-click pane swap, sync navigation, directory compare; breadcrumb bar with `›` sibling dropdowns, middle-click open in new tab, `Ctrl+L` / `Alt+D` focus with autocomplete, inline Up & Copy buttons |
-| **Fast Search & Jump** | Built-in Everything CLI (millisecond filename search) and ripgrep (streaming content search, line preview, `.gitignore` project scope, presets, and live result filter); `Ctrl+P` Quick Open, `Ctrl+G` current-folder locate, `Ctrl+J` frequent folders |
+| **Tabs & Workspaces** | Multi-row tabs, per-tab history, pinning, colored groups (`F4`), mouse gestures, session restore and named workspaces with undo. Hibernating tabs restore selection, focus and scroll position when possible. |
+| **Split View & Navigation** | Dual panes (`F3` / `F6`), swap, synced navigation and directory comparison with optional project ignores and custom exclusions. Breadcrumb sibling menus, middle-click to open in a new tab and `Ctrl+L` / `Alt+D` autocomplete. |
+| **Search & Jump** | `Ctrl+F` searches both panes, a tab group, a workspace or custom folders and deduplicates paths. Everything filename lookup, ripgrep content search, expandable matching lines with VS Code navigation, project exclusions, presets and live result filtering. |
+| **Tags, Bookmarks & Settings** | Tools → File Operations → File Color Tags: label multiple files or folders, filter by color and double-click to locate. Check bookmarks for duplicates and missing paths without deleting them. Find and highlight settings by name or shortcut. |
 | **File Workflows** | Multithreaded background copy/delete with Task Panel (pause / speed limit / time remaining), conflict comparison & replace, unified undo with history, Batch Rename (regex/templates/preset chips), Quick New File & New Folder, swap two filenames (`Alt+A`), cross-pane copy/move & undo, background folder size, File Basket & SHA-256 verification |
 | **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal and TortoiseGit shortcuts; hover over the top-left icons for work hours, CPU/RAM or Git status, and click the CPU icon for the top 8 processes by memory usage; [Work Hours](docs/DESIGN.md#worktime) (automatic leave time, monthly history, typed and full-day leave, core-hour gaps, workday / rest-day overtime, monthly backups) |
 
@@ -157,6 +158,8 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 2. Extract to any writable folder and double-click **`TabEx\TabEx.exe`** (no Python required; keep `TabEx.exe` next to `TabEx_internal\`).
 
 ### 2. Run from Source / Build Yourself
+
+When upgrading an existing source checkout, rerun the dependency installer for offline pinyin initial matching (`pypinyin`).
 
 ```bat
 :: First run: prepares a project-local Python 3.13 runtime and dependencies
@@ -188,11 +191,11 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | `Ctrl+Shift+D` | Duplicate current tab | `Ctrl+1`…`9` | Switch to tab 1–8 / last tab |
 | `Ctrl+L` / `Alt+D` | Focus & edit address bar | `Alt+←` / `Alt+→` / `Alt+↑` | Back / forward / parent folder |
 | `F3` / `F6` | Toggle split view / switch pane | `F4` | Group / ungroup tab |
-| `Ctrl+P` | Quick Open (tabs/bookmarks/frequent) | `Ctrl+Shift+P` | Command Palette (find feature) |
-| `Ctrl+F` / `Ctrl+G` | Search files / locate in folder | `Ctrl+D` / `Ctrl+J` | Add bookmark / frequent folders |
+| `Ctrl+P` | Quick Open; `@` switch workspace, `#` focus tab group | `Ctrl+Shift+P` | Command Palette (find feature) |
+| `Ctrl+F` / `Ctrl+G` | Multi-folder search / live Quick Find with pinyin initials | `Ctrl+D` / `Ctrl+J` | Add bookmark / frequent folders |
 | `Space` | Quick-preview selected item | `Ctrl+Alt+Z` | Global screenshot |
 | `Alt+C` / `Alt+V` | Background copy / paste | `Alt+A` / `Alt+Q` | Swap two names / cancel file task |
-| `Alt+Z` / `Alt+X` | Copy filename / full path | Unbound | Force delete (requires confirmation; skips Recycle Bin) |
+| `Alt+Z` / `Alt+X` | Copy filename / full path | Unbound | Force delete requires confirmation; the advanced option in Permanent Delete asks again |
 | `Alt+U` | Undo last file operation (copy / move / rename / recycle / new) | | |
 
 ---

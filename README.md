@@ -5,7 +5,7 @@
 **现代 Windows 原生多标签资源管理器**  
 Chrome 式无缝标签 · 左右独立分屏 · 毫秒级搜索 · 空格文件预览 · 截图与离线 OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.68-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.69-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -137,9 +137,10 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | 分类 | 核心能力 |
 |---|---|
 | **界面与主题** | Chrome 式两层材质布局、16 套内置主题（含 **Alabaster** / **Obsidian Slate**，支持跟随系统与实时预览）、现代 Fluent 字体与统一弹窗、常驻拖动手柄与空白区拖拽、右下角统一 Toast、中英文双语 |
-| **标签与工作区** | 多标签 / 多行换行、独立历史、固定标签、底部彩色细轨分组（`F4`）、鼠标手势、会话自动恢复、命名工作区切换与撤销、后台标签自动休眠 |
-| **分屏与导航** | 对称双工作台分屏（`F3` / `F6`）、一键交换左右分屏、同步浏览、目录差异比较；面包屑支持 `›` 同级下拉、中键新标签打开、`Ctrl+L` / `Alt+D` 聚焦补全、一键返回上级与复制路径 |
-| **极速搜索与定位** | 内置 Everything CLI（毫秒级文件名搜索）与 ripgrep（流式内容搜索、行预览、工程忽略规则、常用搜索预设与结果即时过滤）；`Ctrl+P` 快速打开、`Ctrl+G` 当前目录定位、`Ctrl+J` 常用目录 |
+| **标签与工作区** | 多标签 / 多行换行、独立历史、固定标签、彩色分组（`F4`）、鼠标手势、会话恢复、命名工作区切换与撤销；后台标签休眠后尝试恢复选中项、焦点和滚动位置 |
+| **分屏与导航** | 左右分屏（`F3` / `F6`）、一键交换、同步浏览；目录比较可启用工程忽略规则和自定义排除；面包屑同级下拉、中键新标签打开、`Ctrl+L` / `Alt+D` 聚焦补全 |
+| **搜索与定位** | `Ctrl+F` 跨分屏、标签组、工作区或自选目录联合搜索，自动去重；Everything 文件名搜索、ripgrep 内容搜索、按需展开匹配行并跳转 VS Code、工程排除、常用搜索与结果筛选 |
+| **颜色标签、书签与设置** | 工具 → 文件操作 → 文件颜色标签，支持多选标色、按颜色筛选、双击定位；书签健康检查标出重复和失效路径，不自动删除；设置支持按名称或快捷键搜索并高亮 |
 | **文件与开发效率** | 多线程后台复制/删除与任务面板（暂停 / 限速 / 剩余时间）、同名冲突对比与替换、统一撤销与撤销历史、批量重命名（正则/模板/一键预设）、快速新建文件/文件夹、两文件互换名称（`Alt+A`）、跨侧复制/移动与撤销、文件夹大小统计、文件收集篮与 SHA-256 校验 |
 | **预览、截图与工具** | 空格键快速预览（代码高亮、Markdown、图片、压缩包、BIN/S19/HEX 固件，按需安装 PDF/Office）；全局截图（标注/长截图/贴图/历史图库/按需离线 OCR）；内置终端/TortoiseGit/外部工具；悬停左上角图标查看工时、CPU/内存或 Git 状态，点击处理器图标查看内存占用前 8 的进程；[工时记录](docs/DESIGN.md#worktime)（自动计算下班时间、按月查询、按类型或全天登记请假、核心缺勤时段提示、工作日 / 休息日加班分开统计、每月自动备份） |
 
@@ -157,6 +158,8 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 2. 解压至任意可写目录，双击 **`TabEx\TabEx.exe`** 启动（无需安装 Python，保持 `TabEx.exe` 与 `TabEx_internal\` 同级）。
 
 ### 2. 从源码运行 / 自行打包
+
+从旧版源码升级时请先重新运行依赖安装脚本，安装离线拼音首字母匹配所需的 `pypinyin`。
 
 ```bat
 :: 首次运行自动准备项目内 Python 3.13 环境与依赖
@@ -188,11 +191,11 @@ TabEx 在完整保留 **Windows 原生文件视图与右键生态** 的基础上
 | `Ctrl+Shift+D` | 复制当前标签页 | `Ctrl+1`…`9` | 切换到第 1–8 / 最后一个标签 |
 | `Ctrl+L` / `Alt+D` | 聚焦并编辑地址栏 | `Alt+←` / `Alt+→` / `Alt+↑` | 后退 / 前进 / 返回上级 |
 | `F3` / `F6` | 开启或关闭分屏 / 切换活动侧 | `F4` | 插入或取消标签分组 |
-| `Ctrl+P` | 快速打开（标签/书签/常用目录） | `Ctrl+Shift+P` | 查找功能（命令面板） |
-| `Ctrl+F` / `Ctrl+G` | 搜索文件 / 当前目录定位 | `Ctrl+D` / `Ctrl+J` | 添加书签 / 常用目录 |
+| `Ctrl+P` | 快速打开；`@` 切换工作区、`#` 转到标签组 | `Ctrl+Shift+P` | 查找功能（命令面板） |
+| `Ctrl+F` / `Ctrl+G` | 多目录搜索 / 当前目录即时定位（支持拼音首字母） | `Ctrl+D` / `Ctrl+J` | 添加书签 / 常用目录 |
 | `Space` | 空格预览选中文件 | `Ctrl+Alt+Z` | 全局屏幕截图 |
 | `Alt+C` / `Alt+V` | 后台复制 / 后台粘贴 | `Alt+A` / `Alt+Q` | 互换两文件名 / 取消文件任务 |
-| `Alt+Z` / `Alt+X` | 复制选中文件名 / 完整路径 | 未绑定 | 强制删除（须确认，不进回收站） |
+| `Alt+Z` / `Alt+X` | 复制选中文件名 / 完整路径 | 未绑定 | 强制删除须确认；从永久删除的高级选项进入时需再次确认 |
 | `Alt+U` | 撤销上次文件操作（复制 / 移动 / 重命名 / 回收 / 新建） | | |
 
 ---
