@@ -846,6 +846,8 @@ class SettingsDialog(QDialog):
         self.settings_navigation = QListWidget(self)
         self.settings_navigation.setObjectName('tabexSideNav')
         self.settings_navigation.setAccessibleName(tr('设置'))
+        # 首次布局前应用样式，避免 Qt 按不含内边距的行高缓存各项位置。
+        self.settings_navigation.ensurePolished()
         labels = [self.settings_tabs.tabText(index) for index in range(self.settings_tabs.count())]
         self.settings_navigation.addItems(labels)
         self.settings_navigation.setFixedWidth(max(118, max(self.fontMetrics().horizontalAdvance(label)

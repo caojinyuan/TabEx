@@ -1512,6 +1512,25 @@ class InterfaceTests(unittest.TestCase):
         action.setChecked(True)
         self.assertNotEqual(unchecked, menu.grab().toImage())
 
+    def test_settings_navigation_rows_do_not_overlap_after_early_layout(self):
+        """显示前已计算过行距时，设置导航的选中框也不能覆盖下一项。"""
+        from tabexplorer import theme
+        self.addCleanup(self.app.setFont, self.app.font())
+        self.app.setFont(theme.ui_font())
+        with patch('tabexplorer.optional_components.component_installed', return_value=False):
+            dialog = self.module.SettingsDialog({})
+        self.addCleanup(dialog.deleteLater)
+        dialog.setAttribute(Qt.WA_DontShowOnScreen, True)
+        nav = dialog.settings_navigation
+        nav.doItemsLayout()
+        dialog.show()
+        self.app.processEvents()
+        for row in range(nav.count() - 1):
+            nav.setCurrentRow(row)
+            selected = nav.visualItemRect(nav.currentItem())
+            following = nav.visualItemRect(nav.item(row + 1))
+            self.assertLess(selected.bottom(), following.top(), nav.currentItem().text())
+
     def test_settings_selected_states_use_neutral_colors(self):
         """Light Modern / Dark Modern 下设置导航、下拉列表和勾选框的选中底色为中性色，不再是高饱和蓝。"""
         from tabexplorer import theme
