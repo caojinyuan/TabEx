@@ -5,7 +5,7 @@
 **Modern Native Multi-Tab File Explorer for Windows**  
 Chrome-Style Seamless Tabs · Symmetric Split Panes · Instant Search · Spacebar Preview · Screenshot & Offline OCR
 
-[![Version](https://img.shields.io/badge/Version-v4.66-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v4.67-2563EB?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0EA5E9?style=flat-square)](https://github.com/caojinyuan/TabEx/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?style=flat-square)](0_install_requirements.bat)
 [![Themes](https://img.shields.io/badge/Themes-16%20Built--in-6366F1?style=flat-square)](#features)
@@ -141,7 +141,7 @@ Press `F3` for independent left/right panes supporting cross-pane drag, synchron
 | **Split View & Navigation** | Symmetric dual-pane split (`F3` / `F6`), one-click pane swap, sync navigation, directory compare; breadcrumb bar with `›` sibling dropdowns, middle-click open in new tab, `Ctrl+L` / `Alt+D` focus with autocomplete, inline Up & Copy buttons |
 | **Fast Search & Jump** | Built-in Everything CLI (millisecond filename search) and ripgrep (streaming content search, line preview, `.gitignore` project scope, presets, and live result filter); `Ctrl+P` Quick Open, `Ctrl+G` current-folder locate, `Ctrl+J` frequent folders |
 | **File Workflows** | Multithreaded background copy/delete with Task Panel (pause / speed limit / time remaining), conflict comparison & replace, unified undo with history, Batch Rename (regex/templates/preset chips), Quick New File & New Folder, swap two filenames (`Alt+A`), cross-pane copy/move & undo, background folder size, File Basket & SHA-256 verification |
-| **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal and TortoiseGit shortcuts; hover over the top-left icons for work hours, CPU/RAM or Git status, and click the CPU icon for the top 8 processes by memory usage; [Work Hours](docs/DESIGN.md#worktime) (automatic leave time, monthly history, typed leave, workday / rest-day overtime, monthly backups) |
+| **Preview, Capture & Tools** | Spacebar Quick Preview (code highlighting, Markdown, images, archives, BIN/S19/HEX firmware, plus optional PDF/Office); global Screenshot (annotations/long capture/pin/history/optional offline OCR); terminal and TortoiseGit shortcuts; hover over the top-left icons for work hours, CPU/RAM or Git status, and click the CPU icon for the top 8 processes by memory usage; [Work Hours](docs/DESIGN.md#worktime) (automatic leave time, monthly history, typed and full-day leave, core-hour gaps, workday / rest-day overtime, monthly backups) |
 
 > For detailed instructions, optional components, network disconnect banners, and crash diagnostic bundles, see the [Design & Detailed Guide](docs/DESIGN.md#usage).
 
